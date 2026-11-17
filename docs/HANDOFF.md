@@ -1,33 +1,30 @@
 # Waywr handoff
 
-Branch: `plan/usability-and-installation`; correction base `4f1bcf5`.
-Current checkpoint: correct the README badge exception in the actual local
-pre-push hook after the user's refused push. The user owns all remote delivery;
-no push, merge or release. Read [AGENTS](../AGENTS.md), then task-relevant notes.
+Branch: `plan/usability-and-installation`; audited source `dc9b342`.
+Current task: investigate the reported Rust audit failure. The current branch
+already has the fixes; main and Dependabot PR14 still contain affected versions.
+Read [AGENTS](../AGENTS.md), then task-relevant notes. Remote delivery stays with
+the user; no push, merge or release is authorized.
 
-## Implemented and checked
+## Checkpoint
 
-[CI review](reports/ci-review-2026-11-12.md) records the three PRs and evidence.
-Chunked IPC replies pass real packaged install/startup/detach with delayed reads.
-Hash encoding preserves values and compiles with current and proposed PR11
-dependencies; this branch's pins/locks are unchanged. Badges retain privacy gates
-outside canonical public README workflow URLs. PR12 was already green.
-The local hook now supplies explicit known-public repository context while keeping
-deny-file/history/Gitleaks checks; its offline replay and eight privacy tests pass.
+[Rust audit follow-up](reports/rust-audit-2026-11-17.md) identifies the failing
+heads and the existing security commit `5937110`. Both local lockfiles pass today's
+strict audit; locked workspace compilation and notices also pass. Rust stays at 1.99.0.
+Security-only patches for main and PR14 are prepared under the ignored directory
+`target/security-review/2026-11-17/`; fixture application and before/after audits
+pass. Neither target branch was changed; full target builds/hosted reruns remain.
+The user reported the usability PR's checks passing after the
+[local pre-push correction](reports/ci-review-2026-11-12.md).
 
-## Next action and limits
+## Next action
 
-User reviews/pushes the local changes and updates PR11 with the compatibility fix;
-hosted CI must rerun. Later hosted steps and public download remain unverified.
-No operator environment or provider credentials were changed; no model calls.
-
-Then return to the significant proposal → coordinator → workers → working app
-journey before release: [Workboard brief](../examples/release-acceptance-brief.md)
+User reviews/lands the separate security fixes and reruns the affected hosted
+checks. Keep the usability PR unmerged until the significant proposal → coordinator
+→ workers → working app journey succeeds: [brief](../examples/release-acceptance-brief.md)
 and [acceptance notes](agents/release-acceptance.md). Native-run permission and
 role/model choices remain pending; human approval must cover the actual scope.
-Do not substitute fixture replies or direct app implementation for that journey.
+No operator app/service/configuration changes or model calls occurred.
 
-Tag automation/changelog and public installer are implemented; their
-[release](reports/release-pipeline-2026-11-11.md) and
-[installer](reports/public-installer-2026-11-11.md) reports retain evidence.
-CLI update/uninstall and first publication remain separate work.
+Public install and [release automation](reports/release-pipeline-2026-11-11.md)
+are implemented; CLI update/uninstall and first publication remain separate work.
