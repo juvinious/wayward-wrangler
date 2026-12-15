@@ -90,6 +90,10 @@ and press Enter, or describe the change you want. Tab focuses the plan options,
 including Details. `/plan` shows the deliverables, acceptance checks and full
 permissions. Approval applies to the displayed revision and its settings.
 
+You can plan a follow-up in the same conversation after delivery. When the new
+plan is ready, **Approve this plan?** appears again. Type `approve` to start
+the follow-up. The earlier delivery stays in the project history.
+
 When the coordinator needs your help, the question appears above the composer.
 Keep typing or press **F9** to open the inbox for this topic. Use **↑/↓** to
 choose a request, **Enter** to open it, or **D** to read the full explanation.

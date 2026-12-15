@@ -266,7 +266,8 @@ impl App {
             } else if body["route"] == "clarify_provider" {
                 "Name one exact configured profile or use F3".into()
             } else if body["route"] == "clarify_approval" {
-                "Choose Approve for the displayed proposal, or describe a change".into()
+                body["outcome"]["clarification"]["reason"].as_str()
+                    .unwrap_or("Review the current proposal before approving.").into()
             } else {
                 "Message accepted".into()
             };

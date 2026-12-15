@@ -6,6 +6,7 @@ use crate::{
     execution::{read, write, write_bytes},
     session_store::Session,
 };
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -275,6 +276,25 @@ pub fn policy(s: &Session) -> Result<Option<Value>, String> {
         )
         .ok()
     });
+    // A completed first import is a one-time setup choice. Resolve the next
+    // approval against commits only while both refs still descend from it.
+    if v["baseline_input"] == "initialize-files"
+        && let (Some(head), Some(target_head)) = (&head, &target_head) {
+        let imported: Option<String> = s.workflow.connection()?.query_row(
+            "SELECT json_extract(record_json,'$.base_commit') FROM development_records
+             WHERE kind='workflow' AND json_extract(record_json,'$.status')='delivered'
+               AND json_extract(record_json,'$.policy.project_workflow.baseline_input')='initialize-files'
+               AND json_extract(record_json,'$.policy.project_workflow.revision')=?1
+               AND json_extract(record_json,'$.policy.project_workflow.target')=?2
+               AND json_type(record_json,'$.base_commit')='text' ORDER BY rowid DESC LIMIT 1",
+            rusqlite::params![v["revision"].as_i64(), target.as_deref()], |r| r.get(0))
+            .optional().map_err(|e| e.to_string())?;
+        if let Some(base) = imported
+            && git(&s.project, &["merge-base", "--is-ancestor", &base, head]).is_ok()
+            && (head == target_head || git(&s.project, &["merge-base", "--is-ancestor", &base, target_head]).is_ok()) {
+            v["baseline_input"] = json!("committed");
+        }
+    }
     let mut blockers = vec![];
     if target.is_none() {
         blockers.push("Select a named target branch in F3 → Project");
@@ -727,6 +747,15 @@ mod tests {
         assert!(!s.project.join(".git").exists());
         fs::write(s.project.join("existing.txt"), "human-owned source").unwrap();
         let (base, target, _) = baseline(&s, &w).unwrap().unwrap();
+        assert_eq!(policy(&s).unwrap().unwrap()["ready"], false, "An unrelated Git head must not silently change initial setup");
+        let mut delivered = w.clone();
+        delivered["status"] = json!("delivered");
+        delivered["base_commit"] = json!(base);
+        s.development_save("workflow", "fixture-source", &delivered, "development.delivered").unwrap();
+        let followup = policy(&s).unwrap().unwrap();
+        assert_eq!(followup["ready"], true, "The next plan should use the committed project");
+        assert_eq!(followup["baseline_input"], "committed");
+        assert_eq!(followup["baseline_commit"], base);
         assert_eq!(target, "release-line");
         assert_eq!(
             git(&s.project, &["show", &format!("{base}:existing.txt")]).unwrap(),

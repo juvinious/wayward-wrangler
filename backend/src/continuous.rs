@@ -852,9 +852,8 @@ impl Session {
                             .unwrap_or_else(|| format!("t-{}", &sha256(subject.as_bytes())[..24]));
                         let mut deps = context.clone();
                         deps["questions"] = json!(selected);
-                        saved = task_scope::save(
+                        saved = self.save_proposal(
                             &tx,
-                            &self.key,
                             &task,
                             proposal,
                             &deps,
@@ -863,7 +862,7 @@ impl Session {
                         )?;
                         tx.execute(
                             "UPDATE dialogue_subjects SET task_id=?1 WHERE subject_id=?2",
-                            params![task, subject],
+                            params![saved["base"]["task_id"].as_str(), subject],
                         )
                         .map_err(|e| e.to_string())?;
                     }

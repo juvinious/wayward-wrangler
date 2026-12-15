@@ -17,7 +17,14 @@ of completed ordinary use.
 
 ## Current priority
 
-The current slice is the in-app inbox for the current request. QuickCalc
+Recover a follow-up proposal saved in the conversation of a delivered task.
+Previously the service showed Delivered, suppressed the new plan card and sent
+approval text to the model. Acceptance is to reopen that saved plan, approve
+its exact displayed revision and start a separate workflow in the same topic.
+Preserve the delivered work and the history of prior chat. No previous message
+can approve the follow-up.
+
+The preceding slice added the in-app inbox for the current request. QuickCalc
 completed the [ordinary workflow trial](release-acceptance.md#quickcalc-live-result),
 but finding and responding to prerequisites took operator intervention.
 Previously F9 listed requests, but Enter only targeted a blocked workflow question.

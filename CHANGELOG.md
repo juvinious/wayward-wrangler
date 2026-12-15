@@ -4,6 +4,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Approve a follow-up plan in the same conversation after delivery. Reopening a project also restores approval for follow-ups saved against completed work by earlier builds.
 - F9 opens a selectable inbox for the current topic. Read the details or answer a specific coordinator question while keeping your chat draft.
 
 ## [0.1.0] - 2026-12-15
