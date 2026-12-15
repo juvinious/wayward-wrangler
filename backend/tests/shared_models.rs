@@ -180,6 +180,21 @@ fn exercise_runner(kind:&str) {
         let cgroup=fs::read_to_string(format!("/proc/{}/cgroup",child.id())).unwrap().lines().find_map(|s|s.strip_prefix("0::").map(str::to_owned)).unwrap();
         a.permit(&HostStatus{name:a.unit.clone(),active:"active".into(),sub:"running".into(),invocation_id:"b".repeat(32),control_group:cgroup,
             main_pid:child.id(),result:"success".into(),restart:"no".into(),exit_type:"cgroup".into(),remain_after_exit:true,collect_mode:"inactive".into()},7).unwrap();
+        if kind == "development-coordinator" {
+            // A concurrent service tick holds this lock when the child finishes.
+            while !a.directory.join("child.json").exists() {
+                assert!(Instant::now() < deadline, "coordinator child never started");
+                thread::sleep(Duration::from_millis(2));
+            }
+            let fence = waywr_backend::execution::FileLock::exclusive(&state.join("supervision/fence.lock")).unwrap();
+            while !a.directory.join("result.json").exists() {
+                assert!(Instant::now() < deadline, "coordinator never produced its result");
+                thread::sleep(Duration::from_millis(2));
+            }
+            thread::sleep(Duration::from_millis(100));
+            assert!(!a.directory.join("receipt.json").exists(), "receipt bypassed the publication lock");
+            drop(fence);
+        }
         while child.try_wait().unwrap().is_none(){if Instant::now()>deadline {
             let diagnostic=fs::read_to_string(a.directory.join("runner-diagnostic.log")).unwrap_or_default();
             let _=child.kill();let _=child.wait();drop(server.stdin.take());let _=server.wait();

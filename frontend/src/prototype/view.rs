@@ -2642,23 +2642,29 @@ impl App {
                 (at.tm_year + 1900) % 100, at.tm_hour, at.tm_min)
         }
     }
+    fn pending_operation_blocked(work: &Value) -> bool {
+        let recovery = &work["recovery"];
+        let operation = &work["pending"]["operation_id"];
+        recovery["phase"] == "blocked" && recovery["scope"] != "assignment"
+            && operation.is_string() && *operation == recovery["operation_id"]
+    }
     fn active_work(&self) -> Option<(String, Option<f64>)> {
         if self.live.as_ref()?.phase != "running" || self.journal.connection!="connected" { return None; }
         if let Some(turn) = self.queue_rows().into_iter().find(|row| row["status"] == "reserved"&&(!self.coordination_mode()||row["subject_id"]==self.conversation_subject)) {
             return Some(("Coordinator working".into(), turn["started_at"].as_f64()));
         }
-        let work = self.development_workflow()?;
-        let pending = &work["pending"];
+        let work = self.selected_development_workflow()?;
+        let pending = work.get("pending").filter(|_| !Self::pending_operation_blocked(work));
         let dev = self.development_view();
         let workers: Vec<_> = dev["units"].as_array().into_iter().flatten()
             .filter(|unit| unit["work_id"] == work["work_id"] && unit["status"] == "running").collect();
-        let stage = match pending["kind"].as_str() {
+        let stage = match pending.and_then(|op| op["kind"].as_str()) {
             Some("coordinate") => "Coordinator working",
             Some("check") => "Running checks",
             _ if !workers.is_empty() => "Working",
             _ => return None,
         };
-        let started = pending["started_at"].as_f64().into_iter()
+        let started = pending.and_then(|op| op["started_at"].as_f64()).into_iter()
             .chain(workers.iter().filter_map(|unit| unit["started_at"].as_f64()))
             .min_by(f64::total_cmp);
         let label = if workers.is_empty() { stage.into() } else { format!("{stage} · {} workers", workers.len()) };
@@ -3150,7 +3156,10 @@ impl App {
                         } else { work["status"].as_str().unwrap_or("unknown") }
                     }).unwrap_or(if self.coordination_mode()&&self.current_scope().is_none(){"discussing"}else{"awaiting scope approval"});
                     let recovery=workflow.as_ref().map(|w|&w["recovery"]).filter(|r|r.is_object()&&r["phase"]!="resolved");
-                    let detail=if let Some(r)=recovery{format!("{} {} · {} · {} · /inspect evidence",if r["scope"]=="assignment"{"Assignment"}else{"Recovery"},r["phase"].as_str().unwrap_or("observed"),Self::safe(r["detail"].as_str().unwrap_or("Evidence retained")),if r["decision_needed"]==true{"Answer in chat"}else{"No decision needed"})}else{format!("Development: {status} · {running} workers active · {}",if status=="attention"{if self.development_reply_payload("").is_some(){"Answer in chat · /inspect reason"}else{"/inspect concrete blocker"}}else{"F6 tasks · /inspect history"})};
+                    let detail=if workflow.as_ref().is_some_and(|w| Self::pending_operation_blocked(w)
+                        && w["pending"]["kind"] == "coordinate" && w["recovery"]["cause"] == "uncertain_execution") {
+                        "Coordinator result unconfirmed · No action needed from you · /inspect details".into()
+                    } else if let Some(r)=recovery{format!("{} {} · {} · {} · /inspect evidence",if r["scope"]=="assignment"{"Assignment"}else{"Recovery"},r["phase"].as_str().unwrap_or("observed"),Self::safe(r["detail"].as_str().unwrap_or("Evidence retained")),if r["decision_needed"]==true{"Answer in chat"}else{"No decision needed"})}else{format!("Development: {status} · {running} workers active · {}",if status=="attention"{if self.development_reply_payload("").is_some(){"Answer in chat · /inspect reason"}else{"/inspect concrete blocker"}}else{"F6 tasks · /inspect history"})};
                     Self::draw_line(frame,Rect::new(0,activity_y+1,screen.width,1),format!("  ├─ {detail}"),base);
                 }else if self.scope_mode(){Self::draw_line(frame,Rect::new(0,activity_y+1,screen.width,1),format!("  ├─ Scope revision {} · execution unavailable · no workers launched",row.map_or(Value::Null,|v|v["version"].clone())),base);
                 }else{
@@ -5532,6 +5541,26 @@ mod tests {
         let mut app=continuous_app();rows(&mut app,json!([{"turn_id":"old-call","subject_id":"discussion","status":"reserved","started_at":100.}]));
         assert!(app.active_work_line(280.).is_some());app.journal.connection="reconnecting".into();
         assert!(app.active_work_line(280.).is_none(),"Disconnected UI keeps timing a call that may already have completed");
+    }
+    #[test]
+    fn blocked_coordinator_stops_timing_while_independent_work_continues() {
+        let mut app = continuous_app();
+        let development = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
+        *development = json!({"workflows":[{"work_id":"t-scope","status":"running",
+            "pending":{"kind":"coordinate","operation_id":"step-1","started_at":100.},
+            "recovery":{"phase":"blocked","operation_id":"step-1","cause":"uncertain_execution"}}],"units":[]});
+        assert!(app.active_work_line(12700.).is_none(), "A blocked coordinator is still shown as working");
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| app.render(frame, Duration::ZERO)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+        assert!(screen.contains("Coordinator result unconfirmed · No action needed from you · /inspect details"));
+        let development = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
+        development["units"] = json!([{"work_id":"t-scope","status":"running","started_at":12670.}]);
+        let line = app.active_work_line(12700.).unwrap().to_string();
+        assert!(line.contains("(30s)") && !line.contains("Coordinator"), "{line}");
+        let development = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
+        development["workflows"][0]["recovery"]["operation_id"] = json!("previous-step");
+        assert!(app.active_work_line(12700.).unwrap().to_string().contains("Coordinator working"));
     }
     #[test]
     fn live_indicator_times_only_active_work_and_respects_motion_settings() {

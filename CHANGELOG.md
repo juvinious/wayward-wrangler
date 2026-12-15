@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Finishing a coordinator call now waits for a busy project lock to record its result. The TUI stops the timer for a blocked operation and shows when a coordinator result is unconfirmed.
+
 - Approve a follow-up plan in the same conversation after delivery. Reopening a project also restores approval for follow-ups saved against completed work by earlier builds.
 - F9 opens a selectable inbox for the current topic. Read the details or answer a specific coordinator question while keeping your chat draft.
 

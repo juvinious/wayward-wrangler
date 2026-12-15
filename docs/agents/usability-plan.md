@@ -17,22 +17,18 @@ of completed ordinary use.
 
 ## Current priority
 
-Recover a follow-up proposal saved in the conversation of a delivered task.
-Previously the service showed Delivered, suppressed the new plan card and sent
-approval text to the model. Acceptance is to reopen that saved plan, approve
-its exact displayed revision and start a separate workflow in the same topic.
-Preserve the delivered work and the history of prior chat. No previous message
-can approve the follow-up.
+Show truthful activity when a coordinator finishes while another operation holds
+the project lock. A pending operation can currently remain on the timer for
+hours after its runner exits. Acceptance is a validated receipt after ordinary
+lock contention and a stopped coordinator timer when that exact operation is
+blocked. Independent workers keep their own elapsed time. Preserve previous
+attempt evidence and never infer authorization to replay it.
 
-The preceding slice added the in-app inbox for the current request. QuickCalc
-completed the [ordinary workflow trial](release-acceptance.md#quickcalc-live-result),
-but finding and responding to prerequisites took operator intervention.
-Previously F9 listed requests, but Enter only targeted a blocked workflow question.
-
-Acceptance is to notice a prerequisite while typing, open F9, select a later
-question, inspect its details and submit an answer to that exact question.
-Preserve the draft and reject changed requests. Task-based QA, desktop
-notifications and broader transcript layout are separate slices.
+Delivered follow-ups now get a fresh approvable workflow. F9 opens the current
+topic's requests and accepts answers to individual questions while preserving
+the draft. Both preceded this slice. QuickCalc completed the
+[ordinary workflow trial](release-acceptance.md#quickcalc-live-result).
+Task-based QA and desktop notifications remain separate work.
 
 The [installer report](../reports/public-installer-2026-11-11.md) records the
 earlier local acceptance. The [release guide](../releases.md) covers publication.

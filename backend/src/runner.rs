@@ -703,8 +703,10 @@ pub fn run_host(operation: &Path, state: &Path, attempt_id: &str) -> Result<(), 
             ("failed".into(),None,None,Some(reason))
         }
     };
-    let _project=FileLock::exclusive(&attempt.state.join("supervision/fence.lock"))?;
-    let _operation=FileLock::exclusive(&attempt.operation.join("host-operation.lock"))?;
+    // The child has finished. Wait in the usual project-then-operation order so
+    // a concurrent service tick cannot strand its result before publication.
+    let _project = FileLock::wait_exclusive(&attempt.state.join("supervision/fence.lock"))?;
+    let _operation = FileLock::wait_exclusive(&attempt.operation.join("host-operation.lock"))?;
     // Cancellation and receipt publication share this gate. A cancellation
     // recorded first fences adoption even if decoding just finished. Keep the
     // original result and completion bytes as evidence, never overwrite them.

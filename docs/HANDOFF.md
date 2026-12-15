@@ -1,16 +1,19 @@
 # Waywr handoff
 
-Follow-up plans saved after delivery now get a new execution task in the same
-topic. Reopening also binds a stranded post-delivery proposal to a fresh task.
-The displayed plan requires fresh approval. A bare approval on a finished
-workflow with no plan gets a local explanation. Once an approved first file
-import has delivered, subsequent plans can use its committed descendants.
+The runner now waits for the project and operation locks to publish a finished
+call’s receipt. The TUI stops timing an operation blocked on that exact result
+and keeps timing independent work. The task footer explains an unconfirmed
+coordinator result and points to the retained diagnostics.
 
-The isolated service checks cover typed proposal adoption, reopening a saved
-follow-up, refusing a stale approval and starting the freshly approved workflow.
-The F9 inbox remains the place to review pending requests. The operator’s
-QuickCalc session has not been opened as part of verification. Next, check the
-follow-up experience during ordinary use, then continue simplifying approvals.
+An isolated host runner with a localhost provider reproduced losing the receipt
+after writing its result during lock contention. With the fix it publishes a
+validated receipt after the lock releases. The TUI regression covers the blocked
+operation, an independent worker and an unrelated recovery record.
+
+The previously exited operator attempt has a settled decoder result but no final
+receipt. Its state was inspected read-only. A safe recovery path for an already
+stranded result remains open. Next, establish which original evidence can bind
+that result to its attempt and cancellation history before allowing adoption.
 
 [Current plan](agents/usability-plan.md) · [Controls](tui-controls.md) ·
 [Task-based QA](agents/task-profile-routing.md)
