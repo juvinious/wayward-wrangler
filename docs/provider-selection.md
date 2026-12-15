@@ -12,8 +12,7 @@ breadth requirement; no native compatibility route is maintained for this rewrit
 An explicitly connected IPC inspection client can still display retired settings;
 they cannot execute. This is not the normal startup path. For a model change in
 a current session, choose the provider/model and thinking level, S save, then A
-reviews activation in Profiles.
-Choose Activate and share project context and Enter to request the switch. Saving alone
+uses the saved model for the coordinator and shares the selected project context. Saving alone
 does not replace the active binding. Existing request policies may require a
 separate amendment in section6 Policy before that request can use a new model;
 they do not veto a new discussion's model choice. Old preference revisions and bindings stay
@@ -67,16 +66,10 @@ F3, section1 Profiles:
   first; any different active binding is separately labelled with its status.
   S saves preferences without silently changing the active binding.
 - S saves a profile revision. L reloads saved preferences. Catalog refresh uses public metadata and requires no provider sign-in.
-- A opens an activation review for the selected saved coordinator-allowed profile.
-  Unsaved edits must be saved first. The review shows the exact model, thinking
-  level, destination and options, and defaults to Keep current. Left/Right or
-  Tab/Shift-Tab chooses the action; Enter confirms, Esc returns to Profiles.
-  Activate and share project context explicitly grants the selected project context
-  and requests the existing switch after the current turn. Changed preferences or
-  binding generation invalidate the review. Activation preserves pause, worker
-  assignments, existing request policies and uncertain-call fences. It does not
-  sign in or amend an existing request's policy. Section4 retains switch status,
-  cancellation and explicit interruption controls.
+- A uses the selected saved profile for the coordinator and grants it the
+  selected project context. The switch applies after the current turn. Section 4
+  shows the active and selected models. Enter switches, I changes the timing,
+  and C cancels a pending switch. Existing requests keep their approved policies.
 - When a retired binding needs setup, the main action says Use saved model.
   Pressing Send with a draft opens the saved coordinator selection's activation
   review directly. Keep current or Esc returns to the composer; explicit activation

@@ -8,8 +8,8 @@ manager, Node >=22.19 and `flock`. Configure a provider through the SDK's explic
 login/environment setup, then choose a provider/model in F3. No native Codex/Claude
 CLI is required. Normal startup renews retired settings/bindings automatically;
 valid shared model choices remain. For a model change, /model and /thinking open
-their pickers; S saves and A reviews activation. Choose Activate and share project
-context to switch after the current turn. /status shows the active state/usage.
+their pickers. S saves and A uses the saved model for the coordinator, sharing
+the selected project context after the current turn. /status shows the active state/usage.
 Existing request policy amendments remain explicit. See [provider setup](provider-selection.md).
 
 ## Install and use
@@ -38,8 +38,7 @@ model/level, token/cache counts and any cost/context estimate. During a call it
 refreshes read-only activity; after completion and reopening it retains the latest
 subject-local call. Missing telemetry stays unknown and account quota is unavailable.
 For an existing project, use A in Profiles after saving a different coordinator.
-Review the model, thinking level and destination, select Activate and share project
-context, then Enter. The default Keep current and Esc leave the binding alone.
+The active model line shows the provider, model and thinking level once the switch applies.
 Saving alone does not activate it; activation does not resume a paused session.
 Section4 shows switch status and advanced controls. A policy exclusion still needs
 an explicit amendment in section6.

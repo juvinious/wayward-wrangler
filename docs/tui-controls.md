@@ -58,14 +58,11 @@ level does not switch the active coordinator or expand its context grant.
 
 The full filtered catalog is navigable; only the visible viewport is rendered.
 Counters distinguish total matches from the highlighted position. Selecting a
-model changes the draft only. S persists it; A in Profiles reviews activation of
-the selected saved profile. The review pins the target model/level and defaults
-to Keep current. Left/Right, Up/Down or Tab/Shift-Tab selects the action;
-Enter confirms on key press only. Activate and share project context requests
-an after-turn switch with an explicit context grant. Esc returns to the form;
-PgUp/PgDn and Home/End scroll the details while actions remain visible. A changed
-saved revision or binding invalidates the review. Section4 retains advanced
-switch/status/cancellation controls; section6 retains policy amendments. Node/runtime
+model changes the draft only. S saves the profile. Press A in Profiles to use the saved model for the
+coordinator and share the selected project context. In section 4 Switch, Enter
+applies the selected saved model. The switch waits for the current turn by
+default. I changes the timing and C cancels a pending switch. Section 6
+retains policy amendments. Node/runtime
 and JSON option fields remain available without provider-specific key bindings.
 
 F1 and popup footers provide contextual help. See

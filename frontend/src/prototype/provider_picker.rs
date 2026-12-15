@@ -226,10 +226,10 @@ impl App {
             return "Editing · arrows/Home/End cursor · Enter accept · Esc cancel\nTab/Shift-Tab accept and move focus · S saves after leaving the editor".into();
         }
         let local = match self.provider_section {
-            0 => "↑/↓ or Tab/Shift-Tab field · Enter choose/edit · Del remove profile · F models · A activate saved",
+            0 => "A use saved model & share project context · ↑/↓ or Tab/Shift-Tab field · Enter choose/edit · Del remove profile · F models",
             1 => "↑/↓ role · ←/→ profile · Space allowed · Enter default · I inherit · W worker",
             2 => "↑/↓ role · ←/→ profile · Space append/remove fallback",
-            3 => "←/→ profile · G context grant · I interrupt mode · Enter switch · C cancel",
+            3 => "←/→ profile · Enter use model & share project context · I interrupt mode · C cancel switch",
             4 => "↑/↓ task · ←/→ profile · P pin · A allowed set · I inherit",
             5 => "Enter approve exact saved policy amendment",
             _ => "↑/↓ or Tab/Shift-Tab field · ←/→ choice · Enter edit",
@@ -466,7 +466,7 @@ impl App {
         let draft = names
             .get(self.provider_index % names.len().max(1))
             .map(|name| &self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name]);
-        let draft_line = draft
+        let draft_line = draft.filter(|_| self.provider_section != 3)
             .map(|p| {
                 format!(
                     "\nDraft: {} · thinking {}",

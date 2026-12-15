@@ -126,7 +126,7 @@ approval, continuation and repair semantics, and
 There is no mandatory call, repair or task-time ceiling. Capacity refusals wait by
 default. Explicitly configured and approved alternatives permit settled-capacity
 fallback. All configured providers use the shared execution path. F3 Profiles → A
-reviews activation of a saved model after the current turn. Section4 Switch retains
+uses the saved model for the coordinator and shares the selected project context. Section4 Switch retains
 status, cancellation and explicit interruption controls. Preference edits
 apply to future attempts; reserved profiles and useful work remain intact.
 
@@ -180,9 +180,8 @@ them. Restoring queued text never sends it. See [live input](docs/live-input.md)
 
 F3 → F opens the complete searchable model catalog. Type to filter, Up/Down to
 select and Enter to place a model in the draft; S saves after returning to the
-form. A reviews activation of that saved profile; choose Activate and share project
-context and Enter to request the after-turn switch. The default Keep current or Esc
-returns without switching. Activation preserves an intentional pause and existing
+form. Press A to use the saved profile for the coordinator and share the selected
+project context. In section 4 Switch, Enter performs the same action. Activation preserves an intentional pause and existing
 work policies. E permits exact IDs absent from the catalog. Fixed footer hints follow the
 [TUI keyboard contract](docs/tui-controls.md).
 The Thinking field lists the selected model's supported levels and saves the

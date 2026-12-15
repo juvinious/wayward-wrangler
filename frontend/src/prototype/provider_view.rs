@@ -93,7 +93,6 @@ impl App {
         }
         prefs["profiles"].as_object_mut().unwrap().remove(name);
         self.provider_index = (self.provider_index % count).min(count - 2);
-        self.provider_grant = false;
         self.notice = format!("Removed {name} from draft. S to save · L to reload saved preferences.");
     }
     fn provider_command(&mut self, action: &str, mut payload: Value) {
@@ -141,7 +140,7 @@ impl App {
             if saved["revision"].as_u64().is_some_and(|r| r >= revision) {
                 self.provider_edit = Some(saved);
                 self.provider_typing = false;
-                self.notice="Preferences saved. Profiles → A reviews activation of the selected saved profile.".into();
+                self.notice="Preferences saved. Press A in Profiles to use the selected model and share project context.".into();
             }
         }
     }
@@ -160,7 +159,7 @@ impl App {
                 self.provider_follow=false;self.mark();return;
             }
             if let KeyCode::Char(c @ '1'..='7')=key.code {
-                self.provider_section=(c as u8-b'1') as usize;self.provider_row=0;self.provider_grant=false;
+                self.provider_section=(c as u8-b'1') as usize;self.provider_row=0;
                 self.modal_scroll=0;self.provider_follow=true;self.mark();return;
             }
         }
@@ -220,7 +219,7 @@ impl App {
             return;
         }
         match key.code {
-            KeyCode::Char('a') if self.provider_section==0=>self.review_profile_activation(),
+            KeyCode::Char('a' | 'A') if self.provider_section == 0 && (key.modifiers - KeyModifiers::SHIFT).is_empty() => self.use_saved_profile(false),
             KeyCode::Char('l') => {
                 self.provider_edit = Some(self.provider_draft());
                 self.notice = "Reloaded saved preferences; unsaved edits discarded".into();
@@ -250,7 +249,6 @@ impl App {
                 } else {
                     (self.provider_index + names.len() - 1) % names.len()
                 };
-                self.provider_grant = false;
             }
             KeyCode::Up | KeyCode::Down => {
                 if self.provider_section == 0 {
@@ -273,7 +271,6 @@ impl App {
                         (self.provider_row + count - 1) % count
                     };
                 }
-                self.provider_grant = false;
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 if self.provider_section==0{self.provider_field=(self.provider_field+if key.code==KeyCode::Tab{1}else{PROVIDER_FIELDS.len()-1})%PROVIDER_FIELDS.len();}
@@ -333,9 +330,6 @@ impl App {
             KeyCode::Char('i') if self.provider_section == 3 => {
                 self.provider_interrupt = !self.provider_interrupt;
             }
-            KeyCode::Char('g') if self.provider_section == 3 => {
-                self.provider_grant = !self.provider_grant;
-            }
             KeyCode::Char('c') if self.provider_section == 3 => {
                 self.provider_command("providers.cancel_switch", serde_json::json!({}))
             }
@@ -390,16 +384,7 @@ impl App {
                         edit["preferences"]["coordinator"] = serde_json::json!(name);
                     }
                 }
-                3 => {
-                    let binding = self
-                        .live
-                        .as_ref()
-                        .and_then(|l| l.conversation.as_ref())
-                        .map(|c| c["binding"]["generation"].clone())
-                        .unwrap_or(Value::Null);
-                    self.provider_command("providers.switch",serde_json::json!({"profile_id":name,"expected_generation":binding,"mode":if self.provider_interrupt{"interrupt"}else{"after_current_turn"},"grant_context":self.provider_grant}));
-                    self.provider_grant = false;
-                }
+                3 if key.modifiers.is_empty() => self.use_saved_profile(self.provider_interrupt),
                 5 => {
                     if let Some(work) = self.development_workflow() {
                         match waywr_backend::provider_selection::Preferences::parse(&self.provider_state()["preferences"]).and_then(|p|p.allowed_policy()){
@@ -435,10 +420,23 @@ impl App {
             .get(self.provider_index % names.len().max(1))
             .map(String::as_str)
             .unwrap_or("default");
-        let mut text = format!("Revision {} · current coordinator {}\n",edit["revision"],saved["coordinator"]["profile_id"]);
-        if !self.catalog_status.is_empty() { text.push_str(&self.catalog_status); text.push('\n'); }
+        let mut text = String::new();
+        if matches!(self.provider_section, 0 | 3) {
+            let switch = &saved["switch"];
+            let target = switch["target"]["profile"]["model"].as_str().unwrap_or("selected model");
+            match switch["status"].as_str() {
+                Some("requested") => text.push_str(&format!("Switching to {target}…\n")),
+                Some("waiting") => text.push_str(&format!("Waiting for the current turn to finish before using {target}.\n")),
+                Some("blocked") => text.push_str(&format!("Switch to {target} is blocked. {}\n", switch["reason"].as_str().unwrap_or("Inspect the current turn."))),
+                _ => {}
+            }
+        }
+        if self.provider_section == 0 && !self.catalog_status.is_empty() {
+            text.push_str(&self.catalog_status);
+            text.push('\n');
+        }
         if saved["setup_required"] == true {
-            text.push_str("Provider setup required. Choose provider/model and thinking, S save, then A reviews activation. Sending a draft also opens that review directly.\nExisting requests keep their own policies; they do not block new discussions. Opening this form changes no settings.\n\n");
+            text.push_str("Provider setup required. Choose provider/model and thinking, S save, then A uses the model and shares project context. Sending a draft also opens that review directly.\nExisting requests keep their own policies; they do not block new discussions. Opening this form changes no settings.\n\n");
         }
         match self.provider_section {
             0 => {
@@ -496,7 +494,21 @@ impl App {
                 text.push_str(&format!("\nProject worker default: {}\nSave preferences, then review /plan policy or a narrow amendment before a new destination executes. Fallback requires explicit settled capacity refusal; auth/config/policy/uncertain failures never substitute.",p["worker_default"]));
             }
             3 => {
-                text.push_str(&format!("Target profile (saved value):\n{}\n\nMode: {} · I toggles explicit interruption\nG toggles selected-context grant for this exact NEW profile: {}\nEnter requests switch · C cancels a waiting after-turn switch\n\nPending handover:\n{}\nWorkers, questions, decisions and integration remain in Waywr. Interrupt fences old decisions and waits for positive settlement; uncertain work blocks replacement.\n",serde_json::to_string_pretty(&saved["preferences"]["profiles"][name]).unwrap_or_default(),if self.provider_interrupt{"INTERRUPT AND SWITCH"}else{"after current turn (default)"},self.provider_grant,serde_json::to_string_pretty(&saved["switch"]).unwrap_or_default()));
+                let selected = &saved["preferences"]["profiles"][name];
+                if let Some(label) = self.profile_model_label(selected) {
+                    text.push_str(&format!("Selected {label}\n"));
+                    if let Some(url) = selected["transport"]["destination"]["base_url"].as_str() {
+                        text.push_str(&format!("Endpoint: {url}\n"));
+                    }
+                    if selected == &saved["coordinator"]["profile"] {
+                        text.push_str("This profile is active.\n");
+                    } else {
+                        let when = if self.provider_interrupt { "Interrupt the current turn and switch" } else { "Switch after the current turn" };
+                        text.push_str(&format!("{when}. Enter uses this model and shares the selected project context.\n"));
+                    }
+                } else {
+                    text.push_str("Save this profile in Profiles before using it.\n");
+                }
             }
             4 => {
                 text.push_str("↑/↓ task · ←/→ profile · P pin · A toggle allowed set · I inherit\nOnly unreserved attempts change. Running attempt selections stay frozen.\n");
@@ -717,24 +729,60 @@ mod provider_ui_tests {
         assert_eq!(app.composer.text(),"Please document the app");
     }
     #[test]
-    fn profile_activation_reviews_exact_saved_selection_before_granting_context(){
+    fn switch_enter_applies_saved_model_under_the_same_profile_name() {
+        use waywr_backend::{execution, provider_selection, session_store::Session};
+        let mut app = navigation_app();
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join(".waywr/state");
+        std::fs::create_dir_all(&state).unwrap();
+        execution::write(&state.join("state-contract.json"), &serde_json::json!({
+            "schema_version":1,"state_schema":9,"execution_host":"systemd-user-v1","project_key":"switch"
+        }), true).unwrap();
+        let mut prefs = app.provider_state()["preferences"].clone();
+        execution::write(&root.path().join(".waywr/coordinator.json"), &prefs, true).unwrap();
+        let session = Session::open(root.path(), &state, "switch", "fixture").unwrap();
+        prefs["profiles"]["default"]["provider"] = serde_json::json!("provider-b");
+        prefs["profiles"]["default"]["model"] = serde_json::json!("model-59");
+        provider_selection::save(&session, &serde_json::json!({"command_id":"save-model","action":"providers.save",
+            "payload":{"preferences":prefs,"expected_revision":1}})).unwrap();
+        let c = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        c["binding"] = serde_json::json!({"generation":1});
+        c["development"]["providers"] = provider_selection::snapshot(&session).unwrap();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        app.open(Modal::Settings);
+        app.input(key(KeyCode::Char('4')));
+        let screen = capture(&mut app,100,24,"choose-coordinator");
+        assert!(screen.contains("model-00") && screen.contains("model-59") && screen.contains("share project context"));
+        assert!(!screen.contains("binary_sha256") && !screen.contains("null"));
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(mut command)) = app.take_intent() else { panic!("Expected switch"); };
+        command["command_id"] = serde_json::json!("apply-model");
+        provider_selection::command(&session,&command).expect("Enter must submit a complete switch");
+        provider_selection::advance_switch(&session).unwrap();
+        assert_eq!(provider_selection::current(&session).unwrap()["profile"]["model"], "model-59");
+        assert_eq!(provider_selection::switch(&session).unwrap()["status"], "applied");
+        let snapshot = session.conversation_snapshot().unwrap();
+        app.apply_snapshot(&serde_json::json!({"conversation":snapshot,"tasks":[],"session":{"phase":"running"}}));
+        assert!(capture(&mut app,100,24,"coordinator-applied").contains("Active Model: model-59"));
+    }
+
+    #[test]
+    fn use_saved_profile_shares_selected_context_with_one_explicit_keypress(){
         let mut app=navigation_app();
         let c=app.live.as_mut().unwrap().conversation.as_mut().unwrap();
         c["binding"]=serde_json::json!({"generation":7});
         c["development"]["providers"]["coordinator"]["profile"]=serde_json::json!({"provider":"retired","model":"old-model"});
         let key=|code|Event::Key(KeyEvent::new(code,KeyModifiers::NONE));
+        let screen=capture(&mut app,110,26,"apply-saved-model");
+        assert!(screen.contains("A use saved model & share project context"));
+        assert!(app.take_intent().is_none());
+        let mut repeated = KeyEvent::new(KeyCode::Char('a'),KeyModifiers::NONE);
+        repeated.kind=KeyEventKind::Repeat;
+        app.input(Event::Key(repeated));
+        app.input(Event::Key(KeyEvent::new(KeyCode::Char('a'),KeyModifiers::CONTROL)));
+        assert!(app.take_intent().is_none());
         app.input(key(KeyCode::Char('a')));
-        let screen=capture(&mut app,80,24,"activation-review");
-        assert!(screen.contains("Activate saved model"),"Profiles must expose an activation review directly");
-        assert!(screen.contains("model-00")&&screen.contains("provider-a"));
-        assert!(screen.contains("share project context"));
-        assert!(app.take_intent().is_none(),"Opening the review does not grant or switch");
-        app.input(key(KeyCode::Enter));
-        assert!(app.take_intent().is_none(),"Default action keeps the current binding");
-        app.input(key(KeyCode::Char('a')));app.input(key(KeyCode::Right));
-        let mut repeated=KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE);repeated.kind=KeyEventKind::Repeat;
-        app.input(Event::Key(repeated));assert!(app.take_intent().is_none());
-        app.input(key(KeyCode::Enter));
         assert!(matches!(app.take_intent(),Some(LiveIntent::Dialogue(v)) if v["action"]=="providers.switch"&&v["payload"]["profile_id"]=="default"&&v["payload"]["expected_revision"]==1&&v["payload"]["expected_generation"]==7&&v["payload"]["grant_context"]==true&&v["payload"]["mode"]=="after_current_turn"));
     }
     #[test]
@@ -745,13 +793,13 @@ mod provider_ui_tests {
         app.provider_edit.as_mut().unwrap()["preferences"]["profiles"]["default"]["options"]["reasoning"]=serde_json::json!("high");
         app.input(key(KeyCode::Char('a')));
         assert!(app.notice.contains("Save"));assert!(app.take_intent().is_none());
-        app.input(key(KeyCode::Char('l')));app.input(key(KeyCode::Char('a')));
+        app.input(key(KeyCode::Char('l')));app.review_profile_activation();
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["providers"]["revision"]=serde_json::json!(2);
         app.input(key(KeyCode::Right));app.input(key(KeyCode::Enter));
         assert!(app.take_intent().is_none(),"A reviewed profile must not redirect after its saved revision changes");
         assert!(app.notice.contains("changed"));
         app.input(key(KeyCode::Esc));assert_eq!(app.modal,Modal::Settings);
-        app.input(key(KeyCode::Char('l')));app.input(key(KeyCode::Char('a')));
+        app.input(key(KeyCode::Char('l')));app.review_profile_activation();
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["binding"]["generation"]=serde_json::json!(2);
         app.input(key(KeyCode::Right));app.input(key(KeyCode::Enter));
         assert!(app.take_intent().is_none(),"A changed binding generation invalidates the review too");
@@ -957,15 +1005,14 @@ mod provider_ui_tests {
         assert!(!app.provider_interrupt);
         app.handle_modal(key(KeyCode::Enter));
         assert!(
-            matches!(app.take_intent(),Some(LiveIntent::Dialogue(v))if v["action"]=="providers.switch"&&v["payload"]["expected_revision"]==2&&v["payload"]["mode"]=="after_current_turn"&&v["payload"]["grant_context"]==false)
+            matches!(app.take_intent(),Some(LiveIntent::Dialogue(v))if v["action"]=="providers.switch"&&v["payload"]["expected_revision"]==2&&v["payload"]["mode"]=="after_current_turn"&&v["payload"]["grant_context"]==true)
         );
         app.handle_modal(key(KeyCode::Char('i')));
-        app.handle_modal(key(KeyCode::Char('g')));
         app.handle_modal(key(KeyCode::Enter));
         assert!(
             matches!(app.take_intent(),Some(LiveIntent::Dialogue(v))if v["payload"]["mode"]=="interrupt"&&v["payload"]["grant_context"]==true)
         );
         assert!(app.take_intent().is_none());
-        assert!(app.provider_body().1.contains("positive settlement"));
+        assert!(app.provider_body().1.contains("Interrupt the current turn"));
     }
 }

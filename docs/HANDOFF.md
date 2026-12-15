@@ -1,15 +1,12 @@
 # Waywr handoff
 
-In F3 Profiles, Delete removes the selected profile from the draft, S saves
-and L reloads. Removal cleans role allowed and fallback lists. Default profiles
-show which assignment to change first. The focused TUI check exercises deletion,
-undo and persistence through the service save in an isolated project.
+The saved coordinator now switches with A in Profiles or Enter in Switch. The
+action shares selected project context with that model. Switch shows active and
+selected models, timing and pending status. The regression covers the real
+service binding and refreshed TUI after changing provider under one profile name.
 
-The model picker supports explicit public catalog refresh without an application
-rebuild. Ctrl-R refreshes the provider being browsed, R in Profiles refreshes
-the selected profile’s provider, and `waywr models refresh PROVIDER` works from
-the shell. Startup and list use the local cache. New attempts freeze their
-chosen metadata. SDK 1.10.0 supplies the offline baseline.
+Profile removal and offline catalog refresh are also built locally. See the
+[controls guide](tui-controls.md) for the current keys.
 
 The user is testing planning → delegation → coordinator review → completion.
 The public Codex catalog was checked without account credentials. Actual account access and live coordination remain unverified.
