@@ -91,6 +91,10 @@ and press Enter, or describe the change you want. Tab focuses the plan options,
 including Details. `/plan` shows the deliverables, acceptance checks and full
 permissions. Approval applies to the displayed revision and its settings.
 
+When a check needs your help, chat shows the coordinator’s question. Press **F9**
+(or type `/actions`) for the full request and other pending actions on this topic.
+Press Enter there to compose a reply to the blocker.
+
 F6 inspects tasks. `/discuss` switches the conversation to the inspected request.
 
 The selected live coordinator develops the plan and decomposition from your

@@ -33,6 +33,7 @@ pub enum Modal {
     Question,
     QuestionConfirm,
     Queue,
+    Actions,
     Consultation,
     Steering,
     Review,
@@ -97,6 +98,7 @@ const COMMANDS: &[Command] = &[
         description: "Target a new task",
         shortcut: "",
     },
+    Command { name: "actions", description: "Show pending actions for this request", shortcut: "F9" },
     Command {
         name: "inspect",
         description: "Inspect selected task and context",
@@ -1287,7 +1289,13 @@ impl App {
         }
     }
     pub fn development_mode(&self)->bool{self.live.as_ref().and_then(|v|v.conversation.as_ref()).is_some_and(|v|!v["development"].is_null())}
-    pub fn development_workflow(&self)->Option<Value>{let id=if self.coordination_mode(){self.conversation_scope_task_id()?}else{self.live.as_ref()?.selected(self.journal.selected_task)?["task_id"].as_str()?};self.development_view()["workflows"].as_array()?.iter().find(|w|w["work_id"]==id).cloned()}
+    fn selected_development_workflow(&self) -> Option<&Value> {
+        let id = if self.coordination_mode() { self.conversation_scope_task_id()? } else {
+            self.live.as_ref()?.selected(self.journal.selected_task)?["task_id"].as_str()?
+        };
+        self.development_view()["workflows"].as_array()?.iter().find(|w| w["work_id"] == id)
+    }
+    pub fn development_workflow(&self)->Option<Value>{self.selected_development_workflow().cloned()}
     pub fn development_steering_payload(&self,text:&str)->Option<Value>{let selected=self.live.as_ref()?.selected(self.journal.selected_task)?;let dev=self.development_view();let work=dev["workflows"].as_array()?.iter().find(|w|w["work_id"]==selected["task_id"])?;Some(serde_json::json!({"work_id":work["work_id"],"requirement_generation":work["requirement_generation"],"in_scope":true,"text":text}))}
     pub fn development_reply_payload(&self,text:&str)->Option<Value>{let work=self.development_workflow()?;if work["status"]!="attention"||work["question"].is_null(){return None}let mut p=serde_json::json!({"work_id":work["work_id"],"revision":work["revision"],"text":text});if self.coordination_mode(){let question=self.draft_reply.as_ref().and_then(|c|c.get("development_question")).filter(|q|!q.is_null()).cloned().unwrap_or_else(||serde_json::json!({"work_id":work["work_id"],"revision":work["revision"],"question_sha256":waywr_backend::codec::canonical_sha256(&work["question"]).unwrap_or_default()}));p["revision"]=question["revision"].clone();p["question_sha256"]=question["question_sha256"].clone();p["coordination_version"]=serde_json::json!(1);}Some(p)}
     pub fn development_resume_payload(&self)->Option<Value>{
@@ -1501,6 +1509,7 @@ impl App {
         }
     }
     fn enabled_reason(&self, name: &str) -> Option<&'static str> {
+        if name=="actions" {return (!self.development_mode()).then_some("No project development session")}
         if name=="resume" {return if self.live.as_ref().is_some_and(|l|l.phase=="paused") || self.development_resume_payload().is_some(){None}else if self.development_reply_payload("").is_some(){Some("Session is running; answer the saved development question with /reply")}else{Some("Session is already running; no selected workflow awaits operational recovery")}}
         if name=="reply" {return if self.development_reply_payload("").is_some(){None}else{Some("No current development question; use coordinator conversation")}}
         if self.development_mode() && name=="steer"{return if self.development_steering_payload("").is_some(){None}else{Some("Authorize a development scope first")}}
@@ -1587,6 +1596,7 @@ impl App {
                 "login"=>self.open_login(None),
                 "status"=>self.open(Modal::Status),
                 "help" => self.open(Modal::Help),
+                "actions" => self.open(Modal::Actions),
                 "tasks" => self.open(Modal::Tasks),
                 "settings" => self.open(Modal::Settings),
                 "new" => self.set_target(Target::NewTask),
@@ -1785,6 +1795,15 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if self.modal == Modal::Actions {
+            if key.code == KeyCode::Enter && key.kind == KeyEventKind::Press && self.blocking_question().is_some() {
+                self.modal = Modal::None;
+                self.set_target(Target::ReplyFirst);
+                self.focus = Focus::Composer;
+                self.mark();
+            }
+            return;
         }
         if self.live.is_some() {
             self.handle_live_modal(key);
@@ -2295,6 +2314,10 @@ impl App {
                 }
                 KeyCode::F(7) => {
                     self.open(Modal::Worker);
+                    return;
+                }
+                KeyCode::F(9) if self.development_mode() => {
+                    self.open(Modal::Actions);
                     return;
                 }
                 KeyCode::F(8) => {
@@ -2856,8 +2879,13 @@ impl App {
                 c["actions"].as_array().is_none_or(Vec::is_empty)));
         let needs_setup = self.proposal_needs_setup();
         let approve_plan = self.coordination_card().is_some() && self.live.as_ref().is_some_and(|l| l.phase == "running");
-        let empty_session = empty_session && !needs_setup && !approve_plan;
-        let activity_h = if empty_session { 1 } else { 3 };
+        let pending_count = self.pending_actions().len();
+        let question_preview = self.blocking_question().and_then(|q|q["prompt"].as_str())
+            .and_then(|s|s.trim().split("\n\n").next()).map(Self::safe);
+        let empty_session = empty_session && !needs_setup && !approve_plan && pending_count == 0;
+        let question_rows = question_preview.as_deref().map_or(0, |p|
+            Paragraph::new(p).wrap(Wrap {trim:false}).line_count(screen.width).clamp(1, if screen.height < 22 {2} else {4}) as u16);
+        let activity_h = if question_rows > 0 { 2 + question_rows } else if empty_session { 1 } else { 3 };
         let max_editor_h = if screen.height >= 44 {
             6
         } else if screen.height >= 30 {
@@ -2984,7 +3012,12 @@ impl App {
             self.journal.second_calls
         };
         let action = self.action_label();
-        if needs_setup {
+        if let Some(question) = &question_preview {
+            Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), "Coordinator needs your help", base.fg(attention).add_modifier(Modifier::BOLD));
+            frame.render_widget(Paragraph::new(question.as_str()).wrap(Wrap {trim:false}).style(base),
+                Rect::new(0,activity_y+1,screen.width,question_rows));
+            Self::draw_line(frame, Rect::new(0,activity_y+1+question_rows,screen.width,1), "F9  Read full request · /reply to answer", base.fg(accent));
+        } else if needs_setup {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Set up this project · {title}"), base.fg(attention));
             if let Some(settings) = self.suggested_initial_settings() {
                 Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), format!("F5  Use project files on branch {}", settings["target"].as_str().unwrap_or("main")), base.fg(accent));
@@ -3094,8 +3127,8 @@ impl App {
                 },
             );
         }
-        if approve_plan {Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Approve","Change","Not now","Reject"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
-        if !needs_setup&&self.coordination_mode()&&self.coordination_card().is_none()&&self.question_suggestion().is_some(){Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Save quoted answer"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action%2==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
+        if question_preview.is_none() && approve_plan {Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Approve","Change","Not now","Reject"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
+        if question_preview.is_none()&&!needs_setup&&self.coordination_mode()&&self.coordination_card().is_none()&&self.question_suggestion().is_some(){Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Save quoted answer"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action%2==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
         let separator_y = activity_y + activity_h;
         Self::draw_line(
             frame,
@@ -3184,11 +3217,12 @@ impl App {
         frame.render_widget(&self.composer.area, editor_rect);
         let toolbar_y = composer_y + composer_box_h as u16;
         let send=format!("{}[{}]",if self.focus==Focus::Send{">"}else{""},if self.model_setup_needed(){"Use saved model"}else if self.foreground_coordinator().is_some()&&self.live_steering_available(){"Steer"}else{"Send"});
+        let actions = if pending_count > 0 { format!(" [F9 Actions ({pending_count})]") } else { String::new() };
         let multi = if self.composer.multiline { "on" } else { "off" };
         Self::draw_line(
             frame,
             Rect::new(0, toolbar_y, screen.width, 1),
-            format!("{send}  [Multiline F2: {multi}]  [Target F4]  [Tasks F6]  [Settings F3]{}",if self.continuous_mode(){"  [Queue F7]"}else{""}),
+            format!("{send}{actions}  [Multiline F2: {multi}]  [Target F4]  [Tasks F6]  [Settings F3]{}",if self.continuous_mode(){"  [Queue F7]"}else{""}),
             base,
         );
         Self::draw_line(
@@ -3480,6 +3514,7 @@ impl App {
             if self.live_steering_available(){"Enter steers an active coordinator; Alt+Enter queues a follow-up."}else{"This service queues messages for later turns; live steering requires its next idle update."}))
     }
     fn modal_body(&self) -> (String, String) {
+        if self.modal == Modal::Actions {return self.actions_body();}
         if self.modal==Modal::Login{return self.login_body();}
         if self.modal==Modal::Help&&self.continuous_mode(){
             return ("Help · conversation controls".into(),format!("{}\nAlt+Enter queues a separate follow-up, including in F2 multiline mode. F7 opens the queue; arrows select, E withdraws/restores pending text to edit without sending. Applied guidance cannot be withdrawn. Interruption holds unconsumed input; reopening never replays it.\n\nUp/Down moves inside multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter adds a newline; F2 is the fallback (Enter adds a newline, Tab selects Send). Ctrl-R opens history; PageUp/PageDown scrolls chat. Paste stays literal.\n\nEscape/Ctrl-C clears nonempty main input; with empty input it interrupts the foreground coordinator. /interrupt does the same. Escape in a popup backs out one level. Ctrl-Q leaves immediately from any editor/overlay; empty-input Ctrl-D or /exit also leaves. Background work stays with the service. /pause stops new dispatch separately; /resume explicitly continues.\n\n/login signs in to a provider; F3 G signs in for the selected profile. /model and /thinking open selection; S saves, A uses the saved model and shares project context. /status shows current state and reported usage. F3 settings, F4 target, F6 tasks. Type / to discover commands; Tab completes. Explicit scope/policy/question actions keep their own approval boundaries. Esc returns to the draft.",if self.live_steering_available(){"Enter sends idle input or steers the foreground coordinator at its next agent boundary."}else{"Enter sends a conversation message. This service queues later turns until its next idle update adds live steering."}));
@@ -3538,7 +3573,7 @@ impl App {
             Modal::History => self.input_history_body(),
             Modal::ScopeEditor=>("Edit saved scope".into(),"Use Tab to select a field, edit, save or discard. No model call.".into()),
             Modal::Queue|Modal::QuestionConfirm=>("Unavailable".into(),"This bound release does not expose continuous conversation controls.".into()),
-            Modal::None|Modal::Login=>(String::new(),String::new()),
+            Modal::None|Modal::Actions|Modal::Login=>(String::new(),String::new()),
         }
     }
     fn live_modal_body(&self) -> (String,String) {
@@ -3702,7 +3737,7 @@ impl App {
             Modal::History => self.input_history_body(),
             Modal::ScopeEditor=>("Edit saved scope".into(),"Use Tab to select a field, edit, save or discard. No model call.".into()),
             Modal::Queue|Modal::QuestionConfirm=>("Unavailable".into(),"Continuous conversation controls require the compatible release.".into()),
-            Modal::None|Modal::Status|Modal::Login=>(String::new(),String::new()),
+            Modal::None|Modal::Status|Modal::Actions|Modal::Login=>(String::new(),String::new()),
         }
     }
     fn render_modal(
@@ -3765,7 +3800,9 @@ impl App {
             let edit_rect=Rect::new(content.x,content.y+hint_h,content.width,content.height.saturating_sub(hint_h));
             self.scope_editor.area.set_style(base);self.scope_editor.area.set_cursor_style(if self.modal_action==1{base.add_modifier(Modifier::REVERSED)}else{base});frame.render_widget(&self.scope_editor.area,edit_rect);
         }else{frame.render_widget(paragraph.scroll((self.modal_scroll, 0)), content);}
-        let actions = if self.modal==Modal::Login{
+        let actions = if self.modal == Modal::Actions {
+            if self.blocking_question().is_some() {"Enter reply · ↑/↓ scroll · Esc back"} else {"↑/↓ scroll · Esc back"}.into()
+        } else if self.modal==Modal::Login{
             "Up/Down choose · Enter continue · Ctrl-B browser · Esc cancel/back · Ctrl-Q leave".into()
         }else if self.modal == Modal::History {
             "[Recall entry] · Up/Down select · Enter recall · Esc back".into()
@@ -5142,6 +5179,65 @@ mod tests {
         }
     }
     #[test]
+    fn blocked_workflow_shows_the_actual_question_and_keeps_the_draft() {
+        let mut app = continuous_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = json!({"version":1,"requests":[{"subject_id":"discussion","task_id":"t-scope","status":"Needs your decision"}]});
+        let prompt = "Can the check runner use the GUI toolkit and a virtual display?\n\nBoth are needed to run the desktop checks on the combined revision.";
+        chat["development"] = json!({"workflows":[{"work_id":"t-other","status":"attention","question":{"prompt":"Unrelated blocker"}},{"work_id":"t-scope","revision":17,"status":"attention","question":{"prompt":prompt,"reason":"The build failed during configuration."}}]});
+        app.input(Event::Paste("unfinished answer".into()));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.render(f,Duration::ZERO)).unwrap();
+        let screen = terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();
+        assert!(screen.contains("Can the check runner use the GUI toolkit and a virtual display?"), "{screen}");
+        assert!(screen.contains("/reply"));
+        assert!(!screen.contains("Unrelated blocker"));
+        app.input(key(KeyCode::F(9)));
+        let (title, content) = app.modal_body();
+        assert!(title.contains("Pending actions"));
+        assert!(content.contains(prompt));
+        assert!(content.contains("The build failed during configuration."));
+        assert!(!content.contains("Unrelated blocker"));
+        assert_eq!(app.composer.text(), "unfinished answer");
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Enter));
+        assert_eq!(app.modal, Modal::None);
+        assert_eq!(app.journal.target, Target::ReplyFirst);
+        assert!(app.take_intent().is_none());
+        app.input(Event::Paste("Ready to retry".into()));
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(reply)) = app.take_intent() else { panic!("Missing reply") };
+        assert_eq!(reply["action"], "development.reply");
+        assert_eq!(reply["payload"]["revision"], 17);
+        assert!(reply["payload"]["question_sha256"].is_string());
+        assert_eq!(app.composer.text(), "unfinished answer");
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][1]["question"] = Value::Null;
+        app.input(key(KeyCode::F(9)));
+        assert!(app.modal_body().1.contains("No pending actions"));
+    }
+    #[test]
+    fn actions_lists_outstanding_items_for_the_current_request() {
+        let mut app = continuous_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["development"] = json!({"workflows":[]});
+        chat["coordination"] = json!({"version":1,"requests":[{"subject_id":"discussion","card":{"ready":true,"proposal":{"title":"Add export"}}}]});
+        chat["questions"] = json!([
+            {"status":"open","scope":{"subject_id":"discussion"},"prompt":"Which file format?"},
+            {"status":"open","scope":{"subject_id":"discussion"},"prompt":"Include totals?"},
+            {"status":"answered","scope":{"subject_id":"discussion"},"prompt":"Old question"},
+            {"status":"open","scope":{"subject_id":"other"},"prompt":"Different topic"}
+        ]);
+        app.command("actions");
+        let (title, body) = app.modal_body();
+        assert!(title.contains("(3)"), "{title} · {body}");
+        for item in ["Which file format?", "Include totals?", "Add export"] { assert!(body.contains(item)); }
+        assert!(!body.contains("Old question") && !body.contains("Different topic"));
+        app.input(key(KeyCode::Enter));
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Esc));
+        assert_eq!(app.modal, Modal::None);
+    }
+    #[test]
     fn resume_distinguishes_session_pause_workflow_recovery_and_questions() {
         let mut app = continuous_app();
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"] = json!({"workflows":[{
@@ -5732,3 +5828,5 @@ include!("project_view.rs");
 include!("candidate_view.rs");
 
 include!("login_view.rs");
+
+include!("actions_view.rs");
