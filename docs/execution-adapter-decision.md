@@ -3,7 +3,7 @@
 ## Decision
 
 Waywr uses the independent `@earendil-works/pi-ai` and `pi-agent-core` libraries
-at1.5.0 behind a Waywr-owned Node process. The first supplies provider APIs,
+at the versions locked in [the runtime manifest](../model-runtime/package.json) behind a Waywr-owned Node process. The first supplies provider APIs,
 model catalogs and authentication; the second supplies the tool loop. Waywr
 supplies project coordination, task tools, normalized events and validated results.
 Pi's terminal application is not installed or invoked.

@@ -12,8 +12,8 @@ The intended workflow supports existing projects and substantial user requests.
 ## Current readiness
 
 The current increment replaces hardcoded native clients with one shared provider/model
-runtime beneath the Rust UI/service. Its bundled catalog exposes42 providers and1592
-models, searchable in F3; custom model IDs, endpoints and SDK options are data.
+runtime beneath the Rust UI/service. Search the bundled model catalog in F3. Custom model IDs, endpoints and SDK
+options can be set in configuration.
 The independent `pi-ai`/`pi-agent-core` libraries supply APIs and the tool loop;
 Pi's terminal application is not used. See [provider setup](docs/provider-selection.md).
 
@@ -79,7 +79,8 @@ waywr models login PROVIDER --method oauth # or --method apiKey when supported
 ```
 
 F3 →1 Profiles supports F search, V provider, C model, manual IDs and options JSON.
-S saves; R refreshes local catalog/configuration metadata. The project profile is
+S saves. R rereads the bundled catalog and local configuration. Updating the
+Waywr build brings in changes to the bundled catalog. The project profile is
 `.waywr/coordinator.json` (preferences schema3). `/plan` reviews saved scope/policy.
 A saved proposal and operating-policy card appears in chat. Reply `approve` or choose
 its inline Approve action to authorize that exact presented revision, with no second

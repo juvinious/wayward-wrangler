@@ -29,13 +29,14 @@ the active attempt's frozen selection; it never redirects an existing call to
 a newly saved model or expands its grants.
 
 The Rust TUI, project service, scheduler and runner remain Waywr-owned. A bundled
-Node process uses locked `@earendil-works/pi-ai` and `pi-agent-core` 1.5.0 libraries
+Node process uses locked `@earendil-works/pi-ai` and `pi-agent-core` libraries
 for provider APIs/catalogs/authentication and the tool loop. Pi's terminal app/CLI
 is neither installed nor invoked. Node >=22.19 and Linux util-linux `flock` are
 runtime prerequisites; Rust/Python/npm are not needed by a built bundle.
 
-The inspected bundled catalog currently contains42 providers and1592 chat models.
-This is metadata coverage, not native verification of every provider/model. Provider
+The bundled catalog comes from the SDK version in the application build. R in Settings
+rereads this catalog and local configuration. Provider accounts can expose a different
+set of models. Provider
 and model IDs are opaque strings to core routing. Manual IDs on a registered
 provider use its protocol implementation; custom providers/models can be added
 through configuration without rebuilding Rust. A new protocol can require a
