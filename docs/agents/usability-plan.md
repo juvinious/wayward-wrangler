@@ -15,13 +15,13 @@ of completed ordinary use.
 3. Coordination through a substantial application. Use actual task delivery across
    selected models to improve it; catalog coverage and fixtures are insufficient.
 
-## Current priority
+## Workflow recovery checkpoint
 
-Prepare the next coordinator call after a request log grows beyond the evidence
-reader limit. Rebuild the model-facing history from committed request events,
-collapse repeated attention notices and allow bounded reads across the rebuilt
-history. Keep source work, prior approvals, receipts and frozen cursors intact.
-Git output, records and captured checks use the same chunk store. The provider's actual context limit and mandatory packet inputs still apply.
+The operator confirmed the live task recovered and completed after its request
+log exceeded the old reader limit. Waywr rebuilds model-facing history from
+committed events and collapses repeated attention notices. History, Git output,
+records and captured checks share the same paged evidence store. Provider context
+limits and mandatory packet inputs still apply.
 
 Delivered follow-ups now get a fresh approvable workflow. F9 opens the current
 topic's requests and accepts answers to individual questions while preserving

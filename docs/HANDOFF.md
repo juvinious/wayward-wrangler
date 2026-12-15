@@ -5,10 +5,9 @@ file limit. Request history is rebuilt from committed events. New attention
 events carry the reason and question. Snapshot reads verify individual blocks;
 a fresh preparation can repair a damaged block from its source.
 
-On a disposable copy of the affected request, preparation produced 4,232,736
-bytes of history and retrieval reached the last page. The live request’s
-subsequent decision, checks and delivery remain unverified. The next ordinary
-check is to reopen the detached project with the local workflow preview.
+The operator confirmed the affected live task recovered and completed. This
+closes the recovery trial for `bbdcf4c`. The isolated check also verified
+retrieval through the last page of the rebuilt history.
 
 Five tests in the broader context and history groups also fail at the parent
 checkpoint. They cover review findings, discussion retrieval, packet fitting,
