@@ -16,10 +16,12 @@ PR completion, human validation, retention and finite argv recipes. Scope approv
 shows and freezes those choices. Saving preferences does not authorize execution.
 New projects recommend committed HEAD, a detected default/upstream/current target,
 checked local delivery and no universal human validation gate; both validation
-choices remain explicit on the approval card. Ambiguous/missing baseline or target
+settings are available in Details. The approval card calls out required human review. Ambiguous/missing baseline or target
 blocks execution with the specific setup choice needed.
 
-Non-Git/unborn input requires explicit `initialize-files` selection and the initial
+For a new local project using HEAD, F5 in chat selects the project files and
+displayed target branch. F3 → 7 Project offers the full set of choices.
+Non-Git/unborn input requires explicit initial-file selection and the initial
 scope approval of a hashed source manifest. Changes after approval refuse import.
 Credential/state/dependency paths and symlinks are excluded. Existing files are never
 implicitly committed. Committed-base development excludes dirty edits and can proceed

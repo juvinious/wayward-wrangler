@@ -1,18 +1,13 @@
 # Waywr handoff
 
-The saved coordinator now switches with A in Profiles or Enter in Switch. The
-action shares selected project context with that model. Switch shows active and
-selected models, timing and pending status. The regression covers the real
-service binding and refreshed TUI after changing provider under one profile name.
+The user’s live trial has passed planning and approval. Delegation, coordinator
+review and completion still need the user’s observation. Leave the running trial
+in place. The user owns remote delivery.
 
-Profile removal and offline catalog refresh are also built locally. See the
-[controls guide](tui-controls.md) for the current keys.
+The next local build shows project setup and plan approval in chat. Isolated
+service and TUI regressions cover the first-project choice, draft preservation
+and explicit approval of the refreshed plan. See the [controls guide](tui-controls.md).
+Model activation, profile removal and offline catalog refresh are also available.
 
-The user is testing planning → delegation → coordinator review → completion.
-The public Codex catalog was checked without account credentials. Actual account access and live coordination remain unverified.
-The user owns remote delivery.
-
-[Provider selection](provider-selection.md) explains catalog updates.
-[The security checkpoint](reports/security-update-2026-12-14.md) records the
-pending main patch and Python dependency follow-up. The larger
-[release trial](agents/release-acceptance.md) remains pending.
+[Security follow-up](reports/security-update-2026-12-14.md) ·
+[Release trial](agents/release-acceptance.md)

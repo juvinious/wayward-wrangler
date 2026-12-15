@@ -1,4 +1,56 @@
+const PROJECT_FIELDS: [(&str, &str); 11] = [
+    ("baseline", "Starting commit"),
+    ("baseline_input", "Starting files"),
+    ("target", "Target branch"),
+    ("completion", "Finish work via"),
+    ("human_validation", "Review before integration"),
+    ("retention", "Worker checkouts"),
+    ("generated_outputs", "Generated output folders"),
+    ("remote", "Git remote"),
+    ("repository", "GitHub repository"),
+    ("merge_method", "PR merge method"),
+    ("command_recipes", "Project commands"),
+];
+
 impl App {
+    fn proposal_needs_setup(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.phase == "running")
+            && self.coordination_request().is_some_and(|r| r["card"]["setup_required"] == true)
+    }
+
+    fn suggested_initial_settings(&self) -> Option<Value> {
+        let setup = &self.development_view()["project_setup"];
+        let mut settings = setup["settings"].clone();
+        let policy = &self.coordination_request()?["card"]["policy"]["project_workflow"];
+        if !self.proposal_needs_setup()
+            || settings["revision"].as_u64()? != policy["revision"].as_u64()?
+            || setup["observed"].get("head") != Some(&Value::Null)
+            || settings["baseline"] != "HEAD"
+            || settings["completion"] != "checked-local"
+        {
+            return None;
+        }
+        if settings["target"].is_null() {
+            settings["target"] = serde_json::json!(setup["observed"]["recommended_target"].as_str().unwrap_or("main"));
+        }
+        settings["baseline_input"] = serde_json::json!("initialize-files");
+        Some(settings)
+    }
+
+    fn choose_project_start(&mut self) {
+        if let Some(settings) = self.suggested_initial_settings() {
+            self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"project.setup","payload":{
+                "subject_id":self.conversation_subject,"expected_revision":settings["revision"],"settings":settings
+            }})));
+            self.notice = "Saving project setup…".into();
+        } else {
+            self.open(Modal::Settings);
+            self.provider_section = 6;
+            self.provider_row = 0;
+        }
+        self.mark();
+    }
+
     fn project_draft(&self) -> Value {
         self.project_edit.clone().unwrap_or_else(||{
             let state=&self.development_view()["project_setup"];
@@ -8,23 +60,10 @@ impl App {
         })
     }
     fn project_key(&mut self, key: KeyEvent) {
-        const FIELDS: [&str; 11] = [
-            "baseline",
-            "baseline_input",
-            "target",
-            "completion",
-            "human_validation",
-            "retention",
-            "generated_outputs",
-            "remote",
-            "repository",
-            "merge_method",
-            "command_recipes",
-        ];
         if self.project_edit.is_none() {
             self.project_edit = Some(self.project_draft());
         }
-        let field = FIELDS[self.provider_row % FIELDS.len()];
+        let field = PROJECT_FIELDS[self.provider_row % PROJECT_FIELDS.len()].0;
         if self.provider_typing {
             match key.code {
                 KeyCode::Esc => self.provider_typing = false,
@@ -42,7 +81,7 @@ impl App {
                         serde_json::json!(value)
                     };
                     self.provider_typing = false;
-                    if key.code!=KeyCode::Enter{self.provider_row=(self.provider_row+if key.code==KeyCode::Tab{1}else{FIELDS.len()-1})%FIELDS.len();}
+                    if key.code!=KeyCode::Enter{self.provider_row=(self.provider_row+if key.code==KeyCode::Tab{1}else{PROJECT_FIELDS.len()-1})%PROJECT_FIELDS.len();}
                 }
                 _ => {
                     self.scope_editor.input(Event::Key(key));
@@ -53,10 +92,10 @@ impl App {
         }
         match key.code {
             KeyCode::Up | KeyCode::BackTab => {
-                self.provider_row = (self.provider_row + FIELDS.len() - 1) % FIELDS.len()
+                self.provider_row = (self.provider_row + PROJECT_FIELDS.len() - 1) % PROJECT_FIELDS.len()
             }
             KeyCode::Down | KeyCode::Tab => {
-                self.provider_row = (self.provider_row + 1) % FIELDS.len()
+                self.provider_row = (self.provider_row + 1) % PROJECT_FIELDS.len()
             }
             KeyCode::Char('l') => self.project_edit = None,
             KeyCode::Char('s') => {
@@ -126,36 +165,36 @@ impl App {
     }
     fn project_body(&self) -> (String, String) {
         let draft = self.project_draft();
-        let mut text="Project setup · future request scope/policy approval includes these choices.\nExisting approved requests keep their exact saved policy.\n\n".to_owned();
-        for (i, field) in [
-            "baseline",
-            "baseline_input",
-            "target",
-            "completion",
-            "human_validation",
-            "retention",
-            "generated_outputs",
-            "remote",
-            "repository",
-            "merge_method",
-            "command_recipes",
-        ]
-        .iter()
-        .enumerate()
-        {
-            text.push_str(&format!(
-                "{} {}: {}\n",
-                if self.provider_row == i { "›" } else { " " },
-                field,
-                if self.provider_typing&&self.provider_row==i{Value::String(self.scope_editor.text())}else{draft[*field].clone()}
-            ));
+        let mut text = String::from("Choose how this project starts and where finished work goes.\n\n");
+        if let Some(blockers) = self.development_view()["project_setup"]["effective"]["blockers"].as_array() {
+            for blocker in blockers.iter().filter_map(Value::as_str) {
+                text.push_str(&format!("• {blocker}\n"));
+            }
         }
-        text.push_str("\nCommitted input preserves unrelated dirty edits. initialize-files requires explicit approval of the listed source manifest for a non-Git/unborn project. PR policy grants the exact remote/repository and respects repository checks/reviews. Preview recipes are instructions, not permission to start a long-lived process. Generated outputs: optional exact output roots (JSON array); only new inventoried ignored files can retire, never preexisting/changed files or dependency directories.\n");
-        text.push_str(&format!(
-            "\nObserved Git/setup:\n{}",
-            serde_json::to_string_pretty(&self.development_view()["project_setup"])
-                .unwrap_or_default()
-        ));
-        ("Project baseline, target and completion".into(), text)
+        for (i, (field, label)) in PROJECT_FIELDS.iter().enumerate() {
+            let selected = self.provider_row == i;
+            let value = &draft[*field];
+            let display = if self.provider_typing && selected {
+                self.scope_editor.text()
+            } else if let Some(items) = value.as_array() {
+                if items.is_empty() { "None".into() } else { format!("{} configured · Enter to edit", items.len()) }
+            } else {
+                match value.as_str() {
+                    Some("committed") => "From a commit".into(),
+                    Some("initialize-files") => "Files in this folder".into(),
+                    Some("checked-local") => "Local integration".into(),
+                    Some("github-pr") => "GitHub pull request".into(),
+                    Some("retire-clean-owned") => "Remove clean worker checkouts".into(),
+                    Some("retain") => "Keep".into(),
+                    Some(s) => s.to_owned(),
+                    None if value == true => "Yes".into(),
+                    None if value == false => "No".into(),
+                    None => "Unset".into(),
+                }
+            };
+            text.push_str(&format!("{} {label}: {display}\n", if selected { "›" } else { " " }));
+        }
+        text.push_str("\n↑/↓ choose · Enter change · S save · Esc back");
+        ("Project settings".into(), text)
     }
 }

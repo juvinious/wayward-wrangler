@@ -84,16 +84,14 @@ S saves. Press Ctrl-R in the model picker, or R in Profiles, to refresh the
 selected provider’s public catalog. Waywr uses the cached models on the next
 launch. New models on supported providers and protocols can arrive this way. The project profile is
 `.waywr/coordinator.json` (preferences schema3). `/plan` reviews saved scope/policy.
-A saved proposal and operating-policy card appears in chat. Reply `approve` or choose
-its inline Approve action to authorize that exact presented revision, with no second
-confirmation. `/plan` keeps the detailed review/editor available. Discussion grants
-no execution authority. F6 inspects tasks without changing the conversation owner;
-`/discuss` explicitly selects the inspected task's request.
+When a new project needs a first commit, chat offers **F5 Use project files** and
+shows the target branch. F3 → 7 Project lets you choose a different starting
+point or branch. Once **Approve this plan?** appears, type `approve this plan`
+and press Enter, or describe the change you want. Tab focuses the plan options,
+including Details. `/plan` shows the deliverables, acceptance checks and full
+permissions. Approval applies to the displayed revision and its settings.
 
-The concise proposal card shows effective providers separately from broad allowed
-sets. An explicit configured reviewer choice for this request is fixed in saved
-routing; another allowed provider cannot silently replace it. Details expands the
-complete scope and policy without changing approval.
+F6 inspects tasks. `/discuss` switches the conversation to the inspected request.
 
 The selected live coordinator develops the plan and decomposition from your
 conversation and bounded project context; Waywr schedules its validated decisions.

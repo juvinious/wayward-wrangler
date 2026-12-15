@@ -4,6 +4,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Choose starting files and a branch from chat, then approve the plan or ask for changes.
 - Share provider/model execution through the multi-provider runtime, with searchable models, thinking controls and in-app sign-in.
 - Switch the coordinator to a saved model with one action in Profiles or Switch.
 - Remove extra project profiles in F3 and save the change alongside other preference edits.

@@ -1200,6 +1200,7 @@ impl App {
     fn scope_dirty(&self)->bool{self.scope_edit.as_ref().is_some_and(|edit|self.current_scope().is_none_or(|head|edit["payload"]["base"]!=head["base"]||edit["payload"]["proposal"]!=head["record"]["proposal"]))}
     fn scope_unavailable(&self)->Option<&'static str>{
         let Some(head)=self.current_scope()else{return Some("Saved revision is loading")};
+        if self.proposal_needs_setup(){return Some("Choose the project starting files and branch first")}
         if head["authorized"]==true{return Some("This exact scope is already authorized")}
         if head["needs_revision"]==true{return Some("Linked answers changed; save or request a scope revision")}
         if head["pending_turns"]!=0{return Some("Coordinator changes are pending")}
@@ -1332,7 +1333,7 @@ impl App {
                 "Step 3 of 4 · Unresolved choices"
             },
             _=>{
-                if self.development_mode(){body.push_str("\n**Final decision**\nAuthorize this exact saved scope and the operating policy shown in Boundaries. Waywr will launch Codex workers, run checks, commit, integrate and advance clean local main automatically within that scope. No mandatory call/time/repair ceiling. Capacity waits preserve work; provider fallback is disabled. Remote publication remains outside this approval.\n");}else{
+                if self.development_mode(){body.push_str("\n**Final decision**\nAuthorize this exact saved scope and the operating policy shown in Boundaries. Waywr can now delegate work, run checks and integrate according to the selected project settings.\n");}else{
                 body.push_str("\n**Final decision**\nAuthorize this exact saved revision, including the choices acknowledged in the previous step.\n\nAfter authorization: Scope authorized · execution unavailable\nNo execution allowance, workers or consultation follow. This action uses no model call.\n\nPrevious step reviews your choices; Not now closes without saving permission.");
                 }
                 if let Some(reason)=self.scope_unavailable(){body.push_str(&format!("\n\n**Authorization unavailable**\n{reason}."));}
@@ -2279,6 +2280,10 @@ impl App {
                     self.open(Modal::Target);
                     return;
                 }
+                KeyCode::F(5) if self.proposal_needs_setup() => {
+                    if key.kind == KeyEventKind::Press { self.choose_project_start(); }
+                    return;
+                }
                 KeyCode::F(6) => {
                     if self.screen_width >= 110 {
                         self.journal.drawer = !self.journal.drawer;
@@ -2353,7 +2358,7 @@ impl App {
                     return;
                 }
                 KeyCode::Tab | KeyCode::BackTab => {
-                    let order = [
+                    let mut order = [
                         Focus::Composer,
                         Focus::Send,
                         Focus::Multiline,
@@ -2363,6 +2368,9 @@ impl App {
                         Focus::Drawer,
                         Focus::Header,
                     ];
+                    if self.coordination_card().is_some() && self.live.as_ref().is_some_and(|l| l.phase == "running") {
+                        order[1..=4].rotate_right(1);
+                    }
                     let here = order.iter().position(|f| *f == self.focus).unwrap_or(0);
                     let offset = if key.code == KeyCode::Tab {
                         1
@@ -2761,7 +2769,10 @@ impl App {
         } else if self.card_seqs.contains_key(&m.seq) {
             let current=self.coordination_card().is_some_and(|c|c["card_id"].as_str()==self.card_seqs.get(&m.seq).map(String::as_str));
             lines.push(Line::styled(format!("• {} · Proposal · {}",Self::activity_time(m.at,waywr_backend::execution::now()),if current{"Awaiting your approval"}else{"Previous revision"}),Style::default().fg(tone.accent).add_modifier(Modifier::BOLD)));
-            lines.extend(Self::result_lines(&safe,width,tone));
+            let superseded = !current && self.coordination_card().is_some_and(|card|
+                card["identity"]["base"]["task_id"].as_str() == Some(&m.task_id)
+                    && card["event_seq"].as_u64().is_some_and(|seq| seq > m.seq));
+            lines.extend(Self::result_lines(if superseded { safe.lines().next().unwrap_or("") } else { &safe },width,tone));
         } else if m.speaker.starts_with("Coordinator") {
             lines.push(Line::styled(
                 format!("• {} · Coordinator", Self::activity_time(m.at, waywr_backend::execution::now())),
@@ -2843,6 +2854,9 @@ impl App {
                 c["messages"].as_array().is_none_or(Vec::is_empty) &&
                 c["questions"].as_array().is_none_or(Vec::is_empty) &&
                 c["actions"].as_array().is_none_or(Vec::is_empty)));
+        let needs_setup = self.proposal_needs_setup();
+        let approve_plan = self.coordination_card().is_some() && self.live.as_ref().is_some_and(|l| l.phase == "running");
+        let empty_session = empty_session && !needs_setup && !approve_plan;
         let activity_h = if empty_session { 1 } else { 3 };
         let max_editor_h = if screen.height >= 44 {
             6
@@ -2970,7 +2984,19 @@ impl App {
             self.journal.second_calls
         };
         let action = self.action_label();
-        if empty_session {
+        if needs_setup {
+            Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Set up this project · {title}"), base.fg(attention));
+            if let Some(settings) = self.suggested_initial_settings() {
+                Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), format!("F5  Use project files on branch {}", settings["target"].as_str().unwrap_or("main")), base.fg(accent));
+                Self::draw_line(frame, Rect::new(0,activity_y+2,screen.width,1), "F3 → 7  Other settings · Review the plan after setup", base);
+            } else {
+                Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), "Choose the starting files and branch before approving.", base);
+                Self::draw_line(frame, Rect::new(0,activity_y+2,screen.width,1), "F5  Open project settings", base.fg(accent));
+            }
+        } else if approve_plan {
+            Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Approve this plan? · {title}"), base.fg(attention));
+            Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), if self.focus == Focus::Activity { "←/→ choose · Enter select · Shift-Tab back to chat" } else { "Type approve this plan or request changes · Tab for options" }, base);
+        } else if empty_session {
             Self::draw_line(
                 frame,
                 Rect::new(0, activity_y, screen.width, 1),
@@ -3068,8 +3094,8 @@ impl App {
                 },
             );
         }
-        if self.coordination_mode()&&self.coordination_card().is_some(){Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Approve","Change","Not now","Reject"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
-        if self.coordination_mode()&&self.coordination_card().is_none()&&self.question_suggestion().is_some(){Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Save quoted answer"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action%2==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
+        if approve_plan {Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Approve","Change","Not now","Reject"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
+        if !needs_setup&&self.coordination_mode()&&self.coordination_card().is_none()&&self.question_suggestion().is_some(){Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Save quoted answer"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action%2==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
         let separator_y = activity_y + activity_h;
         Self::draw_line(
             frame,
@@ -5591,7 +5617,7 @@ mod tests {
         let mut app=scope_app();app.provider_section=6;app.project_edit=Some(json!({"version":1,"revision":0,"baseline":"HEAD","baseline_input":"committed","target":"trunk","completion":"checked-local","human_validation":false,"retention":"retire-clean-owned","command_recipes":[]}));
         app.provider_row=1;app.provider_key(KeyEvent::new(KeyCode::Right,KeyModifiers::NONE));assert_eq!(app.project_draft()["baseline_input"],"initialize-files");app.provider_row=4;app.provider_key(KeyEvent::new(KeyCode::Right,KeyModifiers::NONE));assert_eq!(app.project_draft()["human_validation"],true);app.provider_key(KeyEvent::new(KeyCode::Char('s'),KeyModifiers::NONE));
         let Some(LiveIntent::Dialogue(v))=app.take_intent()else{panic!("Missing setup save")};assert_eq!(v["action"],"project.setup");assert_eq!(v["payload"]["expected_revision"],0);assert_eq!(v["payload"]["settings"]["target"],"trunk");assert!(app.take_intent().is_none());
-        let text=App::proposal_card_text(&json!({"proposal":{"title":"Existing project","objective":"Normal scope","deliverables":[]},"identity":{"base":{"revision":1}},"policy":{"project_workflow":{"baseline":"HEAD","baseline_input":"committed","target":"trunk","completion":"checked-local","human_validation":true,"retention":"retain","ready":true}}}));assert!(text.contains("trunk"));assert!(text.contains("Human validation before integration: true"));
+        let text=App::proposal_card_text(&json!({"proposal":{"title":"Existing project","objective":"Normal scope","deliverables":[]},"identity":{"base":{"revision":1}},"policy":{"project_workflow":{"baseline":"HEAD","baseline_input":"committed","target":"trunk","completion":"checked-local","human_validation":true,"retention":"retain","ready":true}}}));assert!(text.contains("trunk"));assert!(text.contains("You review the result before integration"));
     }
     #[test]fn development_tasks_history_and_in_scope_steering_are_reachable(){
         let mut app=scope_app();app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]=json!({"workflows":[{"work_id":"t-scope","status":"running","requirement_generation":2,"head":"abc","integration_branch":"waywr/work/integration"}],"units":[{"title":"Storage","status":"submitted","provider":"codex","model":"gpt-6.1-sol","effort":"medium","start_after":["contract"],"obligations":["real production wiring"]}],"requests":[{"log_path":"/project/state/history/request.log","summary_path":"/project/state/history/request.summary.md"}]});
