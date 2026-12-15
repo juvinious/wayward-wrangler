@@ -1,5 +1,8 @@
 # Rust audit follow-up — 2026-11-17
 
+Historical evidence. Current dependency findings and replacement patch artifacts
+are in the [December update](../../reports/security-update-2026-12-14.md).
+
 Outcome: identify the reported Rust audit failure and prepare only the required
 dependency fixes. Acceptance: reproduce strict audit failures on the affected
 lockfiles, apply minimal patches to isolated file fixtures and observe clean

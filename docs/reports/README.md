@@ -6,7 +6,7 @@ checkpoint is [HANDOFF](../HANDOFF.md); [agent guidance](../agents/README.md) is
 
 | Report | Scope |
 | --- | --- |
-| [Rust audit follow-up](rust-audit-2026-11-17.md) | Current branch clean; main/PR14 affected versions and independently applicable security patches |
+| [Dependency security update](security-update-2026-12-14.md) | Rust/npm/Python findings, patched dependencies, compatibility checks and separate main patch |
 | [PR CI review](ci-review-2026-11-12.md) | Three open PRs, workflow badges/local pre-push checks, large-snapshot startup and SHA-2 compatibility |
 | [Tag release pipeline](release-pipeline-2026-11-11.md) | Version/changelog identity, preview publication, pinned source and local workflow checks |
 | [Public installer](public-installer-2026-11-11.md) | Authentication-free latest/exact downloads, real package installation and refusal/preservation checks |

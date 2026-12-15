@@ -10,4 +10,5 @@ User-visible changes. Versioned entries become the release notes for matching ta
 - Avoid startup timeouts while reading large service snapshots.
 - Install public bundles over HTTPS without GitHub login, with latest-stable selection and integrity checks.
 - Patch SQLite/rustix dependencies and include MIT licensing, dependency notices and build-path privacy checks.
+- Patch JSON/URL parsing and WebSocket vulnerabilities; remove vulnerable orjson from optional Python tooling.
 - Build tagged Linux releases with reviewed changelog notes and separate preview releases from latest stable.

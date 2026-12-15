@@ -43,6 +43,8 @@ mod tests {
     fn packet_timestamp_round_trip_preserves_frozen_bytes_and_hash() {
         let original=serde_json::json!({"assignment":{"started_at":1792258300.7197313_f64},"legacy":1});
         let bytes=canonical(&original).unwrap();
+        // Keep persisted packet bytes stable across JSON dependency updates.
+        assert_eq!(bytes, b"{\n  \"assignment\": {\n    \"started_at\": 1792258300.7197313\n  },\n  \"legacy\": 1\n}\n");
         let parsed:Value=serde_json::from_slice(&bytes).unwrap();
         assert_eq!(canonical(&parsed).unwrap(),bytes);
         assert_eq!(canonical_sha256(&parsed).unwrap(),sha256(&bytes));

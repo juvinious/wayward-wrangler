@@ -16,6 +16,7 @@ See [cleanup outcome](closeout-2026-10-15/cleanup.md). No allowance is reopened.
 
 | Group | Historical subject |
 | --- | --- |
+| [November Rust audit](security/rust-audit-2026-11-17.md) | Superseded dependency snapshot and main/PR14 patch evidence; current findings are in the December security update |
 | [Usability implementation plan before documentation split](usability/2026-11-11-implementation-plan-before-doc-split.md) | Superseded mixed plan/session log; current agent slice and human roadmap are maintained separately |
 | [Retired native provider contract](provider-selection/2026-11-09-retired-native-provider-contract.md) | Prior direct Codex/Claude/Ollama selection, sandbox and discovery semantics; replaced by the shared model runtime, with no legacy compatibility requirement |
 | [Superseded native-first adapter decision](provider-selection/2026-11-09-superseded-native-first-adapter.md) | Rejected narrow starting point: current integrations need not remain usable; broad multi-provider support, rather than a Codex wrapper or Pi adoption, is the target |

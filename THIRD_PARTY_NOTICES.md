@@ -7786,7 +7786,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-## form_urlencoded 1.2.2
+## form_urlencoded 1.2.3
 
 License expression: `MIT OR Apache-2.0`.
 
@@ -17309,7 +17309,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## pin-project-lite 0.2.17
+## pin-project-lite 0.2.19
 
 License expression: `Apache-2.0 OR MIT`.
 
@@ -20749,7 +20749,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## serde 1.0.229
+## serde 1.0.230
 
 License expression: `MIT OR Apache-2.0`.
 
@@ -20962,7 +20962,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## serde_core 1.0.229
+## serde_core 1.0.230
 
 License expression: `MIT OR Apache-2.0`.
 
@@ -21175,7 +21175,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## serde_derive 1.0.229
+## serde_derive 1.0.230
 
 License expression: `MIT OR Apache-2.0`.
 
@@ -21388,7 +21388,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## serde_json 1.0.154
+## serde_json 1.0.157
 
 License expression: `MIT OR Apache-2.0`.
 
@@ -28181,7 +28181,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## url 2.5.8
+## url 2.5.9
 
 License expression: `MIT OR Apache-2.0`.
 
