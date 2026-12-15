@@ -193,6 +193,11 @@ fn exercise_runner(kind:&str) {
             }
             thread::sleep(Duration::from_millis(100));
             assert!(!a.directory.join("receipt.json").exists(), "receipt bypassed the publication lock");
+            if api == "anthropic-messages" {
+                // Crash between recording the decoded coordinator result and publishing its receipt.
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
             drop(fence);
         }
         while child.try_wait().unwrap().is_none(){if Instant::now()>deadline {
@@ -201,6 +206,24 @@ fn exercise_runner(kind:&str) {
             panic!("{kind} runner failed to settle: {diagnostic}")
         };thread::sleep(Duration::from_millis(10));}
         drop(server.stdin.take());server.wait().unwrap();
+        if kind == "development-coordinator" && api == "anthropic-messages" {
+            // Neither a cancellation nor a different saved result may be adopted.
+            let cancel_path = a.directory.join("cancel.json");
+            write(&cancel_path, &json!({"attempt_id":a.id,"command_id":"fixture-cancel"}), true).unwrap();
+            assert!(a.reconcile_completed_coordinator(&key).unwrap().is_none());
+            assert!(!a.directory.join("receipt.json").exists());
+            fs::remove_file(cancel_path).unwrap();
+            let result_path = a.directory.join("result.json");
+            let original = fs::read(&result_path).unwrap();
+            write(&result_path, &json!({"unexpected":"conflict"}), false).unwrap();
+            assert!(a.reconcile_completed_coordinator(&key).is_err());
+            assert!(!a.directory.join("receipt.json").exists());
+            fs::write(result_path, original).unwrap();
+            let receipt = a.reconcile_completed_coordinator(&key).unwrap()
+                .expect("a settled coordinator should resume without another invocation");
+            assert_eq!(receipt["published_by"], "coordinator-reconciliation");
+            assert_eq!(a.reconcile_completed_coordinator(&key).unwrap(), Some(receipt));
+        }
         let receipt=a.validated_receipt().unwrap().unwrap_or_else(||panic!("{kind} did not settle: {}",fs::read_to_string(a.directory.join("runner-diagnostic.log")).unwrap_or_default()));
         assert_eq!(receipt["status"],"completed","{}",fs::read_to_string(a.directory.join("runner-diagnostic.log")).unwrap_or_default());
         if kind=="development-worker" {

@@ -17,12 +17,11 @@ of completed ordinary use.
 
 ## Current priority
 
-Show truthful activity when a coordinator finishes while another operation holds
-the project lock. A pending operation can currently remain on the timer for
-hours after its runner exits. Acceptance is a validated receipt after ordinary
-lock contention and a stopped coordinator timer when that exact operation is
-blocked. Independent workers keep their own elapsed time. Preserve previous
-attempt evidence and never infer authorization to replay it.
+Recover a completed shared-runtime coordinator call whose runner exited between
+persisting its decoded result and publishing its receipt. Reopening with a new
+preview should let the current owner continue from the verified result. Reuse
+the existing scope and result adoption checks. Exclude other operation kinds,
+cancelled attempts and incomplete or conflicting evidence.
 
 Delivered follow-ups now get a fresh approvable workflow. F9 opens the current
 topic's requests and accepts answers to individual questions while preserving

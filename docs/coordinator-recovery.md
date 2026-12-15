@@ -10,6 +10,16 @@ The existing writer saves transitions alongside scheduling state and durable eve
 Equal observations do not append duplicate events. Original receipts and packets stay
 immutable. Ordinary conversation and unrelated authorized tasks remain available.
 
+If a shared-runtime development coordinator finishes but its runner exits before
+publishing a receipt, the service checks the original attempt. It matches the
+frozen packet, dispatch and permit to the attempt, requires a settled decoder
+record, and compares the original completion event with the saved result and
+runtime metadata. A match allows publication of a receipt marked
+`coordinator-reconciliation` under the cancellation lock. The owner applies its
+usual scope and revision checks. Reopening with a newer client performs the same
+check for a blocked coordinator on a compatible older service. Missing evidence,
+conflicting results and cancellations keep the saved action from being adopted.
+
 Preparation can be retried only after a scheduler-produced pre-ensure refusal and a
 changed preparation signature under the same authority. Host attempts or possible-send
 records cannot be reclassified as preparation proof. A changed release or useful input

@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Reopening a project can recover a finished coordinator response whose runner exited before recording its receipt. Waywr verifies the saved response without repeating the model call.
+
 - Finishing a coordinator call now waits for a busy project lock to record its result. The TUI stops the timer for a blocked operation and shows when a coordinator result is unconfirmed.
 
 - Approve a follow-up plan in the same conversation after delivery. Reopening a project also restores approval for follow-ups saved against completed work by earlier builds.

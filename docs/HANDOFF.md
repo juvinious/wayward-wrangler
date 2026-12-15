@@ -1,19 +1,17 @@
 # Waywr handoff
 
-The runner now waits for the project and operation locks to publish a finished
-call’s receipt. The TUI stops timing an operation blocked on that exact result
-and keeps timing independent work. The task footer explains an unconfirmed
-coordinator result and points to the retained diagnostics.
+A shared-runtime development coordinator can now recover a completed call that
+lost its final receipt. The service checks the original evidence. Interactive
+attachment with a newer preview also checks blocked coordinators on an older
+busy service. The owner retains responsibility for integration and delivery.
 
-An isolated host runner with a localhost provider reproduced losing the receipt
-after writing its result during lock contention. With the fix it publishes a
-validated receipt after the lock releases. The TUI regression covers the blocked
-operation, an independent worker and an unrelated recovery record.
+A real runner was stopped after saving its result using a localhost fixture.
+Recovery published one validated receipt. A cancellation and a mismatched result
+both prevented publication. The attachment recovery check also validated the
+reported attempt on an isolated copy. The live project was inspected read-only.
 
-The previously exited operator attempt has a settled decoder result but no final
-receipt. Its state was inspected read-only. A safe recovery path for an already
-stranded result remains open. Next, establish which original evidence can bind
-that result to its attempt and cancellation history before allowing adoption.
+Next, reopen that project with the workflow preview and observe the owner's
+adoption of the result. Incomplete evidence remains fenced. Delivery of the
+operator's follow-up is still unverified.
 
-[Current plan](agents/usability-plan.md) · [Controls](tui-controls.md) ·
-[Task-based QA](agents/task-profile-routing.md)
+[Recovery contract](coordinator-recovery.md) · [Current plan](agents/usability-plan.md)

@@ -495,6 +495,14 @@ pub fn launch(root:&Path,manifest:&Value,args:&[String])->io::Result<()> {
         if !approved{return Err(err("Project setup declined"));}
         prepare(root,manifest,args,true)?.ok_or_else(||err("Project setup did not complete"))?
     };
+    if manifest["release_id"] != ready.release {
+        let recovery = waywr_backend::session_store::Session::open_existing(
+            &ready.project, &ready.state, &ready.key, &ready.release,
+        ).and_then(|session| session.reconcile_blocked_coordinators());
+        if let Err(reason) = recovery {
+            eprintln!("waywr: Coordinator recovery could not finish: {reason}");
+        }
+    }
     if session_resume(args){
         let until=Instant::now()+Duration::from_secs(40);
         loop{

@@ -417,6 +417,28 @@ impl Session {
         }else{save(&tx,"unit",id,unit)?;event(&tx,event_kind,unit["work_id"].as_str(),unit)?;}
         tx.commit().map_err(|e|e.to_string())?;Ok(!stale)
     }
+    /// On interactive attachment an older busy service can consume the same
+    /// verified receipt through its normal poll. It remains the sole workflow writer.
+    pub fn reconcile_blocked_coordinators(&self) -> Result<(), String> {
+        if !self.development() { return Ok(()); }
+        for work in self.development_records("workflow")? {
+            let pending = &work["pending"];
+            let recovery = &work["recovery"];
+            if work["status"] != "running" || pending["kind"] != "coordinate"
+                || recovery["cause"] != "uncertain_execution" || recovery["phase"] != "blocked"
+                || recovery["operation_id"] != pending["operation_id"] { continue; }
+            let work_id = strv(&work, "work_id")?;
+            let op = strv(pending, "operation_id")?;
+            if [work_id, op].iter().any(|id| Path::new(id).file_name().and_then(|n| n.to_str()) != Some(*id)) {
+                return Err("Invalid pending coordinator identity".into());
+            }
+            let directory = op_dir(self, work_id, op);
+            if directory.join("active-host-attempt.json").is_file() {
+                Attempt::load(&self.workflow.state, &directory)?.reconcile_completed_coordinator(&self.key)?;
+            }
+        }
+        Ok(())
+    }
     pub fn development_record(&self, kind: &str, key: &str) -> Result<Option<Value>, String> {
         let mut c = self.workflow.connection()?;
         let tx = c.transaction().map_err(|e| e.to_string())?;

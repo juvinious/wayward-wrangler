@@ -2128,6 +2128,12 @@ impl Service {
             }
             return Ok(None);
         }
+        if attempt.directory.join("result.json").is_file() {
+            if let Some(receipt) = attempt.reconcile_completed_coordinator(&self.session.key)
+                .map_err(|detail| OpError { kind: ErrorKind::Uncertain, detail })? {
+                return Ok(Some(receipt));
+            }
+        }
         let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()
             .map_err(|e|OpError::from(e.to_string()))?;
         let observed=runtime.block_on(async {
