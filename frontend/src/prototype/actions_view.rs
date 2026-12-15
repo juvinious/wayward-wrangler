@@ -353,7 +353,7 @@ impl App {
                         self.provider_row = 0;
                     }
                     RequestKind::Plan => {
-                        if self.select_conversation_scope() {
+                        if self.simple_plan_ready() { self.open_plan_review(); } else if self.select_conversation_scope() {
                             self.scope_open();
                         } else {
                             self.inbox_details = true;

@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Review a ready plan in Simple view, approve it directly, or ask the coordinator for changes. Choose Advanced with `/mode` for the detailed workflow.
+
 - Coordinators and reviewers can read long request histories, diffs and check output in pages. Repeated attention notices take one entry in model history.
 
 - When a coordinator request ends locally without a usable reply, F9 offers one **Retry coordinator** action. Submitted work and the chat draft are preserved.

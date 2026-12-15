@@ -30,6 +30,9 @@ pub enum Modal {
     Tasks,
     Scope,
     ScopeEditor,
+    PlanReview,
+    PlanChanges,
+    ViewMode,
     Question,
     QuestionConfirm,
     Queue,
@@ -72,6 +75,7 @@ struct Command {
     shortcut: &'static str,
 }
 const COMMANDS: &[Command] = &[
+    Command {name:"mode",description:"Choose Simple or Advanced view",shortcut:""},
     Command { name:"resume",description:"Resume this paused session",shortcut:"" },
     Command {name:"login",description:"Sign in to a model provider",shortcut:"F3 G"},
     Command {name:"model",description:"Choose a model from the full catalog",shortcut:""},
@@ -252,6 +256,9 @@ pub struct App {
     pub notice: String,
     card_seqs: std::collections::BTreeMap<u64,String>,
     card_presenting: Option<String>,
+    advanced_view: bool,
+    reviewed_plan: Option<String>,
+    revision_editor: Composer,
     card_action: usize,
     delivery_turn: Option<String>,
     finished_turns: VecDeque<String>,
@@ -344,6 +351,7 @@ impl App {
             question_text: String::new(),
             reject_reason: String::new(),
             notice: String::new(),
+            advanced_view:false,reviewed_plan:None,revision_editor:Composer::default(),
             card_seqs:Default::default(),card_presenting:None,card_action:0,
             delivery_turn:None,finished_turns:VecDeque::new(),finished_inputs:VecDeque::new(),
             draft_reply:None,draft_replies:Default::default(),
@@ -1195,12 +1203,13 @@ impl App {
         let mut drafts=self.journal.drafts.iter().filter(|(k,_)|k.starts_with("subject:")).take(16).map(|(k,v)|(k.clone(),serde_json::to_value(v).unwrap_or(Value::Null))).collect::<serde_json::Map<_,_>>();
         drafts.insert(format!("subject:{}:{}",self.conversation_subject,Self::request_draft_slot(self.journal.target)),serde_json::to_value(self.input_history.draft_to_save(self.composer.snapshot())).unwrap_or(Value::Null));
         let mut contexts=self.draft_replies.iter().take(16).map(|(k,v)|(k.clone(),v.clone())).collect::<serde_json::Map<_,_>>();let current=if self.input_history.is_recalling(){self.history_reply.clone()}else{self.draft_reply.clone()};if let Some(context)=current{contexts.insert(format!("subject:{}:{}",self.conversation_subject,Self::request_draft_slot(self.journal.target)),context);}contexts.retain(|key,_|drafts.get(key).and_then(|d|d["text"].as_str()).is_some_and(|text|!text.is_empty()));
-        serde_json::json!({"schema_version":2,"subject_id":self.conversation_subject,"request_revision":self.conversation_revision_request,"drafts":drafts,"draft_contexts":contexts,"restored_input":self.restored_queue_input,"last_queue_restore":self.last_queue_restore})
+        serde_json::json!({"schema_version":2,"view_mode":if self.advanced_view{"advanced"}else{"simple"},"plan_change":self.plan_change_draft(),"subject_id":self.conversation_subject,"request_revision":self.conversation_revision_request,"drafts":drafts,"draft_contexts":contexts,"restored_input":self.restored_queue_input,"last_queue_restore":self.last_queue_restore})
     }
     pub fn restore_conversation_ui(&mut self,v:&Value)->Result<(),String>{
         let id=v["subject_id"].as_str().ok_or("Saved conversation subject is missing")?;
         if !matches!(v["schema_version"].as_u64(),Some(1|2))||id.is_empty()||id.len()>128||!id.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_".contains(&c)){return Err("Saved conversation subject is invalid".into())}
         if v["schema_version"]==1&&self.live.as_ref().and_then(|l|l.conversation.as_ref()).and_then(|c|c["coordination"]["resume_subject"].as_str()).is_some_and(|hint|hint!=id){self.journal.drafts.insert(format!("subject:{id}:{}",Self::request_draft_slot(self.journal.target)),self.composer.snapshot());self.composer=Composer::default();}
+        self.advanced_view=v["view_mode"]=="advanced";
         self.last_queue_restore=v["last_queue_restore"].as_str().filter(|s|s.len()<=128).map(str::to_owned);
         if let Some(input)=v.get("restored_input").filter(|v|!v.is_null()){
             if input["text"].as_str().is_none_or(|t|t.len()>32768){return Err("Restored input exceeds bounds".into())}self.restored_queue_input=Some(input.clone());
@@ -1210,7 +1219,9 @@ impl App {
         if let Some(contexts)=v["draft_contexts"].as_object(){if contexts.len()>17{return Err("Too many saved reply contexts".into())}for(k,c)in contexts{if k.len()>200||!k.starts_with("subject:")||waywr_backend::codec::canonical(c).map_err(|e|e.to_string())?.len()>8192{return Err("Invalid saved reply context".into())}if self.journal.drafts.get(k).is_some_and(|d|!d.text.is_empty())||k==&format!("subject:{}:{}",self.conversation_subject,Self::request_draft_slot(self.journal.target))&&!self.composer.text().is_empty(){self.draft_replies.insert(k.clone(),c.clone());}}self.draft_reply=self.draft_replies.get(&format!("subject:{}:{}",self.conversation_subject,Self::request_draft_slot(self.journal.target))).cloned();}
         if self.composer.text().is_empty(){self.discard_reply_context();}
         self.freeze_unbound_draft();
-        self.select_conversation_scope();Ok(())
+        self.select_conversation_scope();
+        self.restore_plan_change(&v["plan_change"]);
+        Ok(())
     }
     pub fn message_payload(&self,text:&str)->Value{let mut p=serde_json::json!({"text":text,"intent":"discussion","subject_id":self.conversation_subject,"request_revision":self.conversation_revision_request,"acknowledged_outcome":if self.chat().is_some_and(|v|v["status"]=="recoverable"){self.dialogue_state()["pause"].clone()}else{Value::Null}});if self.coordination_mode(){p["interaction"]=self.draft_reply.clone().filter(|c|c["subject_id"]==self.conversation_subject).unwrap_or_else(||self.coordination_context("composer"));}p}
     fn dialogue_modal(&self)->Option<(String,String)>{
@@ -1449,6 +1460,7 @@ impl App {
             self.open(Modal::Actions);
             return;
         }
+        if self.simple_plan_ready(){self.open_plan_review();return;}
         if self.foreground_coordinator().is_some(){self.interrupt_coordinator();return;}
         if self.model_setup_needed(){self.open_model_setup();return;}
         if self.coordination_mode()&&self.focus==Focus::Activity&&self.coordination_card().is_some(){self.inline_card_action();return;}
@@ -1549,6 +1561,7 @@ impl App {
         }
     }
     fn enabled_reason(&self, name: &str) -> Option<&'static str> {
+        if name=="mode"{return (!self.continuous_mode()).then_some("Available in project conversation")}
         if name=="actions" {return (!self.development_mode()).then_some("No project development session")}
         if name=="resume" {return if self.live.as_ref().is_some_and(|l|l.phase=="paused") || self.development_resume_payload().is_some(){None}else if self.development_reply_payload("").is_some(){Some("Session is running; answer the saved development question with /reply")}else{Some("Session is already running; no selected workflow awaits operational recovery")}}
         if name=="reply" {return if self.development_reply_payload("").is_some(){None}else{Some("No current development question; use coordinator conversation")}}
@@ -1636,6 +1649,16 @@ impl App {
                 "login"=>self.open_login(None),
                 "status"=>self.open(Modal::Status),
                 "help" => self.open(Modal::Help),
+                "mode" => {
+                    let argument=self.composer.text();
+                    match argument.split_whitespace().skip(1).collect::<Vec<_>>().as_slice() {
+                        [] => {self.open(Modal::ViewMode);self.modal_action=usize::from(self.advanced_view);}
+                        ["simple"] => self.set_view_mode(false),
+                        ["advanced"] => self.set_view_mode(true),
+                        _ => {self.notice="Choose /mode simple or /mode advanced".into();self.menu=false;return;}
+                    }
+                }
+                "plan" | "confirm" if self.simple_plan_ready() => self.open_plan_review(),
                 "actions" => self.open(Modal::Actions),
                 "tasks" => self.open(Modal::Tasks),
                 "settings" => self.open(Modal::Settings),
@@ -2310,6 +2333,7 @@ impl App {
             self.detach_now();return;
         }
         if self.modal==Modal::Login{self.login_key(event);return;}
+        if self.plan_input(&event){return;}
         if self.coordination_mode() && self.modal == Modal::None && self.focus == Focus::Composer
             && (self.draft_reply.is_none() || (self.journal.target != Target::ReplyFirst && self.composer.text().is_empty())) {
             let kind=match &event{Event::Paste(_)=>Some("paste"),Event::Key(k) if k.kind!=KeyEventKind::Release&&matches!(k.code,KeyCode::Char(_))&&!k.modifiers.intersects(KeyModifiers::CONTROL|KeyModifiers::ALT)=>Some("typed"),_=>None};
@@ -2447,7 +2471,7 @@ impl App {
                 }
                 KeyCode::Enter if self.menu && !key.modifiers.contains(KeyModifiers::SHIFT) => {
                     let typed=self.composer.text();
-                    if typed.starts_with("/open ") && !typed.contains('\n') && !self.composer.literal_paste{
+                    if (typed.starts_with("/open ") || typed.starts_with("/mode ")) && !typed.contains('\n') && !self.composer.literal_paste{
                         self.menu=false;self.submit_composer();return;
                     }
                     let list = self.matches();
@@ -2820,7 +2844,9 @@ impl App {
             lines.extend(self.worker_activity_lines());
             lines.push(Line::from(""));
         }
-        lines.extend(self.coordinator_activity_lines());
+        if self.advanced_view || !self.coordination_mode() || self.coordination_card().is_none() {
+            lines.extend(self.coordinator_activity_lines());
+        }
         Text::from(lines)
     }
     fn user_row(value: &str, width: u16, background: Color, foreground: Color) -> Line<'static> {
@@ -2879,7 +2905,7 @@ impl App {
             let superseded = !current && self.coordination_card().is_some_and(|card|
                 card["identity"]["base"]["task_id"].as_str() == Some(&m.task_id)
                     && card["event_seq"].as_u64().is_some_and(|seq| seq > m.seq));
-            lines.extend(Self::result_lines(if superseded { safe.lines().next().unwrap_or("") } else { &safe },width,tone));
+            lines.extend(Self::result_lines(if superseded || !self.advanced_view { safe.lines().next().unwrap_or("") } else { &safe },width,tone));
         } else if m.speaker.starts_with("Coordinator") {
             lines.push(Line::styled(
                 format!("• {} · Coordinator", Self::activity_time(m.at, waywr_backend::execution::now())),
@@ -2948,6 +2974,7 @@ impl App {
                 .wrap(Wrap{trim:false}),screen);
             return;
         }
+        self.offer_plan_review();
         let (fg, bg, accent, attention) = self.colors();
         let base = Style::default().fg(fg).bg(bg);
         frame.render_widget(Block::default().style(base), screen);
@@ -3005,7 +3032,7 @@ impl App {
             Span::styled(if let Some(chat)=self.chat(){if active_model.is_some(){format!(" · {}",chat["status"].as_str().unwrap_or("blocked"))}else{format!(" · {}/{} · {}",chat["profile"]["provider"].as_str().unwrap_or("Claude"),chat["profile"]["model"].as_str().unwrap_or("unconfigured"),chat["status"].as_str().unwrap_or("blocked"))}}else if self.live.is_some(){" · Coordinator: fake/deterministic".into()}else{" · Coordinator: scripted".into()},base.fg(tone.option)),
             Span::styled(if self.provider_state()["switch"]["status"].as_str().is_some_and(|s|matches!(s,"requested"|"waiting"|"blocked")){" · Switch pending"}else{""},base.fg(tone.attention)),
             Span::styled(if self.journal.connection == "connected" { " · Service connected" } else { " · Service reconnecting" }, base.fg(if self.journal.connection == "connected" { tone.success } else { tone.attention })),
-            Span::styled(if wide { " · Settings F3" } else { "" }, base.fg(tone.muted)),
+            Span::styled(if wide && self.coordination_mode() { " · F3 settings · /mode" } else if wide { " · Settings F3" } else { "" }, base.fg(tone.muted)),
         ]);
         frame.render_widget(Paragraph::new(header).style(base), Rect::new(0, 0, screen.width, 1));
         if let Some(label)=active_model{frame.render_widget(Paragraph::new(Self::safe(&label)).wrap(Wrap{trim:false}).style(base.fg(tone.option)),Rect::new(0,1,screen.width,selection_h));}
@@ -3111,6 +3138,9 @@ impl App {
                 Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), "Choose the starting files and branch before approving.", base);
                 Self::draw_line(frame, Rect::new(0,activity_y+2,screen.width,1), "F5  Open project settings", base.fg(accent));
             }
+        } else if self.simple_plan_ready() {
+            Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Plan ready · {title}"),base.fg(accent));
+            Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1),"Enter with empty input to review · /plan",base);
         } else if approve_plan {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Approve this plan? · {title}"), base.fg(attention));
             Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), if self.focus == Focus::Activity { "←/→ choose · Enter select · Shift-Tab back to chat" } else { "Type approve this plan or request changes · Tab for options" }, base);
@@ -3215,7 +3245,7 @@ impl App {
                 },
             );
         }
-        if question_preview.is_none() && approve_plan {Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Approve","Change","Not now","Reject"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
+        if question_preview.is_none() && approve_plan && self.advanced_view {Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Approve","Change","Not now","Reject"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
         if question_preview.is_none()&&!needs_setup&&self.coordination_mode()&&self.coordination_card().is_none()&&self.question_suggestion().is_some(){Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Save quoted answer"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action%2==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
         let separator_y = activity_y + activity_h;
         Self::draw_line(
@@ -3602,11 +3632,12 @@ impl App {
             if self.live_steering_available(){"Enter steers an active coordinator; Alt+Enter queues a follow-up."}else{"This service queues messages for later turns; live steering requires its next idle update."}))
     }
     fn modal_body(&self) -> (String, String) {
+        if matches!(self.modal,Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges){return self.plan_body();}
         if self.modal == Modal::Actions {return self.actions_body();}
         if self.modal == Modal::Question && self.question_from_inbox { return self.inbox_question_body(); }
         if self.modal==Modal::Login{return self.login_body();}
         if self.modal==Modal::Help&&self.continuous_mode(){
-            return ("Help · conversation controls".into(),format!("{}\nAlt+Enter queues a separate follow-up, including in F2 multiline mode. F7 opens the queue; arrows select, E withdraws/restores pending text to edit without sending. Applied guidance cannot be withdrawn. Interruption holds unconsumed input; reopening never replays it.\n\nUp/Down moves inside multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter adds a newline; F2 is the fallback (Enter adds a newline, Tab selects Send). Ctrl-R opens history; PageUp/PageDown scrolls chat. Paste stays literal.\n\nEscape/Ctrl-C clears nonempty main input; with empty input it interrupts the foreground coordinator. /interrupt does the same. Escape in a popup backs out one level. Ctrl-Q leaves immediately from any editor/overlay; empty-input Ctrl-D or /exit also leaves. Background work stays with the service. /pause stops new dispatch separately; /resume explicitly continues.\n\n/login signs in to a provider; F3 G signs in for the selected profile. /model and /thinking open selection; S saves, A uses the saved model and shares project context. /status shows current state and reported usage. F3 settings, F4 target, F6 tasks. Type / to discover commands; Tab completes. Explicit scope/policy/question actions keep their own approval boundaries. Esc returns to the draft.",if self.live_steering_available(){"Enter sends idle input or steers the foreground coordinator at its next agent boundary."}else{"Enter sends a conversation message. This service queues later turns until its next idle update adds live steering."}));
+            return ("Help · conversation controls".into(),format!("/mode chooses Simple or Advanced. /plan reopens the plan for this topic.\n\n{}\nAlt+Enter queues a separate follow-up, including in F2 multiline mode. F7 opens the queue; arrows select, E withdraws/restores pending text to edit without sending. Applied guidance cannot be withdrawn. Interruption holds unconsumed input; reopening never replays it.\n\nUp/Down moves inside multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter adds a newline; F2 is the fallback (Enter adds a newline, Tab selects Send). Ctrl-R opens history; PageUp/PageDown scrolls chat. Paste stays literal.\n\nEscape/Ctrl-C clears nonempty main input; with empty input it interrupts the foreground coordinator. /interrupt does the same. Escape in a popup backs out one level. Ctrl-Q leaves immediately from any editor/overlay; empty-input Ctrl-D or /exit also leaves. Background work stays with the service. /pause stops new dispatch separately; /resume explicitly continues.\n\n/login signs in to a provider; F3 G signs in for the selected profile. /model and /thinking open selection; S saves, A uses the saved model and shares project context. /status shows current state and reported usage. F3 settings, F4 target, F6 tasks. Type / to discover commands; Tab completes. Explicit scope/policy/question actions keep their own approval boundaries. Esc returns to the draft.",if self.live_steering_available(){"Enter sends idle input or steers the foreground coordinator at its next agent boundary."}else{"Enter sends a conversation message. This service queues later turns until its next idle update adds live steering."}));
         }
         if let Some(body)=self.dialogue_modal().filter(|_|!self.development_mode()||matches!(self.modal,Modal::Queue|Modal::QuestionConfirm)){return body}
         if self.live.is_some() { return self.live_modal_body(); }
@@ -3662,7 +3693,7 @@ impl App {
             Modal::History => self.input_history_body(),
             Modal::ScopeEditor=>("Edit saved scope".into(),"Use Tab to select a field, edit, save or discard. No model call.".into()),
             Modal::Queue|Modal::QuestionConfirm=>("Unavailable".into(),"This bound release does not expose continuous conversation controls.".into()),
-            Modal::None|Modal::Actions|Modal::Login=>(String::new(),String::new()),
+            Modal::None|Modal::Actions|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
         }
     }
     fn live_modal_body(&self) -> (String,String) {
@@ -3826,7 +3857,7 @@ impl App {
             Modal::History => self.input_history_body(),
             Modal::ScopeEditor=>("Edit saved scope".into(),"Use Tab to select a field, edit, save or discard. No model call.".into()),
             Modal::Queue|Modal::QuestionConfirm=>("Unavailable".into(),"Continuous conversation controls require the compatible release.".into()),
-            Modal::None|Modal::Status|Modal::Actions|Modal::Login=>(String::new(),String::new()),
+            Modal::None|Modal::Status|Modal::Actions|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
         }
     }
     fn render_modal(
@@ -3865,7 +3896,8 @@ impl App {
             rect.width.saturating_sub(2),
             rect.height.saturating_sub(2),
         );
-        let footer_h = if self.scope_mode()&&matches!(self.modal,Modal::Scope|Modal::ScopeEditor){4.min(inner.height)}else{2.min(inner.height)};
+        let guided = matches!(self.modal,Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges);
+        let footer_h = if guided {3.min(inner.height)} else if self.scope_mode()&&matches!(self.modal,Modal::Scope|Modal::ScopeEditor){4.min(inner.height)}else{2.min(inner.height)};
         let content = Rect::new(
             inner.x,
             inner.y,
@@ -3891,12 +3923,16 @@ impl App {
             let safe = Self::safe(&body);
             frame.render_stateful_widget(List::new(safe.lines()).highlight_symbol("› ")
                 .highlight_style(base.fg(accent).add_modifier(Modifier::REVERSED)), content, &mut state);
+        }else if self.modal==Modal::PlanChanges{
+            frame.render_widget(paragraph,Rect::new(content.x,content.y,content.width,2));
+            self.revision_editor.area.set_style(base);
+            frame.render_widget(&self.revision_editor.area,Rect::new(content.x,content.y+2,content.width,content.height.saturating_sub(2)));
         }else if self.modal==Modal::ScopeEditor{
             let hint_h=4.min(content.height);frame.render_widget(paragraph.clone().scroll((self.modal_scroll,0)),Rect::new(content.x,content.y,content.width,hint_h));
             let edit_rect=Rect::new(content.x,content.y+hint_h,content.width,content.height.saturating_sub(hint_h));
             self.scope_editor.area.set_style(base);self.scope_editor.area.set_cursor_style(if self.modal_action==1{base.add_modifier(Modifier::REVERSED)}else{base});frame.render_widget(&self.scope_editor.area,edit_rect);
         }else{frame.render_widget(paragraph.scroll((self.modal_scroll, 0)), content);}
-        let actions = if self.modal == Modal::Actions {
+        let actions = if guided {self.plan_controls()} else if self.modal == Modal::Actions {
             self.inbox_controls().into()
         } else if self.modal == Modal::Question && self.question_from_inbox {
             if self.question_modal_key == self.pending_conversation_question().map(Self::question_key) {
@@ -3976,7 +4012,7 @@ impl App {
                 inner.width,
                 1,
             ),
-            if self.modal == Modal::Actions || (self.modal == Modal::Question && self.question_from_inbox){""}else if self.modal==Modal::Login{"PRIVATE SIGN-IN · credentials stay outside project state"}else if self.chat().is_some(){"PROJECT SERVICE · conversation and decisions are durable"}else if self.live.is_some(){"SIMULATED SERVICE · actions go through durable project IPC"}else{"SIMULATED DEMO · actions affect this isolated journal only"},
+            if guided || self.modal == Modal::Actions || (self.modal == Modal::Question && self.question_from_inbox){""}else if self.modal==Modal::Login{"PRIVATE SIGN-IN · credentials stay outside project state"}else if self.chat().is_some(){"PROJECT SERVICE · conversation and decisions are durable"}else if self.live.is_some(){"SIMULATED SERVICE · actions go through durable project IPC"}else{"SIMULATED DEMO · actions affect this isolated journal only"},
             base,
         );
     }
@@ -5386,7 +5422,7 @@ mod tests {
         assert!(app.take_intent().is_none());
         app.input(key(KeyCode::Down));
         app.input(key(KeyCode::Enter));
-        assert_eq!(app.modal, Modal::Scope);
+        assert_eq!(app.modal, Modal::PlanReview);
         assert_eq!(app.composer.text(), "draft while reading");
         assert!(app.take_intent().is_none());
     }
@@ -6053,6 +6089,7 @@ include!("provider_picker.rs");
 include!("provider_activation.rs");
 
 include!("coordination_view.rs");
+include!("plan_review.rs");
 
 include!("project_view.rs");
 

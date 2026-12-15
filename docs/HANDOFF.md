@@ -1,15 +1,16 @@
 # Waywr handoff
 
-Long evidence no longer prevents coordinator preparation at the old 32 MiB
-file limit. Request history is rebuilt from committed events. New attention
-events carry the reason and question. Snapshot reads verify individual blocks;
-a fresh preparation can repair a damaged block from its source.
+Simple view opens a ready plan for reading, direct approval or a written
+change request. The project remembers its view choice. Advanced retains the
+full scope editor. Isolated checks covered requesting changes, saving a revised
+plan and starting work under its exact approval. Ordinary use of this review
+flow is still pending. The operator previously confirmed live task recovery
+and completion with `bbdcf4c`.
 
-The operator confirmed the affected live task recovered and completed. This
-closes the recovery trial for `bbdcf4c`. The isolated check also verified
-retrieval through the last page of the rebuilt history.
+Next slice: show the missing prerequisite in the main view, offer a check
+after the user supplies it, and resume when that check succeeds.
 
-Five tests in the broader context and history groups also fail at the parent
-checkpoint. They cover review findings, discussion retrieval, packet fitting,
+Five tests in the broader context and history groups predate the plan review
+work. They cover review findings, discussion retrieval, packet fitting,
 history labels and provider migration. See the [evidence contract](context-delivery.md)
 and [current plan](agents/usability-plan.md).

@@ -85,14 +85,20 @@ launch. New models on supported providers and protocols can arrive this way. The
 `.waywr/coordinator.json` (preferences schema3). `/plan` reviews saved scope/policy.
 When a new project needs a first commit, chat offers **F5 Use project files** and
 shows the target branch. F3 → 7 Project lets you choose a different starting
-point or branch. Once **Approve this plan?** appears, type `approve this plan`
-and press Enter, or describe the change you want. Tab focuses the plan options,
-including Details. `/plan` shows the deliverables, acceptance checks and full
-permissions. Approval applies to the displayed revision and its settings.
+point or branch.
 
-You can plan a follow-up in the same conversation after delivery. When the new
-plan is ready, **Approve this plan?** appears again. Type `approve` to start
-the follow-up. The earlier delivery stays in the project history.
+**Simple view** opens **Review your plan** when a plan is ready and the composer
+is idle. Read the goal, deliverables, checks and open decisions. Scroll with
+↑/↓. **Enter** on **Approve** starts work on that revision. To revise it, choose
+**Request changes** with → or Tab, type what you want changed, and press Enter.
+The coordinator brings the updated plan back for approval. Your chat draft stays
+in place. Esc sets the plan aside. Reopen it with `/plan` or from F9.
+
+Choose **Advanced** within the review to inspect the full scope and policy or
+edit the proposal directly. To keep the detailed workflow for this project,
+type `/mode` and choose **Advanced**. Choose **Simple** to return to guided
+review. Follow-up plans use the same flow and retain the earlier delivery in
+project history.
 
 When the coordinator needs your help, the question appears above the composer.
 Keep typing or press **F9** to open the inbox for this topic. Use **↑/↓** to

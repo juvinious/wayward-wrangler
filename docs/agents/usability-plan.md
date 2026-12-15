@@ -15,6 +15,17 @@ of completed ordinary use.
 3. Coordination through a substantial application. Use actual task delivery across
    selected models to improve it; catalog coverage and fixtures are insufficient.
 
+## Plan review checkpoint and next slice
+
+Simple view opens a readable approval decision and accepts natural-language
+revision requests. Advanced retains the detailed scope editor. Isolated
+acceptance covers revising a plan and approving the updated revision.
+
+Next, make a missing prerequisite actionable from the main screen. Show what is
+missing and which check it blocks. Let the user supply it, rerun the check and
+continue the task. Then address everyday status, coordinator model selection,
+profiles by work role, and finally the larger application trial.
+
 ## Workflow recovery checkpoint
 
 The operator confirmed the live task recovered and completed after its request

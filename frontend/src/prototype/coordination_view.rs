@@ -78,23 +78,8 @@ impl App {
             }
         )
     }
-    fn proposal_card_text(card: &Value) -> String {
-        let p = &card["proposal"];
-        let policy = &card["policy"];
-        let short = |value: &Value, n: usize| {
-            let text = value.as_str().unwrap_or("");
-            let mut s = text.chars().take(n).collect::<String>();
-            if text.chars().count() > n {
-                s.push('…');
-            }
-            s
-        };
-        let mut text = format!(
-            "{} · proposal v{}\n{}\n",
-            p["title"].as_str().unwrap_or("Request"),
-            card["identity"]["base"]["revision"],
-            short(&p["objective"], 240)
-        );
+    fn delivery_terms(policy: &Value) -> String {
+        let mut text = String::new();
         let workflow = &policy["project_workflow"];
         let target = workflow["target"].as_str().unwrap_or("main");
         if workflow["baseline_input"] == "initialize-files" {
@@ -119,6 +104,26 @@ impl App {
             let names = roots.iter().filter_map(Value::as_str).collect::<Vec<_>>();
             text.push_str(&format!("Clean generated outputs in {}.\n", names.join(", ")));
         }
+        text
+    }
+    fn proposal_card_text(card: &Value) -> String {
+        let p = &card["proposal"];
+        let policy = &card["policy"];
+        let short = |value: &Value, n: usize| {
+            let text = value.as_str().unwrap_or("");
+            let mut s = text.chars().take(n).collect::<String>();
+            if text.chars().count() > n {
+                s.push('…');
+            }
+            s
+        };
+        let mut text = format!(
+            "{} · proposal v{}\n{}\n",
+            p["title"].as_str().unwrap_or("Request"),
+            card["identity"]["base"]["revision"],
+            short(&p["objective"], 240)
+        );
+        text.push_str(&Self::delivery_terms(policy));
         for role in ["coordinator", "implementation", "review"] {
             text.push_str(&Self::role_summary(policy, role));
             text.push('\n');
@@ -133,7 +138,7 @@ impl App {
         if !self.coordination_mode() || height == 0 || self.journal.connection != "connected" {
             return;
         }
-        if self.modal != Modal::None && !(self.modal == Modal::Scope && self.scope_step == 3) {
+        if self.modal != Modal::None && self.modal != Modal::PlanReview && !(self.modal == Modal::Scope && self.scope_step == 3) {
             return;
         }
         let Some(card) = self.coordination_card().cloned() else {
@@ -145,11 +150,13 @@ impl App {
         if card["presented"] == true || self.card_presenting.as_deref() == Some(id) {
             return;
         }
-        if self.modal == Modal::Scope && self.scope_step == 3 {
+        if self.modal == Modal::PlanReview && !self.plan_is_current() {return;}
+        if self.modal == Modal::PlanReview || self.modal == Modal::Scope && self.scope_step == 3 {
             self.card_presenting = Some(id.into());
             self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"coordination.present","payload":{"subject_id":self.conversation_subject,"card_id":id}})));
             return;
         }
+        if !self.advanced_view { return; }
         let mut line = 0;
         for message in self
             .journal
@@ -482,6 +489,133 @@ mod proposal_presentation_tests {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
     }
     #[test]
+    fn simple_plan_review_opens_on_a_ready_revision_and_approves_it_directly() {
+        let mut app = tests::continuous_app();
+        let scope = app.current_scope().unwrap().clone();
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["coordination"] = serde_json::json!({"version":1,"requests":[{"subject_id":"discussion","request_id":"request",
+            "scope":scope,"card":{"card_id":"approved-revision","ready":true,"presented":true,
+            "identity":{"base":scope["base"]},"proposal":scope["record"]["proposal"]}}]});
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| app.render(frame, Duration::ZERO))
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            screen.contains("Review your plan"),
+            "Ready proposal did not open for review"
+        );
+        assert!(screen.contains("Fixed sample data"));
+        assert!(screen.contains("Approve") && screen.contains("Request changes"));
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(command)) = app.take_intent() else {
+            panic!("Expected direct approval")
+        };
+        assert_eq!(command["payload"]["text"], "approve");
+        assert_eq!(
+            command["payload"]["interaction"]["card_id"],
+            "approved-revision"
+        );
+    }
+    #[test]
+    fn guided_plan_revision_uses_a_separate_editor_and_advanced_view_survives_reopening() {
+        let mut app = tests::continuous_app();
+        let scope = app.current_scope().unwrap().clone();
+        let mut terminal = Terminal::new(TestBackend::new(60, 18)).unwrap();
+        app.input(Event::Paste("unfinished chat".into()));
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["coordination"] = serde_json::json!({
+            "version":1,"requests":[{"subject_id":"discussion","request_id":"request","scope":scope,
+            "card":{"ready":true,"card_id":"first","identity":{"base":scope["base"]},"proposal":scope["record"]["proposal"]}}]});
+        terminal.draw(|f| app.render(f, Duration::ZERO)).unwrap();
+        assert_eq!(app.modal, Modal::None);
+        assert!(app.take_intent().is_none());
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"] =
+            serde_json::json!({"workflows":[],"units":[]});
+        app.input(key(KeyCode::F(9)));
+        app.input(key(KeyCode::Enter));
+        assert_eq!(app.modal, Modal::PlanReview);
+        terminal.draw(|f| app.render(f, Duration::ZERO)).unwrap();
+        let Some(LiveIntent::Dialogue(present)) = app.take_intent() else {
+            panic!("Missing presentation")
+        };
+        assert_eq!(present["action"], "coordination.present");
+        app.input(key(KeyCode::Right));
+        app.input(key(KeyCode::Enter));
+        app.input(Event::Paste("Keep the history between restarts".into()));
+        let saved = app.conversation_ui_state();
+        let mut reopened = tests::continuous_app();
+        reopened.live.as_mut().unwrap().conversation =
+            app.live.as_ref().unwrap().conversation.clone();
+        reopened.restore_conversation_ui(&saved).unwrap();
+        assert_eq!(reopened.modal, Modal::PlanChanges);
+        assert_eq!(
+            reopened.revision_editor.text(),
+            "Keep the history between restarts"
+        );
+        assert_eq!(reopened.composer.text(), "unfinished chat");
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(change)) = app.take_intent() else {
+            panic!("Missing change")
+        };
+        assert_eq!(change["payload"]["request_revision"], true);
+        assert_eq!(
+            change["payload"]["text"],
+            "Keep the history between restarts"
+        );
+        assert_eq!(change["payload"]["interaction"]["card_id"], "first");
+        assert_eq!(app.composer.text(), "unfinished chat");
+
+        app.open_plan_review();
+        app.input(key(KeyCode::Char('!')));
+        assert_eq!(app.modal, Modal::PlanChanges);
+        assert!(app.revision_editor.text().contains('!'));
+        app.input(key(KeyCode::Esc));
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["coordination"]["requests"][0]
+            ["card"]["card_id"] = serde_json::json!("revised");
+        app.input(key(KeyCode::Enter));
+        assert!(
+            app.take_intent().is_none(),
+            "An unseen revision cannot receive the old approval"
+        );
+        app.input(key(KeyCode::Esc));
+        app.composer.clear();
+        terminal.draw(|f| app.render(f, Duration::ZERO)).unwrap();
+        let Some(LiveIntent::Dialogue(shown)) = app.take_intent() else {
+            panic!("Missing new presentation")
+        };
+        assert_eq!(shown["payload"]["card_id"], "revised");
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(approve)) = app.take_intent() else {
+            panic!("Missing approval")
+        };
+        assert_eq!(approve["payload"]["interaction"]["card_id"], "revised");
+
+        for ch in "/mode advanced".chars() {
+            app.input(key(KeyCode::Char(ch)));
+        }
+        app.input(key(KeyCode::Enter));
+        assert_eq!(app.conversation_ui_state()["view_mode"], "advanced");
+        let mut reopened = tests::continuous_app();
+        reopened
+            .restore_conversation_ui(&app.conversation_ui_state())
+            .unwrap();
+        assert!(reopened.advanced_view);
+        for ch in "/mode".chars() {
+            reopened.input(key(KeyCode::Char(ch)));
+        }
+        reopened.input(key(KeyCode::Enter));
+        assert_eq!(reopened.modal, Modal::ViewMode);
+        reopened.input(key(KeyCode::Up));
+        reopened.input(key(KeyCode::Enter));
+        assert!(!reopened.advanced_view);
+    }
+    #[test]
     fn new_project_prompts_for_setup_in_chat_and_keeps_the_draft() {
         let mut app = tests::continuous_app();
         let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
@@ -505,6 +639,7 @@ mod proposal_presentation_tests {
     #[test]
     fn coordination_card_presentation_and_explicit_inline_approval_share_exact_identity() {
         let mut a = tests::continuous_app();
+        a.advanced_view = true;
         let head = a.current_scope().unwrap().clone();
         let card = serde_json::json!({"card_id":"exact-card","ready":true,"presented":false,"event_seq":500,"identity":{"base":head["base"],"request_id":"request","subject_id":"discussion"},"proposal":head["record"]["proposal"],"policy":{"provider":"codex","model":"gpt-6.1-sol","dependency_network":false,"main_policy":"checked-fast-forward","workers":{"concurrency":2},"fallback":[]}});
         a.live.as_mut().unwrap().conversation.as_mut().unwrap()["coordination"] = serde_json::json!({"version":1,"requests":[{"subject_id":"discussion","request_id":"request","scope":head,"status":"Awaiting your approval","card":card.clone()}]});
