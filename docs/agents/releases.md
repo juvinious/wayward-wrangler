@@ -23,8 +23,9 @@ Read only when changing release automation. The human process is
   earlier validation job cannot accidentally change which command it tests.
 - Validate YAML/actions with checksum-verified actionlint and run focused scripts.
   Reuse existing package/install evidence unless packaging/application changes.
-  A hosted tag workflow/public download remains unverified until the user triggers
-  it. The known container DNS failure is separate; do not claim this work fixed it.
+  For v0.1.0 the tag validation, security audit and package checks passed. The
+  publish job failed on its tag lookup. The operator-authorized manual publication
+  used the verified job artifacts and the public installer succeeded. The known container DNS failure is separate; do not claim this work fixed it.
 
 References: [GitHub reusable workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows),
 [tag push events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)

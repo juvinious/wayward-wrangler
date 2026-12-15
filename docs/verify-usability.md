@@ -80,5 +80,4 @@ automatic cleanup and uninstall commands are subsequent work.
 
 The success criterion is completing useful work, rebuilding Waywr and continuing
 in that project without repair commands. Report concrete steps and the visible
-failure when that loop is interrupted. The public installer is implemented; its first published release download remains
-unverified. Uninstall and additional package channels remain planned.
+failure when that loop is interrupted. The public installer has been verified with the published v0.1.0 Linux bundle. Uninstall and additional package channels remain planned.
