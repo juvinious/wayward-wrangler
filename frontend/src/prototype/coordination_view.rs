@@ -70,7 +70,7 @@ impl App {
                 None => "unconfigured",
             },
             profile["model"].as_str().unwrap_or("?"),
-            profile["effort"].as_str().unwrap_or("?"),
+            profile["options"]["reasoning"].as_str().or_else(|| profile["effort"].as_str()).unwrap_or("default"),
             if pin.is_null() {
                 " (default)"
             } else {
@@ -95,49 +95,38 @@ impl App {
             card["identity"]["base"]["revision"],
             short(&p["objective"], 240)
         );
-        for deliverable in p["deliverables"].as_array().into_iter().flatten().take(3) {
-            text.push_str(&format!("• {}\n", short(deliverable, 110)));
+        let workflow = &policy["project_workflow"];
+        let target = workflow["target"].as_str().unwrap_or("main");
+        if workflow["baseline_input"] == "initialize-files" {
+            text.push_str(&format!("Start with {} project files. ",
+                workflow["input_manifest"]["files"].as_u64().unwrap_or(0)));
         }
-        text.push_str(&format!(
-            "{} deliverables · {} acceptance checks · Details shows the complete scope.\n",
-            p["deliverables"].as_array().map_or(0, Vec::len),
-            p["acceptance_criteria"].as_array().map_or(0, Vec::len)
-        ));
+        if workflow["completion"] == "github-pr" {
+            text.push_str(&format!("Open a PR in {} via {} and {} merge into {target} after checks.\n",
+                workflow["repository"].as_str().unwrap_or("?"),
+                workflow["remote"].as_str().unwrap_or("?"),
+                workflow["merge_method"].as_str().unwrap_or("?")));
+        } else {
+            text.push_str(&format!("Build, check and integrate locally on {target}.\n"));
+        }
+        if workflow["human_validation"] == true {
+            text.push_str("You review the result before integration.\n");
+        }
+        if policy["dependency_network"] == true {
+            text.push_str("Workers may download dependencies.\n");
+        }
+        if let Some(roots) = workflow["generated_outputs"].as_array().filter(|a| !a.is_empty()) {
+            let names = roots.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+            text.push_str(&format!("Clean generated outputs in {}.\n", names.join(", ")));
+        }
         for role in ["coordinator", "implementation", "review"] {
             text.push_str(&Self::role_summary(policy, role));
             text.push('\n');
         }
-        if let Some(hashes) = policy["routing"]["roles"]["review"]
-            .as_array()
-            .filter(|a| a.len() > 1)
-        {
-            let names = hashes
-                .iter()
-                .filter_map(|h| policy["routing"]["profiles"][h.as_str()?]["name"].as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            text.push_str(&format!(
-                "Review permission: {names}. The effective reviewer above is enforced.\n"
-            ));
+        for decision in p["unresolved_decisions"].as_array().into_iter().flatten() {
+            text.push_str(&format!("Approving leaves this open: {}\n", decision.as_str().unwrap_or("")));
         }
-        if policy["project_workflow"]["generated_outputs"].as_array().is_some_and(|a|!a.is_empty()){text.push_str(&format!("Generated output roots eligible for inventoried retirement: {}\n",policy["project_workflow"]["generated_outputs"]));}
-        if policy["project_workflow"].is_object(){let p=&policy["project_workflow"];text.push_str(&format!("Baseline: {} ({}) → target {} · {}\nHuman validation before integration: {} · retention {}\n{}\n",p["baseline"],p["baseline_input"],p["target"],p["completion"],p["human_validation"],p["retention"],if p["ready"]==true{"Setup ready; approval includes these exact choices".into()}else{format!("Setup needs attention: {} · F3 → 7 Project",p["blockers"])}));}
-        let fallback = policy["fallback"].as_object().map_or(
-            policy["fallback"].as_array().is_some_and(|a| !a.is_empty()),
-            |roles| {
-                roles
-                    .values()
-                    .any(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-            },
-        );
-        text.push_str(&format!("Policy: dependency downloads {}; selected integration policy above (legacy: checked local main); Concurrent workers: {}; fallback {}.\n",if policy["dependency_network"]==true{"allowed"}else{"disabled"},policy["workers"]["concurrency"],if fallback{"explicit configured alternatives"}else{"disabled; wait for capacity"}));
-        for unresolved in p["unresolved_decisions"].as_array().into_iter().flatten() {
-            text.push_str(&format!(
-                "Unresolved — approval acknowledges: {}\n",
-                unresolved.as_str().unwrap_or("")
-            ));
-        }
-        if policy["project_workflow"]["completion"]=="github-pr"{text.push_str(&format!("Publication authority: repository {} · remote {} · base {} · {} merge, normal GitHub gates.\n",policy["project_workflow"]["repository"],policy["project_workflow"]["remote"],policy["project_workflow"]["target"],policy["project_workflow"]["merge_method"]));}else{text.push_str("Scoped edits, tests, local commits and reviewed integration; no remote publication or unrelated projects.\n");}text.push_str("Reply approve, request a change, or expand Details below.");
+        text.push_str("/plan for deliverables, acceptance checks and full permissions.");
         text
     }
     fn present_visible_card(&mut self, top: usize, height: usize, width: u16) {
@@ -284,6 +273,9 @@ impl App {
         }
     }
     pub fn message_acknowledgement(&mut self, id: &str, out: &Value) -> bool {
+        if out["input_id"].is_string()&&out["delivery"]=="pending"{
+            self.notice="Steering pending · applies at the next agent boundary".into();return true;
+        }
         if out["input_id"].is_string() {
             if !self.finished_inputs.iter().any(|v| v == id) {
                 self.notice = "Message received; resolving its saved request context".into();
@@ -489,12 +481,35 @@ mod proposal_presentation_tests {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
     }
     #[test]
+    fn new_project_prompts_for_setup_in_chat_and_keeps_the_draft() {
+        let mut app = tests::continuous_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = serde_json::json!({"version":1,"requests":[{"subject_id":"discussion","status":"Project setup needed","card":{"ready":false,"setup_required":true,"policy":{"project_workflow":{"revision":3}}}}]});
+        chat["development"]["project_setup"] = serde_json::json!({"settings":{"revision":3,"baseline":"HEAD","baseline_input":"committed","target":null,"completion":"checked-local","retention":"retain"},"observed":{"head":null}});
+        app.input(Event::Paste("my draft".into()));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| app.render(frame, Duration::ZERO)).unwrap();
+        let screen: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+        assert!(screen.contains("Use project files on branch main"), "{screen}");
+        app.input(key(KeyCode::F(5)));
+        let Some(LiveIntent::Dialogue(command)) = app.take_intent() else { panic!("Missing setup choice") };
+        assert_eq!(command["action"], "project.setup");
+        assert_eq!(command["payload"]["expected_revision"], 3);
+        assert_eq!(command["payload"]["settings"]["baseline_input"], "initialize-files");
+        assert_eq!(command["payload"]["settings"]["target"], "main");
+        assert_eq!(command["payload"]["settings"]["retention"], "retain");
+        assert_eq!(app.composer.text(), "my draft");
+        assert!(app.take_intent().is_none());
+    }
+    #[test]
     fn coordination_card_presentation_and_explicit_inline_approval_share_exact_identity() {
         let mut a = tests::continuous_app();
         let head = a.current_scope().unwrap().clone();
         let card = serde_json::json!({"card_id":"exact-card","ready":true,"presented":false,"event_seq":500,"identity":{"base":head["base"],"request_id":"request","subject_id":"discussion"},"proposal":head["record"]["proposal"],"policy":{"provider":"codex","model":"gpt-6.1-sol","dependency_network":false,"main_policy":"checked-fast-forward","workers":{"concurrency":2},"fallback":[]}});
         a.live.as_mut().unwrap().conversation.as_mut().unwrap()["coordination"] = serde_json::json!({"version":1,"requests":[{"subject_id":"discussion","request_id":"request","scope":head,"status":"Awaiting your approval","card":card.clone()}]});
-        assert!(App::proposal_card_text(&card).contains("Concurrent workers: 2"));
+        let summary = App::proposal_card_text(&card);
+        assert!(!summary.contains("legacy:"), "Internal policy commentary in the proposal");
+        assert!(summary.contains("/plan"));
         let prose =
             "A failed check, rejected input, and blocked source must be handled before delivery.";
         a.live.as_mut().unwrap().conversation.as_mut().unwrap()["coordination"]["requests"][0]["card"]
@@ -509,6 +524,9 @@ mod proposal_presentation_tests {
         );
         a.input(key(KeyCode::Esc));
         t.draw(|f| a.render(f, Duration::ZERO)).unwrap();
+        let screen: String = t.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+        assert!(screen.contains("Approve this plan?"));
+        assert!(screen.contains("Type approve"));
         let Some(LiveIntent::Dialogue(shown)) = a.take_intent() else {
             panic!("Visible card needs presentation receipt")
         };
@@ -529,7 +547,10 @@ mod proposal_presentation_tests {
         assert_eq!(a.modal, Modal::Scope);
         assert!(a.take_intent().is_none(), "Empty Enter cannot approve");
         a.input(key(KeyCode::Esc));
-        a.focus = Focus::Activity;
+        a.card_action = 0;
+        a.input(key(KeyCode::Tab));
+        assert_eq!(a.focus, Focus::Activity, "Tab should focus the displayed choices");
+        a.input(key(KeyCode::Right));
         a.input(key(KeyCode::Enter));
         let Some(LiveIntent::Dialogue(approval)) = a.take_intent() else {
             panic!()
@@ -596,7 +617,8 @@ mod proposal_presentation_tests {
         }
         assert_eq!(a.draft_reply.as_ref().unwrap()["card_id"], "old-policy");
         a.input(key(KeyCode::Enter));
-        assert_eq!(a.modal, Modal::Detach);
+        assert!(a.detached);
+        assert_eq!(a.modal, Modal::None);
         assert!(a.composer.text().is_empty());
         assert!(a.draft_reply.is_none());
         a.input(key(KeyCode::Esc));

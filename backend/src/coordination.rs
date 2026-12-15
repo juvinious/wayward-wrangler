@@ -189,26 +189,30 @@ fn card(tx: &Transaction<'_>, s: &Session, subject: &str) -> Result<Option<Value
         return Ok(None);
     }
     let pending:i64=tx.query_row("SELECT count(*) FROM dialogue_inputs d JOIN conversation_turns t USING(turn_id) WHERE d.subject_id=?1 AND t.status IN ('queued','reserved','held','uncertain')",[subject],|r|r.get(0)).map_err(|e|e.to_string())?;
-    let ready = head["needs_revision"] != true
+    let eligible = head["needs_revision"] != true
         && pending == 0
         && !questions.iter().any(|q| q["status"] == "open")
         && serde_json::from_value::<crate::scope_contract::Proposal>(
             head["record"]["proposal"].clone(),
         )
         .is_ok_and(|p| p.eligible());
+    let setup_required = eligible && policy["project_workflow"]["ready"] == false;
+    let ready = eligible && !setup_required;
     let reason = if pending > 0 {
         "Same-request input is waiting or unresolved"
     } else if head["needs_revision"] == true {
         "The saved answers require a proposal revision"
     } else if questions.iter().any(|q| q["status"] == "open") {
         "Answer the open question first"
-    } else if !ready {
+    } else if setup_required {
+        "Choose the starting files and target branch before approving this plan"
+    } else if !eligible {
         "The proposal is incomplete"
     } else {
         ""
     };
     Ok(Some(
-        json!({"card_id":id,"identity":identity,"proposal":head["record"]["proposal"],"policy":policy,"ready":ready,"reason":reason,"scope":head}),
+        json!({"card_id":id,"identity":identity,"proposal":head["record"]["proposal"],"policy":policy,"ready":ready,"setup_required":setup_required,"reason":reason,"scope":head}),
     ))
 }
 pub fn refresh(s: &Session) -> Result<(), String> {
@@ -311,7 +315,9 @@ pub fn snapshot(s: &Session) -> Result<Value, String> {
                 .unwrap_or(false);
             value["presented"] = json!(presented);
             if value["ready"] == true {
-                v["status"] = json!("Awaiting your approval")
+                v["status"] = json!("Awaiting your approval");
+            } else if value["setup_required"] == true {
+                v["status"] = json!("Project setup needed");
             }
             v["card"] = value;
         }
@@ -938,7 +944,7 @@ fn pump_answers(s: &Session) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     pub(super) fn fixture() -> (tempfile::TempDir, Session) {
         crate::provider_selection::recovery_tests::fixture()
@@ -946,7 +952,7 @@ mod tests {
     pub(super) fn input(s: &Session, id: &str, text: &str, card_id: Value) -> Value {
         command(s,&json!({"command_id":id,"action":"coordination.submit","payload":{"subject_id":"discussion","text":text,"interaction":{"version":1,"subject_id":"discussion","card_id":card_id,"provenance":{"deliberate_submission":true,"kind":"deliberately submitted paste or recall"}}}})).unwrap()
     }
-    pub(super) fn seed(s: &Session) -> String {
+    pub(crate) fn seed(s: &Session) -> String {
         let sent=s.conversation_submit(&json!({"command_id":"fixture-request","action":"submit_message","payload":{"text":"Fixture request, no native execution","subject_id":"discussion"}})).unwrap();
         let mut c = s.workflow.connection().unwrap();
         let tx = c.transaction().unwrap();
@@ -989,8 +995,33 @@ mod tests {
             .unwrap()
             .into()
     }
-    pub(super) fn present(s: &Session, id: &str) {
+    pub(crate) fn present(s: &Session, id: &str) {
         assert_eq!(command(s,&json!({"command_id":format!("show-{id}"),"action":"coordination.present","payload":{"subject_id":"discussion","card_id":id}})).unwrap()["status"],"accepted");
+    }
+    #[test]
+    fn new_project_prompts_for_setup_then_accepts_the_displayed_plan() {
+        let (root, s) = fixture();
+        crate::project_workflow::initialize(root.path()).unwrap();
+        let original = seed(&s);
+        let request = snapshot(&s).unwrap()["requests"][0].clone();
+        assert_eq!(request["status"], "Project setup needed");
+        assert_eq!(request["card"]["ready"], false);
+        assert_eq!(input(&s, "too-soon", "approve", json!(original))["route"], "clarify_approval");
+
+        let mut settings = crate::project_workflow::settings(&s).unwrap().unwrap();
+        settings["target"] = json!("main");
+        settings["baseline_input"] = json!("initialize-files");
+        crate::project_workflow::command(&s, &json!({"command_id":"choose-start","action":"project.setup","payload":{"expected_revision":settings["revision"],"settings":settings}})).unwrap();
+        pump(&s).unwrap();
+        let request = snapshot(&s).unwrap()["requests"][0].clone();
+        assert_eq!(request["status"], "Awaiting your approval");
+        let id = request["card"]["card_id"].as_str().unwrap();
+        assert_ne!(id, original);
+        assert_ne!(s.scope_detail("fixture-task").unwrap().unwrap()["authorized"], true);
+        present(&s, id);
+        assert_eq!(input(&s, "approve-plan", "approve", json!(id))["route"], "authorize_scope");
+        pump(&s).unwrap();
+        assert_eq!(s.scope_detail("fixture-task").unwrap().unwrap()["authorized"], true);
     }
     #[test]
     fn ordinary_recap_and_general_chat_after_delivery_preserve_request_and_authority() {
