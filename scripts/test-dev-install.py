@@ -45,7 +45,7 @@ class LocalInstall(unittest.TestCase):
             self.assertIn(first_manifest['release_id'], version)
             run([launcher, 'init', project])
             saved = {path: path.read_bytes() for path in (project / '.waywr').rglob('*') if path.is_file()}
-            run(['sh', SCRIPT, '--prefix', prefix])
+            run([launcher, 'update'])
             second = (prefix / 'current').resolve()
             self.assertNotEqual(first, second, 'A rebuild must select a fresh immutable artifact')
             manifest = json.loads((second / 'manifest.json').read_text())
@@ -59,7 +59,7 @@ class LocalInstall(unittest.TestCase):
             wrapper.write_text('#!/bin/sh\necho "Fixture compiler failure" >&2\nexit 23\n')
             wrapper.chmod(0o755)
             failed_env = dict(os.environ, RUSTC_WRAPPER=str(wrapper))
-            failed = run(['sh', SCRIPT, '--prefix', prefix], env=failed_env, ok=False)
+            failed = run([launcher, 'update'], env=failed_env, ok=False)
             self.assertIn('Fixture compiler failure', failed.stderr)
             self.assertEqual((prefix / 'current').resolve(), second)
             self.assertIn(manifest['release_id'], run([launcher, '--version']).stdout)

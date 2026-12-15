@@ -15,15 +15,12 @@ of completed ordinary use.
 3. Coordination through a substantial application. Use actual task delivery across
    selected models to improve it; catalog coverage and fixtures are insufficient.
 
-## Current priority: significant real workflow before release
+## Current priority
 
-The operator confirmed the proposal → coordinator → workers → working outcome
-on QuickCalc. [Acceptance notes](release-acceptance.md) record the result and define the proposed Workboard
-run, evidence and failure rules. Prepare a fresh isolated project/candidate; do
-not build the app outside Waywr or count fixture replies as useful delivery.
-Model roles and permission to use provider authentication are pending user input.
-The actual presented scope/policy still requires human approval in Waywr.
-Release automation is prepared, not permission to publish before this journey.
+Finish build, installation and upgrades on this branch, then hand it to the
+user for review and merge. Carry usability and delegated QA into the next
+branch. The [QuickCalc result](release-acceptance.md#quickcalc-live-result)
+satisfies the ordinary workflow trial for this checkpoint.
 
 ## Completed local slice: public installation
 
@@ -44,10 +41,9 @@ See the [installer report](../reports/public-installer-2026-11-11.md) for exact
 scope/artifacts. The latest hosted build reached packaged TUI startup; the earlier
 builder DNS failure is no longer its current blocker. The
 [CI review](../reports/ci-review-2026-11-12.md) records the startup fix and pending
-hosted rerun. Remaining distribution items are CLI update/uninstall, then first
+hosted rerun. Remaining distribution items include uninstall, first
 release/publication and Debian packaging. Do not
-silently include these in the completed authentication fix. Update-source metadata
-and artifact collection belong with update/uninstall. No global/private Node
+silently include these in the completed authentication fix. Update-source metadata ships with the installer. Artifact collection is deferred. No global/private Node
 provisioning or cross-platform expansion was added.
 
 ## Preserve while implementing

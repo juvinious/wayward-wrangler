@@ -1,9 +1,8 @@
 # Significant real-workflow acceptance
 
-Audience: agents preparing/observing the first release readiness run. The user
-requires one significant proposal → coordinator → workers → reviewed working
-outcome before release. The concrete [Workboard brief](../../examples/release-acceptance-brief.md)
-is proposed; it is not an execution receipt or an approved application scope.
+The [Workboard brief](../../examples/release-acceptance-brief.md) proposes a
+larger coordination exercise for a later branch. The current branch focuses on
+build, install and upgrades after the completed calculator run.
 
 ## QuickCalc live result
 

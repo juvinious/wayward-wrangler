@@ -4,7 +4,7 @@ Only the HTTPS download transport is local; no Waywr binary is substituted. All
 processes, HOME/XDG paths and application state belong to this temporary fixture.
 """
 import fcntl, hashlib, json, os, pathlib, pty, select, shutil, signal, socket as net, struct
-import subprocess, sys, tempfile, termios, time
+import subprocess, sys, tarfile, tempfile, termios, time
 from installer_fixture import release_transport
 
 ARCHIVE = pathlib.Path(sys.argv[1]).resolve()
@@ -63,17 +63,38 @@ def main():
             assert digest(installed/relative)==expected, relative
         # Exact-version installation is also public and idempotent.
         run(['sh',installer,'--version',version,'--repo','example/wayward-wrangler'])
+        # Two real immutable releases, with a fixture ID for the second archive.
+        # Drive every upgrade through the installed launcher outside the checkout.
+        alternate = 'v0.0.0-update-fixture'
+        alternate_name = f'waywr-{alternate}-linux-x86_64-gnu'
+        other = root/'alternate-assets'; other.mkdir()
+        fixture_bundle = root/'fixture-bundle'
+        shutil.copytree(installed, fixture_bundle)
+        fixture_manifest = dict(manifest, release_id=alternate)
+        (fixture_bundle/'manifest.json').write_text(json.dumps(fixture_manifest))
+        archive = other/(alternate_name+'.tar.gz')
+        with tarfile.open(archive, 'w:gz', compresslevel=1) as output:
+            output.add(fixture_bundle, arcname=alternate_name)
+        (other/'SHA256SUMS').write_text(digest(archive)+'  '+archive.name+'\n')
+        env.update(release_transport(root/'transport', other, alternate))
+        run([launcher, 'update', '--version', alternate])
+        assert alternate in run([launcher,'--version']).stdout
         selected=(prefix/'current').readlink()
+        env.update(fixture)
         with (assets/ARCHIVE.name).open('ab') as damaged:
             damaged.write(b'CORRUPT DOWNLOAD')
-        refused_download=run(['sh',installer,'--repo','example/wayward-wrangler'],ok=False)
+        refused_download=run([launcher,'update'],ok=False)
         assert 'checksum mismatch' in refused_download.stderr
         assert (prefix/'current').readlink()==selected
-        assert version in run([launcher,'--version']).stdout
+        assert alternate in run([launcher,'--version']).stdout
         (assets/ARCHIVE.name).unlink()
-        missing_download=run(['sh',installer,'--repo','example/wayward-wrangler'],ok=False)
+        missing_download=run([launcher,'update'],ok=False)
         assert 'archive download failed' in missing_download.stderr
         assert (prefix/'current').readlink()==selected
+        shutil.copy2(ARCHIVE, assets/ARCHIVE.name)
+        run([launcher,'update'])
+        assert launcher.resolve()==(installed/'bin/waywr').resolve()
+        assert version in run([launcher,'--version']).stdout
         assert not list((prefix/'releases').glob('.install-*'))
         requests=(root/'transport/requests').read_text()
         assert '/releases/latest' in requests and '/releases/tags/'+version in requests

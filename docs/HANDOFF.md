@@ -1,15 +1,16 @@
 # Waywr handoff
 
-QuickCalc passed the operator’s live trial from request to working application.
-The only reported execution blocker was host dependencies. See the
-[trial result](agents/release-acceptance.md#quickcalc-live-result).
+Build, install and upgrades are ready for local review. The installed
+`waywr update` rebuilds its source checkout or downloads from its saved release
+repository into the same prefix. The [distribution guide](distribution.md)
+covers first install and older installations.
 
-The next local build shows blocking questions in chat. F9 opens the current
-request’s pending actions and can start a reply to a saved development question.
-An isolated TUI regression covers the prompt, task ownership and reply path.
-The remaining usability target is recognizing and acting on prompts during
-ordinary work. See the [controls guide](tui-controls.md). The next proposed
-delegation slice is [task-based QA](agents/task-profile-routing.md).
+Isolated source and packaged installs passed through the stable launcher,
+including failed upgrades that preserved the selected release. The packaged
+service and TUI opened outside the checkout. Release HTTPS was simulated locally.
+A hosted tag build and published download remain unverified.
 
-[Security follow-up](reports/security-update-2026-12-14.md) ·
-[Release trial](agents/release-acceptance.md)
+The user owns push and merge to main. Resume UI and delegation work on a new
+branch after merge. [QuickCalc passed](agents/release-acceptance.md#quickcalc-live-result).
+[Task-based QA](agents/task-profile-routing.md) and the larger Workboard exercise
+are follow-ups. See the [security checkpoint](reports/security-update-2026-12-14.md).

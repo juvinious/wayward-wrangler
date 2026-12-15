@@ -25,17 +25,15 @@ model controls and mouse-wheel scrolling. See [controls](tui-controls.md) and th
 
 The [public installer](distribution.md#install-a-public-binary-release) now supports
 latest-stable/exact-version HTTPS downloads without GitHub login. Publication of
-the updated installer and first binary release remains. Update and uninstall must use the same
-application bundle, preserve project data and require no per-project application
-upgrade. Debian packaging follows a working install/update/uninstall route;
+the updated installer and first binary release remains. The installed launcher
+updates a source or binary installation in place. Uninstall remains planned. Debian packaging follows a working install/update/uninstall route;
 additional channels come later. More platforms require their own release builds.
 
 ## Coordination through a substantial application
 
-Useful task delivery across selected models remains to be established. Before the
-first release, a significant app must go through proposal, human scope approval,
-coordinator delegation, worker implementation, exact review/checks and accepted
-local delivery without manual repair of the orchestration.
+QuickCalc completed the request-to-delivery journey with delegated arithmetic and
+GUI work. After distribution, the next coordination milestone is a substantial
+web application with independent verification and browser inspection.
 
 The proposed [Workboard acceptance brief](../examples/release-acceptance-brief.md)
 covers a local web app with login/roles, persistent projects/tasks/comments,

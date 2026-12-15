@@ -110,7 +110,14 @@ awk -v prefix="$name/" 'index($0,prefix)!=1 || $0 ~ /[^A-Za-z0-9_.\/-]/ || $0 ~ 
 [ "$(sort "$scratch/names" | uniq -d | wc -l)" -eq 0 ] || fail 'Duplicate archive entries'
 tar -tvzf "$scratch/$name.tar.gz" | awk 'substr($0,1,1)!="-" && substr($0,1,1)!="d" {exit 1}' || fail 'Unsafe archive entry type'
 tar -xzf "$scratch/$name.tar.gz" --no-same-owner --no-same-permissions -C "$scratch"
+node -e 'const fs = require("node:fs"); const [manifest, tag] = process.argv.slice(1); process.exit(JSON.parse(fs.readFileSync(manifest)).release_id === tag ? 0 : 1)' \
+    "$scratch/$name/manifest.json" "$version" || fail 'Downloaded bundle release ID does not match the selected tag'
 set -- "$scratch/$name/bin/waywr" bundle-install --bundle "$scratch/$name" --prefix "$prefix"
+# Releases from before the update command still support ordinary bundle installation.
+if "$scratch/$name/bin/waywr" bundle-install --help | grep -q -- '--update-repo'; then
+    set -- "$@" --update-repo "$repo"
+    if [ "$private" = true ]; then set -- "$@" --private; fi
+fi
 if [ "$select_default" = true ]; then set -- "$@" --select-default; fi
 "$@"
 printf '%s\n' "Installed Waywr $version"

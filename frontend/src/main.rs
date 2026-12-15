@@ -1002,6 +1002,7 @@ fn main() {
         else if args.iter().any(|x| x == "--backend-info") { backend_info() }
         else if args.iter().any(|x|x=="--view-output") { rust_views::viewer(&args[1..]) }
         else if command_name(&args[1..])==Some("models") { models_command(&args[1..]) }
+        else if command_name(&args[1..])==Some("update") { rust_bundle::update(&args[1..]) }
         else if command_name(&args[1..])==Some("bundle-build") { rust_bundle::build(&args[1..]) }
         else if command_name(&args[1..])==Some("bundle-install") { rust_bundle::install(&args[1..]) }
         else {

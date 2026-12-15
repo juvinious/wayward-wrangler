@@ -21,14 +21,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## First-release readiness
 
-Before the first release, complete a significant real Waywr journey: proposal,
-human approval, coordinator decomposition, delegated implementation, exact review,
-combined checks, browser inspection and accepted local delivery. The
-[Workboard brief](../examples/release-acceptance-brief.md) defines the proposed app.
-Working model replies or passing simulated transports do not establish this outcome.
-Record the delivered app revision and any manual repair; an unfinished or broken
-journey is not release readiness. Expected human approvals and normal review/rework
-are part of the process. CI does not run paid provider calls on behalf of this check.
+Exercise a real project through proposal, delegation and delivery. The operator
+confirmed that QuickCalc completed this journey. Verify source installation,
+packaged installation and upgrades through the installed launcher before merging
+the distribution changes. The larger [Workboard trial](../examples/release-acceptance-brief.md)
+is a follow-up for coordination and browser validation.
 
 ## Prepare the release commit
 

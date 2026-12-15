@@ -4,6 +4,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Add `waywr update` for source and binary installs, including exact release tags and custom installation prefixes.
 - Show the coordinator’s blocking question in chat and collect pending request actions under F9.
 - Choose starting files and a branch from chat, then approve the plan or ask for changes.
 - Share provider/model execution through the multi-provider runtime, with searchable models, thinking controls and in-app sign-in.

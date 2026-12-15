@@ -12,8 +12,7 @@ Current authority and next action come from [AGENTS](../../AGENTS.md) and
   directory; an existing release ID cannot be reused with different contents.
 - `scripts/dev-install.sh`: remapped locked build, notices/privacy checks, fresh
   local ID and staged installation. Failed builds retain the selected version.
-  Its printed PATH hint still favors Fish; make installer guidance Bash-first
-  while implementing this slice, with other shells as optional notes.
+  The installer records the checkout for `waywr update` and prints Bash PATH guidance.
 - `scripts/install.sh`: public curl HTTPS transport, latest stable/exact version,
   metadata parsing through the existing Node runtime, checksum-asset digest/archive
   hash and safe extraction before existing bundle-install. No gh/auth fallback;
@@ -24,7 +23,11 @@ Current authority and next action come from [AGENTS](../../AGENTS.md) and
   audit, then publishes those notes/assets through a separate contents-write job.
   [Release notes](releases.md) own this wiring. PR artifacts are not public releases;
   the hosted tag path remains unverified.
-- CLI update/uninstall, saved update repository metadata, artifact collection,
+- The installed `update` command dispatches to the original checkout or the embedded
+  release installer with the recorded repository and access mode. Update sources are
+  local to the installation prefix and release ID. Installation serializes staging
+  and selection per prefix.
+- CLI uninstall, artifact collection,
   first published release and private Node provisioning remain missing. These
   are separate from the completed public installer fix. Public trust uses HTTPS
   to the selected GitHub repository and its asset digest; no independent signing/
@@ -44,7 +47,7 @@ revisions and hosted infrastructure can change.
 
 Root LICENSE and THIRD_PARTY_NOTICES.md are manifest-hashed with explicit MIT/
 notice metadata. New declarations missing either are refused; older manifests
-without that metadata retain their compatibility. Rust notices cover189 Linux
+without that metadata retain their compatibility. Rust notices cover the locked Linux
 normal/build dependencies. Runtime npm attributions/license texts ship separately
 in resources/model-runtime/THIRD_PARTY_NOTICES.md. Regenerate Rust notices after
 dependency changes with `python3 scripts/generate-notices.py`, review and check.
@@ -101,10 +104,10 @@ corrupt/missing download refusal with the working application still selected.
 Its helper blocks gh in public mode and fixtures only HTTPS transport; all paired
 executables are real. Runtime tracing reports no source-checkout access.
 
-The user deferred hosted build/DNS, update/uninstall and publication/packaging
-for subsequent review. No remote rerun, global install or account call is implied.
-The remaining dev-install Fish-only PATH hint can be standardized when its output
-is next changed; documentation already uses Bash by default.
+The packaged installer harness covers upgrades to an explicit tag and back to
+latest stable using local HTTPS transport fixtures, including failed downloads.
+The dev-install harness drives rebuild and failed-build recovery through the
+installed CLI. Hosted publication and global installation belong to the user.
 
 API reference: [GitHub release metadata](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 and [release asset digest/downloads](https://docs.github.com/en/rest/releases/assets#get-a-release-asset).

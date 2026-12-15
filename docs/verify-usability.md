@@ -65,8 +65,8 @@ unexpected block or missing explanation.
 ## Rebuild and return
 
 Use `/pause` if you want to stop new dispatch, then Ctrl-Q or `/exit` to leave
-immediately. Leaving alone keeps background work running. From the Waywr source checkout,
-repeat `sh scripts/dev-install.sh` after a local application change. Then return
+immediately. Leaving alone keeps background work running. After a local application change,
+run `waywr update` with the installed launcher. Then return
 to the same project and run `waywr` again. `waywr --version` shows the new generated
 artifact ID. No manual bundle IDs, rebinding or project upgrade command is needed.
 Conversation, settings, draft/work and intentional pause should remain. Resume
@@ -81,5 +81,4 @@ automatic cleanup and uninstall commands are subsequent work.
 The success criterion is completing useful work, rebuilding Waywr and continuing
 in that project without repair commands. Report concrete steps and the visible
 failure when that loop is interrupted. The public installer is implemented; its first published release download remains
-unverified. `waywr update`, `waywr uninstall` and additional package channels
-remain unimplemented.
+unverified. Uninstall and additional package channels remain planned.

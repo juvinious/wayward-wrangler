@@ -92,7 +92,11 @@ pub fn command()->Command {
             .arg(opt("output").required(true)).arg(opt("source-root").required(true))
             .arg(opt("frontend").required(true)).arg(opt("service").required(true))
             .arg(opt("runner").required(true)))
-        .subcommand(Command::new("bundle-install").arg(opt("bundle").required(true)).arg(opt("prefix").required(true)).arg(flag("select-default")));
+        .subcommand(Command::new("update").about("Update this installation from its original checkout or release repository")
+            .arg(opt("version").value_name("TAG").help("Install an exact published release (release installations only)")))
+        .subcommand(Command::new("bundle-install").arg(opt("bundle").required(true)).arg(opt("prefix").required(true)).arg(flag("select-default"))
+            .arg(opt("update-repo").conflicts_with("source-checkout"))
+            .arg(flag("private").requires("update-repo")).arg(opt("source-checkout")));
     for name in ["probe-start","probe-resume","probe-cancel","probe-observe"] {
         root=root.subcommand(Command::new(name).arg(Arg::new("name").required(true)).arg(opt("workspace"))
             .arg(opt("socket")).arg(opt("seconds")).arg(opt("mode").value_parser(["success","failure"])).arg(flag("detach")));

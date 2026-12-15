@@ -20,8 +20,7 @@ Pi's terminal application is not used. See [provider setup](docs/provider-select
 Waywr remains experimental. Provider availability depends on credentials and
 model capabilities; catalog entries do not guarantee access or task quality.
 Compatible projects reopen with the selected application without requiring the
-build that created them. Public binary release publication and CLI update/uninstall remain
-incomplete. Use [source installation](#build-and-install-from-source) today;
+build that created them. Use [source installation](#build-and-install-from-source) today;
 see [distribution](docs/distribution.md) and the [roadmap](docs/roadmap.md).
 
 See the [changelog](CHANGELOG.md) for user-visible changes and the
@@ -301,9 +300,10 @@ cd PROJECT
 waywr
 ```
 
-Plain `waywr` prompts for first-use setup when needed. After editing Waywr, close
-its old TUI and repeat `sh scripts/dev-install.sh` from this checkout, then reopen
-the same project with `waywr`. No bundle ID, per-project rebind or separate service
+Plain `waywr` prompts for first-use setup when needed. After editing or updating
+the Waywr checkout, run `waywr update` from any directory. Reopen the same
+project with `waywr`. Older installations need one install with the updated script
+to register the checkout. No bundle ID, per-project rebind or separate service
 command is needed. Idle services are replaced; compatible busy work remains
 attachable with its original owner. Obsolete or stranded sessions are renewed
 automatically as described below. Use `resume` only when you

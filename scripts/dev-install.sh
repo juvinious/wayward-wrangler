@@ -32,9 +32,9 @@ python3 "$root/scripts/check-public-content.py" --artifact "$root/target/release
     --frontend "$root/target/release/waywr" --service "$root/target/release/waywr-service" \
     --runner "$root/target/release/waywr-runner"
 python3 "$root/scripts/check-public-content.py" --artifact "$scratch/bundle"
-"$root/target/release/waywr" bundle-install --bundle "$scratch/bundle" --prefix "$prefix" --select-default
+"$root/target/release/waywr" bundle-install --bundle "$scratch/bundle" --prefix "$prefix" --select-default --source-checkout "$root"
 "$prefix/bin/waywr" --version
 printf '%s\n' "Launcher: $prefix/bin/waywr" 'Project work/settings are preserved. Close the old view and run waywr from your project.'
 if [ "$prefix" = "$HOME/.local/share/wayward-wrangler" ] && ! command -v waywr >/dev/null 2>&1; then
-    printf '%s\n' 'For Fish, add the launcher to PATH once:' '  fish_add_path "$HOME/.local/bin"'
+    printf '%s\n' 'For this Bash session:' '  export PATH="$HOME/.local/bin:$PATH"'
 fi

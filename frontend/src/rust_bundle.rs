@@ -158,15 +158,64 @@ fn select_default(prefix:&Path,id:&str)->io::Result<()> {
         let old=fs::read_link(&current).map_err(|_|err("Default release path is not an owned link"))?;
         if !old.starts_with("releases") || old.components().count()!=2{return Err(err("Default release link is not owned"));}
     }
-    let temporary=prefix.join(".current-next");
-    if fs::symlink_metadata(&temporary).is_ok(){return Err(err("Pending default update exists"));}
-    symlink(format!("releases/{id}"),&temporary)?;
-    fs::rename(&temporary,&current)?;
     for name in ["waywr","wayward-wrangler","awp"]{
         let path=bin.join(name);
         if fs::symlink_metadata(&path).is_err(){symlink(expected,&path)?;}
     }
     if let Some(alias)=user_alias{fs::create_dir_all(alias.parent().unwrap())?;if fs::symlink_metadata(&alias).is_err(){symlink(prefix.join("bin/waywr"),alias)?;}}
+    let temporary = tempfile::Builder::new().prefix(".select-").tempdir_in(prefix)?;
+    let link = temporary.path().join("current");
+    symlink(format!("releases/{id}"), &link)?;
+    fs::rename(link, current)?;
+    Ok(())
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum UpdateSource {
+    Checkout { root: PathBuf },
+    Release { repository: String, private: bool },
+}
+
+fn source_record(prefix: &Path, id: &str) -> PathBuf {
+    prefix.join("update-sources").join(format!("{id}.json"))
+}
+
+pub fn update(args: &[String]) -> io::Result<()> {
+    let executable = env::current_exe()?.canonicalize()?;
+    let release = executable.parent().and_then(Path::parent).ok_or_else(|| err("Missing release directory"))?;
+    let releases = release.parent().filter(|p| p.file_name().is_some_and(|n| n == "releases"));
+    let prefix = releases.and_then(Path::parent).ok_or_else(|| err(
+        "Run update through an installed launcher. Install this checkout with sh scripts/dev-install.sh or use the release installer."
+    ))?;
+    if prefix.join("current/bin/waywr").canonicalize().ok().as_ref() != Some(&executable) {
+        return Err(err("Run update using the selected installation's bin/waywr launcher"));
+    }
+    let id = clean_id(release.file_name().and_then(|n| n.to_str()).unwrap_or(""))?;
+    let file = fs::File::open(source_record(prefix, id)).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            err("This installation has no saved update source. Run its source or release installer once to enable waywr update.")
+        } else { error }
+    })?;
+    let version = args.windows(2).find(|p| p[0] == "--version").map(|p| &p[1]);
+    let mut command = Command::new("sh");
+    match serde_json::from_reader(file)? {
+        UpdateSource::Checkout { root } => {
+            if version.is_some() { return Err(err("--version selects a published release. Source updates build the current checkout.")); }
+            let script = root.join("scripts/dev-install.sh");
+            if !script.is_file() {
+                return Err(err("Original source checkout unavailable. Run scripts/dev-install.sh from its new location with the same --prefix."));
+            }
+            command.arg(script);
+        }
+        UpdateSource::Release { repository, private } => {
+            command.args(["-c", include_str!("../../scripts/install.sh"), "waywr-update", "--repo", &repository]);
+            if private { command.arg("--private"); }
+            if let Some(tag) = version { command.arg("--version").arg(tag); }
+        }
+    }
+    if !command.arg("--prefix").arg(prefix).status()?.success() {
+        return Err(err("Update did not complete. See the installer output above."));
+    }
     Ok(())
 }
 pub fn install(args:&[String])->io::Result<()> {
@@ -176,6 +225,16 @@ pub fn install(args:&[String])->io::Result<()> {
     let manifest=validate(&bundle)?;
     let id=clean_id(manifest["release_id"].as_str().unwrap())?;
     let destination=prefix.join("releases").join(id);
+    let source = if let Ok(root) = value(args, "--source-checkout") {
+        Some(UpdateSource::Checkout { root: PathBuf::from(root).canonicalize()? })
+    } else {
+        value(args, "--update-repo").ok().map(|repository| UpdateSource::Release {
+            repository, private: args.iter().any(|arg| arg == "--private")
+        })
+    };
+    fs::create_dir_all(&prefix)?;
+    let installation_lock = fs::File::open(&prefix)?;
+    installation_lock.lock()?;
     if destination.exists(){
         if digest(&destination.join("manifest.json"))?!=digest(&bundle.join("manifest.json"))?{
             return Err(err("Installed release ID has different contents"));
@@ -183,19 +242,22 @@ pub fn install(args:&[String])->io::Result<()> {
         validate(&destination)?;
     }else{
         fs::create_dir_all(prefix.join("releases"))?;
-        let staging=prefix.join("releases").join(format!(".install-{id}"));
-        if staging.exists(){return Err(err("Incomplete staged installation exists; inspect it"));}
-        fs::create_dir(&staging)?;
+        let temporary = tempfile::Builder::new().prefix(".install-").tempdir_in(prefix.join("releases"))?;
+        let staging = temporary.path();
         for name in manifest["files"].as_object().ok_or_else(||err("Missing file list"))?.keys(){
             let source=bundle.join(name);let target=staging.join(name);
             fs::create_dir_all(target.parent().ok_or_else(||err("No target parent"))?)?;
             fs::copy(source,target)?;
         }
         fs::copy(bundle.join("manifest.json"),staging.join("manifest.json"))?;
-        validate(&staging)?;
+        validate(staging)?;
         let status=Command::new(staging.join("bin/waywr")).arg("--backend-info").status()?;
         if !status.success(){return Err(err("Staged Rust release failed paired backend validation"));}
         fs::rename(&staging,&destination)?;
+    }
+    if let Some(source) = source {
+        waywr_backend::execution::write(&source_record(&prefix, id), &serde_json::to_value(source)?, true)
+            .map_err(err)?;
     }
     if args.iter().any(|arg|arg=="--select-default"){select_default(&prefix,id)?;}
     println!("{}",json!({"release":destination,"release_id":id,

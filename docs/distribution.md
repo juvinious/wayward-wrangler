@@ -12,7 +12,8 @@ conversation state stay in each project's `.waywr` directory.
 | Build and install this checkout | Available: `sh scripts/dev-install.sh` |
 | Public release installer | Implemented over HTTPS without GitHub login; published installer and binary release assets are still needed |
 | Latest stable or an exact version | Supported by `scripts/install.sh`; omit `--version` for latest stable |
-| `waywr update` and `waywr uninstall` | Planned |
+| Upgrade the selected installation | Available with `waywr update` |
+| `waywr uninstall` | Planned |
 | Debian, npm or Homebrew packages | Not provided |
 
 ## Install from source now
@@ -45,8 +46,8 @@ Waywr prompts for setup when needed. Use `/login` to configure a provider, then
 choose a model in F3. Installing the application does not sign in to a provider.
 See [provider setup](provider-selection.md).
 
-To update from source, run `sh scripts/dev-install.sh` again after changing the
-checkout, then reopen the project. No per-project application upgrade is needed.
+After changing or updating that checkout, run `waywr update` from any directory,
+then reopen your project.
 
 ## How binary releases reach users
 
@@ -106,18 +107,29 @@ and run `waywr`; no per-project application upgrade is required.
 
 ## Updates
 
-Today, updating means rebuilding from source or installing another binary
-release through the public installer. The planned command is:
+Run the installed launcher from any directory.
 
 ```bash
 waywr update
+waywr --version
 ```
 
-It will fetch the latest stable release from the saved repository, check it and
-select it for new launches. Projects do not need to be rebound to that version.
-Compatible work already running stays with its existing service until settled;
-the UI can reattach to it. An idle service can switch when the project is reopened.
-Updating must not silently stop or repeat a model call.
+For a source installation, the command rebuilds the original checkout at its
+current contents, including local edits. Pull or check out the changes you want
+before updating. If the checkout moved, run its `scripts/dev-install.sh` again
+with the same prefix.
+
+For a binary installation, the command fetches the latest stable release from the
+repository used at install time. To select a particular published tag, run
+`waywr update --version TAG`. Public installs use HTTPS. Installs made with
+`--private` reuse that choice for updates. The installer verifies the tag, archive
+and paired binaries before selecting the version at the same prefix.
+
+For an older installation or a manually assembled bundle, run the source or
+release installer once to set up the launcher and its update source. A failed
+build or invalid download leaves the selected release available. Reopen Waywr to
+use the update. Compatible busy services finish their work under their existing
+owner. Idle services switch when reopened.
 
 ## Uninstall
 
