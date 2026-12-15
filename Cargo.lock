@@ -2492,7 +2492,7 @@ dependencies = [
 
 [[package]]
 name = "waywr"
-version = "0.4.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "clap",
  "crossterm",
