@@ -74,13 +74,15 @@ constant in Rust. Configure authentication explicitly, then choose a provider/mo
 in F3 before requesting work:
 
 ```bash
+waywr models refresh PROVIDER
 waywr models list --search MODEL_OR_PROVIDER
 waywr models login PROVIDER --method oauth # or --method apiKey when supported
 ```
 
 F3 →1 Profiles supports F search, V provider, C model, manual IDs and options JSON.
-S saves. R rereads the bundled catalog and local configuration. Updating the
-Waywr build brings in changes to the bundled catalog. The project profile is
+S saves. Press Ctrl-R in the model picker, or R in Profiles, to refresh the
+selected provider’s public catalog. Waywr uses the cached models on the next
+launch. New models on supported providers and protocols can arrive this way. The project profile is
 `.waywr/coordinator.json` (preferences schema3). `/plan` reviews saved scope/policy.
 A saved proposal and operating-policy card appears in chat. Reply `approve` or choose
 its inline Approve action to authorize that exact presented revision, with no second

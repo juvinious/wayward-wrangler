@@ -74,6 +74,11 @@ impl App {
         ));
         self.notice="Provider action pending durable acceptance; inspect the updated settings before continuing".into();
     }
+    pub fn catalog_refresh_status(&mut self, message:String, reload:bool) {
+        self.catalog_status=message;
+        if reload { self.provider_command("providers.refresh",serde_json::json!({})); }
+        self.mark();
+    }
     pub fn provider_command_started(&mut self, action: &str, id: &str) {
         if action == "providers.save" {
             if let Some(edit) = &mut self.provider_edit {
@@ -186,7 +191,13 @@ impl App {
                 self.provider_edit = Some(self.provider_draft());
                 self.notice = "Reloaded saved preferences; unsaved edits discarded".into();
             }
-            KeyCode::Char('r') => self.provider_command("providers.refresh", serde_json::json!({})),
+            KeyCode::Char('r') => {
+                let profile=&self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][&name];
+                if let Some(provider)=profile["provider"].as_str() {
+                    let config=profile["transport"]["config"].as_str().map(str::to_owned);
+                    self.intent(LiveIntent::CatalogRefresh{provider:provider.to_owned(), config});
+                }
+            },
             KeyCode::Char('s') => {
                 let p = self.provider_edit.as_ref().unwrap()["preferences"].clone();
                 for profile in p["profiles"].as_object().into_iter().flat_map(|profiles|profiles.values()){
@@ -390,6 +401,7 @@ impl App {
             .map(String::as_str)
             .unwrap_or("default");
         let mut text = format!("Revision {} · current coordinator {}\n",edit["revision"],saved["coordinator"]["profile_id"]);
+        if !self.catalog_status.is_empty() { text.push_str(&self.catalog_status); text.push('\n'); }
         if saved["setup_required"] == true {
             text.push_str("Provider setup required. Choose provider/model and thinking, S save, then A reviews activation. Sending a draft also opens that review directly.\nExisting requests keep their own policies; they do not block new discussions. Opening this form changes no settings.\n\n");
         }
@@ -520,6 +532,18 @@ mod provider_ui_tests {
             "discovery":{"providers":[{"id":"provider-a"},{"id":"provider-b"},{"id":"provider-empty"}],"models":models}}}}));
         app.input(Event::Key(KeyEvent::new(KeyCode::F(3),KeyModifiers::NONE)));
         app
+    }
+    #[test]
+    fn refresh_from_model_picker_targets_visible_provider_and_keeps_draft() {
+        let mut app=navigation_app();
+        app.open_catalog(CatalogScope::Models(Some("provider-b".into())));
+        let draft=app.provider_edit.clone();
+        app.input(Event::Key(KeyEvent::new(KeyCode::Char('r'),KeyModifiers::CONTROL)));
+        assert_eq!(app.take_intent(),Some(LiveIntent::CatalogRefresh{provider:"provider-b".into(),config:None}));
+        assert_eq!(app.provider_edit,draft);
+        app.catalog_refresh_status("Refreshed provider-b".into(),true);
+        assert!(matches!(app.take_intent(),Some(LiveIntent::Dialogue(v)) if v["action"]=="providers.refresh"));
+        assert!(app.provider_picker.is_some());
     }
     #[test]
     fn mouse_wheel_moves_the_model_list_without_applying_or_saving_a_selection(){

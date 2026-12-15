@@ -41,7 +41,7 @@ there, leaving the message unsent until the user presses Enter again.
 
 F3 opens settings. Sections1–7 select Profiles, Roles, Fallback, Switch, Tasks,
 Policy and Project. S saves the current preferences/project draft, L reloads,
-R refreshes public runtime metadata. Section changes reset content scrolling.
+R refreshes the selected profile’s provider catalog in the background. In the picker, Ctrl-R refreshes the provider being browsed and preserves the search. Section changes reset content scrolling.
 
 In Profiles, F or `/` opens all catalog models, V opens providers and C opens
 models for the current provider. Enter on provider/model fields opens the same

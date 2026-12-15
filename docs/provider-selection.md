@@ -34,9 +34,14 @@ for provider APIs/catalogs/authentication and the tool loop. Pi's terminal app/C
 is neither installed nor invoked. Node >=22.19 and Linux util-linux `flock` are
 runtime prerequisites; Rust/Python/npm are not needed by a built bundle.
 
-The bundled catalog comes from the SDK version in the application build. R in Settings
-rereads this catalog and local configuration. Provider accounts can expose a different
-set of models. Provider
+Waywr starts with its bundled catalog and any compatible metadata cached by a
+previous refresh. Press **Ctrl-R** while browsing a provider’s models, **R** in
+Profiles, or run `waywr models refresh PROVIDER`. Waywr retrieves that built-in
+provider’s public chat catalog from pi.dev and caches it under the user’s XDG
+cache directory. The TUI stays responsive during the fetch. Startup works
+offline, and a failed fetch keeps the previous catalog usable. Running attempts
+keep their frozen metadata. For custom providers the refresh reloads local
+configuration. Provider accounts can expose a different set of models. Provider
 and model IDs are opaque strings to core routing. Manual IDs on a registered
 provider use its protocol implementation; custom providers/models can be added
 through configuration without rebuilding Rust. A new protocol can require a
@@ -61,8 +66,7 @@ F3, section1 Profiles:
   active model/level separately. The main view puts the saved coordinator choice
   first; any different active binding is separately labelled with its status.
   S saves preferences without silently changing the active binding.
-- S saves a profile revision; L reloads. R refreshes local runtime/catalog/config
-  metadata. It performs no inference, login, download or authenticated catalog call.
+- S saves a profile revision. L reloads saved preferences. Catalog refresh uses public metadata and requires no provider sign-in.
 - A opens an activation review for the selected saved coordinator-allowed profile.
   Unsaved edits must be saved first. The review shows the exact model, thinking
   level, destination and options, and defaults to Keep current. Left/Right or

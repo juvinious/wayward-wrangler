@@ -191,6 +191,7 @@ const COMMANDS: &[Command] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveIntent {
+    CatalogRefresh{provider:String,config:Option<String>},
     ProviderLogin{provider:String,method:String}, AuthAnswer{id:String,value:String}, AuthCancel, AuthBrowser(String),
     Dialogue(Value), SaveScope(Value), AuthorizeScope(Value), ContinueAnswer, SubmitTask(String), Plan, Inspect, Authorize, Consult, ApplySteering, ReplaceCoordinator, Answer(String), Approve,
     Reject(String), OpenArtifact, OpenArtifactNext, OpenFile(String), Output, HerdrView, Cancel, Pause, Detach,
@@ -294,7 +295,7 @@ pub struct App {
     last_queue_restore:Option<String>,
     pub conversation_revision_request:bool,
     question_confirmation:Option<Value>,
-    project_edit:Option<Value>,provider_edit:Option<Value>,provider_section:usize,provider_index:usize,provider_row:usize,provider_field:usize,provider_typing:bool,provider_grant:bool,provider_interrupt:bool,
+    project_edit:Option<Value>,provider_edit:Option<Value>,catalog_status:String,provider_section:usize,provider_index:usize,provider_row:usize,provider_field:usize,provider_typing:bool,provider_grant:bool,provider_interrupt:bool,
     provider_picker:Option<CatalogPicker>,provider_follow:bool,
     provider_activation:Option<ActivationReview>,
 }
@@ -367,7 +368,7 @@ impl App {
             live,
             pending_primary_task: None,
             submission_draft: None,
-            scope_edit:None,scope_editor:Composer::default(),scope_field:1,scope_ack:None,scope_step:0,conversation_subject:"discussion".into(),queue_index:0,login:None,restored_queue_input:None,last_queue_restore:None,conversation_revision_request:false,question_confirmation:None,project_edit:None,provider_edit:None,provider_section:0,provider_index:0,provider_row:0,provider_field:0,provider_typing:false,provider_grant:false,provider_interrupt:false,provider_picker:None,provider_follow:true,provider_activation:None,
+            scope_edit:None,scope_editor:Composer::default(),scope_field:1,scope_ack:None,scope_step:0,conversation_subject:"discussion".into(),queue_index:0,login:None,restored_queue_input:None,last_queue_restore:None,conversation_revision_request:false,question_confirmation:None,project_edit:None,provider_edit:None,catalog_status:String::new(),provider_section:0,provider_index:0,provider_row:0,provider_field:0,provider_typing:false,provider_grant:false,provider_interrupt:false,provider_picker:None,provider_follow:true,provider_activation:None,
         };
         if app.live.is_none() { app.schedule(); }
         if app.journal.effects == "subtle" {
@@ -3758,7 +3759,7 @@ impl App {
             Modal::Question=>"[Back] · No question pending".into(),
             Modal::Consultation if self.pending_consultation().is_some()=>format!("{} [Back] {} [Authorize consultation]",if self.modal_action==0{">"}else{" "},if self.modal_action==1{">"}else{" "}),
             Modal::Steering if self.pending_steering().is_some()=>format!("{} [Back] {} [Apply steering]",if self.modal_action==0{">"}else{" "},if self.modal_action==1{">"}else{" "}),
-            Modal::Settings if self.provider_settings()=>"1–7 section · S save · G sign in · L reload · R local refresh · Esc back".into(),
+            Modal::Settings if self.provider_settings()=>"1–7 section · S save · G sign in · L reload · R refresh provider · Esc back".into(),
             Modal::Settings if self.native_dialogue_blocked()=>"[Back] · Native admission unavailable".into(),
             Modal::Settings if self.chat().is_some()=>format!("{} [Back] {} [{}]",if self.modal_action==0{">"}else{" "},if self.modal_action==1{">"}else{" "},if self.chat().is_some_and(|v|v["authorized"]==true){"Allowance already saved"}else if self.scope_mode(){"Authorize six conversation calls"}else{"Authorize three conversation calls"}),
             Modal::Settings if self.live.as_ref().is_some_and(|v|v.conversation.is_some())=>format!("{} [Back] {} [Replace mock binding]",if self.modal_action==0{">"}else{" "},if self.modal_action==1{">"}else{" "}),

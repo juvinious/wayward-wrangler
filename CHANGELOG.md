@@ -5,6 +5,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 ## [Unreleased]
 
 - Share provider/model execution through the multi-provider runtime, with searchable models, thinking controls and in-app sign-in.
+- Refresh a provider’s model catalog from the picker or CLI and reuse it offline.
 - Update the bundled provider catalog, including GPT-6.3-Astra, GPT-6.2-Sol and GPT-6.2-Astra for Codex.
 - Add live steering, editable follow-ups, mouse scrolling and separate interrupt, leave and pause controls.
 - Reopen projects across application builds and renew obsolete sessions without per-project build pins.

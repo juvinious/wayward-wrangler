@@ -1,3 +1,5 @@
+import {cachedModels,refreshCatalog,resolvedModel} from './catalog.mjs';
+import {PI_AI_VERSION} from '@earendil-works/pi-ai';
 import {builtinModels} from '@earendil-works/pi-ai/providers/all';
 import {createProvider,getSupportedThinkingLevels,clampThinkingLevel} from '@earendil-works/pi-ai';
 import {openAICompletionsApi} from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -68,12 +70,19 @@ async function registry(config,authenticated=false) {
 }
 async function describe(input) {
   const config=await loadConfig(input.config),models=await registry(config);
-  const list=models.getModels().map(m=>({provider:m.provider,model:m.id,name:m.name,
+  const groups=await Promise.all(models.getProviders().map(async provider=>{
+    const merged=new Map(provider.getModels().map(m=>[m.id,m]));
+    if (!config.providers?.some(p=>p.id===provider.id)) {
+      for (const m of await cachedModels(provider)) merged.set(m.id,m);
+    }
+    return [...merged.values()];
+  }));
+  const list=groups.flat().map(m=>({provider:m.provider,model:m.id,name:m.name,
     context_window:m.contextWindow||null,reasoning:m.reasoning,
     thinking_levels:getSupportedThinkingLevels(m),thinking_default:clampThinkingLevel(m,'off'),source:'runtime catalog/configuration',
     authentication:'not checked',capabilities:['conversation','coordinator','implementation','review']}));
   const first=config.defaults||{provider:list[0]?.provider,model:list[0]?.model};
-  emit({protocol:1,catalog_version:2,providers:models.getProviders().map(p=>({id:p.id,name:p.name,authentication:'not checked',
+  emit({protocol:1,catalog_version:3,providers:models.getProviders().map(p=>({id:p.id,name:p.name,authentication:'not checked',
     methods:Object.entries(p.auth).filter(([,v])=>v).map(([k])=>k),
     login_methods:Object.entries(p.auth).filter(([,v])=>typeof v?.login==='function').map(([k])=>k),
     login_method_labels:Object.fromEntries(Object.entries(p.auth).filter(([,v])=>typeof v?.login==='function').map(([k,v])=>[k,v.name||k]))})),models:list,default:first,
@@ -90,7 +99,10 @@ async function run(input) {
   try {
     const config=await loadConfig(input.config||profile.runtime.config),models=await registry(config,true);
     const provider=models.getProvider(p.provider);if(!provider)throw Error(`Provider ${p.provider} is not registered; configure it in the runtime models file`);
-    let model=models.getModel(p.provider,p.model);const knownModel=!!model;
+    const frozen=profile.runtime.catalog_model;
+    const refreshed=frozen?.sdk===PI_AI_VERSION && frozen.model?.id===p.model &&
+      !config.providers?.some(entry=>entry.id===p.provider) && resolvedModel(provider,frozen.model);
+    let model=refreshed || models.getModel(p.provider,p.model);const knownModel=!!model;
     if(!model){const template=provider.getModels()[0];if(!template)throw Error('Manual model requires provider protocol metadata in the runtime configuration');model={...template,id:p.model,name:p.model,contextWindow:0};}
     const options=profile.options||{};for(const key of Object.keys(options))if(forbidden.has(key))throw Error(`Option ${key} belongs to provider configuration, not model options`);
     const thinking=options.reasoning??clampThinkingLevel(model,'off');
@@ -159,5 +171,13 @@ try {
   if(action==='login-ui')await loginUI(await registry({},true),process.argv[3],process.argv[4],{emit});
   else if(action==='login')await login(process.argv[3],process.argv[4]);
   else {let text='';for await(const chunk of process.stdin){text+=chunk;if(text.length>8*1024*1024)throw Error('Runtime input too large');}
-    const input=JSON.parse(text||'{}');if(action==='describe')await describe(input);else if(action==='run')await run(input);else throw Error('Expected describe, run or login');}
+    const input=JSON.parse(text||'{}');if(action==='refresh'){
+      const config=await loadConfig(input.config);
+      if(config.providers?.some(p=>p.id===input.provider))emit({message:'Reloaded configured provider '+input.provider});
+      else {
+        const models=await registry({});
+        const count=await refreshCatalog(models.getProvider(input.provider));
+        emit({message:'Refreshed '+count+' chat models for '+input.provider});
+      }
+    }else if(action==='describe')await describe(input);else if(action==='run')await run(input);else throw Error('Expected describe, run or login');}
 }catch(error){process.stderr.write(String(error.message).slice(0,500)+'\n');process.exitCode=3;}

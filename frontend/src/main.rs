@@ -330,7 +330,16 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
     let (view_tx,view_rx)=mpsc::sync_channel::<String>(2);
     let mut view_pending=false;
     let mut login:Option<auth_login::Login>=None;
+    let (catalog_tx,catalog_rx)=mpsc::channel::<Result<String,String>>();
+    let mut catalog_pending=false;
     loop {
+        if let Ok(result)=catalog_rx.try_recv() {
+            catalog_pending=false;
+            match result {
+                Ok(message)=>app.catalog_refresh_status(message,true),
+                Err(error)=>app.catalog_refresh_status(format!("Refresh failed. Using the last catalog. {error}"),false),
+            }
+        }
         let mut auth_events=Vec::new();if let Some(client)=&login{for _ in 0..32{let Some(event)=client.poll()else{break;};auth_events.push(event);}}
         for event in auth_events{if event["type"]=="auth.completed"{login=None;}app.auth_update(event);}
         app.tick();
@@ -352,6 +361,16 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
             let row=app.live.as_ref().and_then(|v|v.tasks.get(app.journal.selected_task)).cloned();
             let task_id=row.as_ref().and_then(|v|v["task_id"].as_str()).map(str::to_owned);
             match intent {
+                LiveIntent::CatalogRefresh{provider,config}=>{
+                    if !catalog_pending {
+                        catalog_pending=true;
+                        app.catalog_refresh_status(format!("Refreshing {provider}…"),false);
+                        let tx=catalog_tx.clone();
+                        std::thread::spawn(move || {
+                            let _=tx.send(waywr_backend::model_runtime::refresh_catalog(&provider,config.as_deref()));
+                        });
+                    }
+                },
                 LiveIntent::ProviderLogin{provider,method}=>{
                     save_editor_draft(&draft_path,&app.composer.snapshot())?;
                     if app.continuous_mode(){waywr_backend::execution::write(&subject_path,&app.conversation_ui_state(),false).map_err(io::Error::other)?;}
@@ -949,9 +968,8 @@ fn print_version()->io::Result<()> {
 fn models_command(args:&[String])->std::io::Result<()> {
     let err=|e:String|std::io::Error::other(e);
     let binary=waywr_backend::model_runtime::node().map_err(err)?;
-    if args.iter().any(|a|a=="login"){
-        let i=args.iter().position(|a|a=="login").unwrap();
-        let provider=args.get(i+1).ok_or_else(||std::io::Error::other("Provider missing"))?;
+    if args.get(1).is_some_and(|a|a=="login"){
+        let provider=args.get(2).ok_or_else(||std::io::Error::other("Provider missing"))?;
         let method=args.windows(2).find(|a|a[0]=="--method").map(|a|a[1].as_str()).unwrap_or("oauth");
         let status=std::process::Command::new(binary).arg(waywr_backend::model_runtime::entry().map_err(err)?)
             .args(["login",provider,method]).status()?;
@@ -959,6 +977,11 @@ fn models_command(args:&[String])->std::io::Result<()> {
     }
     let mut transport=waywr_backend::model_runtime::default_transport().map_err(err)?;
     if let Some(config)=args.windows(2).find(|a|a[0]=="--config"){transport["config"]=serde_json::json!(config[1]);}
+    if args.get(1).is_some_and(|a|a=="refresh") {
+        let provider=args.get(2).ok_or_else(||std::io::Error::other("Provider missing"))?;
+        println!("{}",waywr_backend::model_runtime::refresh_catalog(provider,transport["config"].as_str()).map_err(err)?);
+        return Ok(());
+    }
     let data=waywr_backend::model_runtime::describe(&binary,&transport).map_err(err)?;
     let query=args.windows(2).find(|a|a[0]=="--search").map(|a|a[1].to_lowercase()).unwrap_or_default();
     for m in data["models"].as_array().into_iter().flatten(){

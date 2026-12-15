@@ -133,6 +133,21 @@ impl App {
         }
         let entries = self.catalog_entries();
         let count = entries.len();
+        if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            let picker = self.provider_picker.as_ref().unwrap();
+            let provider = match &picker.scope {
+                CatalogScope::Models(Some(provider)) => Some(provider.as_str()),
+                _ => entries.get(picker.index).and_then(|entry| entry["provider"].as_str()),
+            };
+            if let Some(provider) = provider {
+                let names = self.provider_names();
+                let config = names.get(self.provider_index % names.len().max(1))
+                    .and_then(|name| self.provider_edit.as_ref()?["preferences"]["profiles"][name]["transport"]["config"].as_str())
+                    .map(str::to_owned);
+                self.intent(LiveIntent::CatalogRefresh{provider:provider.to_owned(),config});
+            }
+            return;
+        }
         if key.code == KeyCode::Enter {
             if key.kind != KeyEventKind::Press {
                 return;
@@ -205,7 +220,7 @@ impl App {
     }
     fn provider_footer(&self) -> String {
         if self.provider_picker.is_some() {
-            return "Type to filter · ↑/↓ or Tab/Shift-Tab select · PgUp/PgDn page\nHome/End first/last · Enter choose · Esc back".into();
+            return "Type to filter · ↑/↓ or Tab/Shift-Tab select · PgUp/PgDn page\nHome/End first/last · Enter choose · Ctrl-R refresh provider · Esc back".into();
         }
         if self.provider_typing {
             return "Editing · arrows/Home/End cursor · Enter accept · Esc cancel\nTab/Shift-Tab accept and move focus · S saves after leaving the editor".into();
@@ -312,7 +327,7 @@ impl App {
             let entries = self.catalog_entries();
             let picker = self.provider_picker.as_mut().unwrap();
             picker.index = picker.index.min(entries.len().saturating_sub(1));
-            let header_h = 3.min(area.height);
+            let header_h = (if self.catalog_status.is_empty() {3} else {4}).min(area.height);
             let rows = area.height.saturating_sub(header_h) as usize;
             picker.page_rows = rows.max(1);
             if picker.index < picker.offset {
@@ -347,7 +362,7 @@ impl App {
                 })
                 .unwrap_or_default();
             let header = format!(
-                "Search:\n{} matches · selected {}/{} · authentication not checked\n{}",
+                "Search:\n{} matches · selected {}/{} · authentication not checked\n{}\n{}",
                 entries.len(),
                 if entries.is_empty() {
                     0
@@ -355,7 +370,7 @@ impl App {
                     picker.index + 1
                 },
                 entries.len(),
-                Self::safe(&details)
+                Self::safe(&details), Self::safe(&self.catalog_status)
             );
             frame.render_widget(
                 Paragraph::new(header).style(base),

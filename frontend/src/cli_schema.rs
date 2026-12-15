@@ -26,6 +26,7 @@ pub fn command()->Command {
     }
     root=root
         .subcommand(Command::new("models").subcommand_required(true)
+            .subcommand(Command::new("refresh").arg(Arg::new("provider").required(true)).arg(opt("config")))
             .subcommand(Command::new("list").arg(opt("search")).arg(opt("config")))
             .subcommand(Command::new("login").arg(Arg::new("provider").required(true))
                 .arg(opt("method").value_parser(["oauth","apiKey"]))))

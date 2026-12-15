@@ -1,13 +1,15 @@
 # Waywr handoff
 
-The shared model runtime now uses Pi SDK 1.10.0. The previous packaged catalog
-omitted three models shown in the Codex picker. The rebuilt runtime advertises
-GPT-6.3-Astra, GPT-6.2-Sol and GPT-6.2-Astra with their thinking levels. All
-three appear in the local CLI search. The local SDK integration checks pass.
+The model picker supports explicit public catalog refresh without an application
+rebuild. Ctrl-R refreshes the provider being browsed, R in Profiles refreshes
+the selected profile’s provider, and `waywr models refresh PROVIDER` works from
+the shell. Startup and list use the local cache. New attempts freeze their
+chosen metadata. SDK 1.10.0 supplies the offline baseline.
 
-The user is preparing a simple planning → delegation → coordinator review →
-project completion trial. The project-local launcher needs the rebuilt bundle.
-Provider access and the live trial remain unverified. The user owns remote delivery.
+The next user action is the simple planning → delegation → coordinator review →
+project completion trial. The public Codex catalog was checked without account
+credentials. Actual account access and live coordination remain unverified.
+The user owns remote delivery.
 
 [Provider selection](provider-selection.md) explains catalog updates.
 [The security checkpoint](reports/security-update-2026-12-14.md) records the

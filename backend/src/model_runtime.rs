@@ -1,7 +1,7 @@
 //! Provider-neutral process boundary. Models and protocols belong to the runtime.
 use crate::execution::{hash_file, read, write, write_bytes};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, io::Write, path::{Path,PathBuf}, process::{Command,Stdio}};
+use std::{collections::BTreeMap, io::{Read, Write}, path::{Path,PathBuf}, process::{Command,Stdio}};
 
 pub fn entry() -> Result<PathBuf,String> {
     if let Some(path)=std::env::var_os("WAYWR_MODEL_RUNTIME") { return PathBuf::from(path).canonicalize().map_err(|e|e.to_string()); }
@@ -38,6 +38,18 @@ fn path<'a>(value:&'a Value,key:&str)->Result<&'a Path,String>{
     let path=Path::new(value[key].as_str().ok_or_else(||format!("Runtime {key} missing"))?);
     if !path.is_absolute(){return Err(format!("Runtime {key} must be absolute"))} Ok(path)
 }
+// Keep the selected metadata inside the immutable attempt even if a later
+// refresh replaces the provider cache while the attempt is queued.
+fn cached_model(provider: &str, id: &str) -> Option<Value> {
+    if provider.is_empty() || !provider.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return None; }
+    let root = std::env::var_os("XDG_CACHE_HOME").filter(|p| !p.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))?;
+    let file = std::fs::File::open(root.join("waywr/catalog-v1").join(format!("{provider}.json"))).ok()?;
+    if file.metadata().ok()?.len() > 4 * 1024 * 1024 { return None; }
+    let data: Value = serde_json::from_reader(file.take(4 * 1024 * 1024)).ok()?;
+    let model = data["models"].get(id)?;
+    Some(json!({"sdk":data["sdk"],"model":model}))
+}
 pub fn freeze(mut value:Value)->Result<Value,String>{
     let binary=path(&value,"binary")?.canonicalize().map_err(|e|e.to_string())?;
     let entry=if value["transport"]["entry"]=="bundled"{entry()?}else{path(&value["transport"],"entry")?.to_path_buf()}
@@ -51,6 +63,11 @@ pub fn freeze(mut value:Value)->Result<Value,String>{
     value["client"]=json!({"provider":value["provider"],"locator":value["binary"],"binary":binary,"sha256":hash_file(&binary)?});
     value["runtime"]=json!({"protocol":1,"entry":entry,"sha256":hash_file(&entry)?,
         "config_sha256":config_hash,"config":config});
+    if route["kind"] == "runtime_builtin" && value["transport"]["entry"] == "bundled" {
+        if let Some(model) = cached_model(value["provider"].as_str().unwrap_or(""), value["model"].as_str().unwrap_or("")) {
+            value["runtime"]["catalog_model"] = model;
+        }
+    }
     Ok(value)
 }
 pub fn preflight(value:&Value)->Result<(),String>{
@@ -65,16 +82,23 @@ pub fn preflight(value:&Value)->Result<(),String>{
     Ok(())
 }
 pub fn describe(binary:&Path,transport:&Value)->Result<Value,String>{
+    let v=catalog_command(binary,transport,"describe",json!({"config":transport["config"]}))?;
+    if v["protocol"]!=1||!v["models"].is_array(){return Err("Unsupported runtime catalog".into())} Ok(v)
+}
+pub fn refresh_catalog(provider:&str, config:Option<&str>)->Result<String,String>{
+    let result=catalog_command(&node()?, &json!({"entry":"bundled"}),"refresh",json!({"provider":provider,"config":config}))?;
+    result["message"].as_str().map(str::to_owned).ok_or_else(|| "Missing catalog refresh result".into())
+}
+fn catalog_command(binary:&Path,transport:&Value,action:&str,input:Value)->Result<Value,String>{
     let entry=if transport["entry"]=="bundled"{entry()?}else{path(transport,"entry")?.to_path_buf()};
-    let mut child=Command::new("timeout").arg("8s").arg(binary).arg(entry).arg("describe")
+    let mut child=Command::new("timeout").arg("8s").arg(binary).arg(entry).arg(action)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e|e.to_string())?;
-    let input=serde_json::to_vec(&json!({"config":transport["config"]})).map_err(|e|e.to_string())?;
+    let input=serde_json::to_vec(&input).map_err(|e|e.to_string())?;
     child.stdin.take().ok_or("Runtime stdin missing")?.write_all(&input).map_err(|e|e.to_string())?;
     let output=child.wait_with_output().map_err(|e|e.to_string())?;
     if !output.status.success(){return Err(format!("Model catalog unavailable: {}",String::from_utf8_lossy(&output.stderr).chars().take(500).collect::<String>()))}
     if output.stdout.len()>1024*1024{return Err("Runtime catalog exceeds 1 MiB".into())}
-    let v:Value=serde_json::from_slice(&output.stdout).map_err(|e|e.to_string())?;
-    if v["protocol"]!=1||!v["models"].is_array(){return Err("Unsupported runtime catalog".into())} Ok(v)
+    serde_json::from_slice(&output.stdout).map_err(|e|e.to_string())
 }
 pub fn initial_preferences()->Result<Value,String>{
     let binary=node()?;let transport=default_transport()?;

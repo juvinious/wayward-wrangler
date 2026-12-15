@@ -461,12 +461,14 @@ pub fn schema(s: &Session) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
-    if metadata(s,"provider_discovery")?.is_none_or(|v|v["protocol"]!=1||v["catalog_version"]!=2){
+    { // Load the current local catalog on service startup, including offline cache updates.
         let value=read(&s.project.join(".waywr/coordinator.json"))?;
         let p=Preferences::inspect(&value)?;
         let discovery=discover_with(Some(&p));
-        s.workflow.connection()?.execute("INSERT OR REPLACE INTO session_metadata VALUES('provider_discovery',?1)",
-            [encode(&discovery)?]).map_err(|e|e.to_string())?;
+        if discovery["models"].as_array().is_some_and(|v| !v.is_empty()) || metadata(s,"provider_discovery")?.is_none() {
+            s.workflow.connection()?.execute("INSERT OR REPLACE INTO session_metadata VALUES('provider_discovery',?1)",
+                [encode(&discovery)?]).map_err(|e|e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -764,6 +766,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     let payload = &body["payload"];
     if body["action"] == "providers.refresh" {
         let discovery = discover_with(Some(&prefs));
+        if let Some(reason) = discovery["reason"].as_str() { return Err(reason.to_owned()); }
         let mut c = s.workflow.connection()?;
         let tx = c.transaction().map_err(|e| e.to_string())?;
         if let Some(old) = prior(&tx, body)? {
