@@ -9,7 +9,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, List, ListState, Paragraph, Wrap},
     Frame,
 };
 use std::{
@@ -98,7 +98,7 @@ const COMMANDS: &[Command] = &[
         description: "Target a new task",
         shortcut: "",
     },
-    Command { name: "actions", description: "Show pending actions for this request", shortcut: "F9" },
+    Command { name: "actions", description: "Open the inbox for this request", shortcut: "F9" },
     Command {
         name: "inspect",
         description: "Inspect selected task and context",
@@ -259,6 +259,9 @@ pub struct App {
     draft_reply:Option<Value>,
     draft_replies:std::collections::BTreeMap<String,Value>,
     history_reply:Option<Value>,
+    inbox_selection: Option<RequestKey>,
+    inbox_details: bool,
+    question_from_inbox: bool,
     question_modal_key:Option<Value>,
     pub detached: bool,
     interrupt_pending:Option<(String,Option<String>)>,
@@ -345,6 +348,9 @@ impl App {
             delivery_turn:None,finished_turns:VecDeque::new(),finished_inputs:VecDeque::new(),
             draft_reply:None,draft_replies:Default::default(),
             history_reply:None,
+            inbox_selection: None,
+            inbox_details: false,
+            question_from_inbox: false,
             question_modal_key:None,
             detached: false,
             interrupt_pending:None,
@@ -946,7 +952,23 @@ impl App {
         self.mark();
     }
     fn open(&mut self, modal: Modal) {
-        if modal==Modal::Question{self.question_modal_key=self.pending_conversation_question().map(|q|serde_json::json!({"question_id":q["question_id"],"revision":q["scope"]["question_revision"]}));}
+        if modal == Modal::Actions {
+            self.inbox_selection = self.pending_actions().first().map(|a| a.key.clone());
+            self.inbox_details = false;
+        }
+        self.question_from_inbox = modal == Modal::Question && self.modal == Modal::Actions;
+        if modal == Modal::Question {
+            let key = if self.question_from_inbox {
+                self.inbox_selection.as_ref().map(|k| k.1.clone())
+            } else {
+                self.pending_conversation_question().map(Self::question_key)
+            };
+            if key != self.question_modal_key {
+                self.question_choice = None;
+                self.question_text.clear();
+            }
+            self.question_modal_key = key;
+        }
         if modal == Modal::History {
             if !self.input_history.is_recalling(){self.history_reply=Some(self.draft_reply.clone().unwrap_or(Value::Null));}
             self.history_index = 0;
@@ -960,7 +982,10 @@ impl App {
         }
         if modal==Modal::Settings&&self.provider_state()["schema_version"]==1{self.provider_edit=Some(self.provider_draft());self.provider_typing=false;self.provider_interrupt=false;self.provider_picker=None;self.provider_follow=true;self.provider_activation=None;}
         self.modal = modal;
-        self.modal_action = 0;
+        self.modal_action = usize::from(self.question_from_inbox);
+        if self.question_from_inbox && self.question_choice.is_none() {
+            self.question_choice = Some(0);
+        }
         self.modal_scroll = 0;
         self.modal_scroll_limit = 0;
         self.menu = false;
@@ -1067,7 +1092,9 @@ impl App {
     }
     pub fn chat(&self)->Option<&Value>{self.live.as_ref()?.conversation.as_ref()?.get("chat").filter(|v|!v.is_null())}
     pub fn pending_conversation_question(&self)->Option<&Value>{
-        self.live.as_ref()?.conversation.as_ref()?["questions"].as_array()?.iter().find(|q|q["status"]=="open"&&(!self.continuous_mode()||q["scope"]["subject_id"]==self.conversation_subject))
+        self.live.as_ref()?.conversation.as_ref()?["questions"].as_array()?.iter().find(|q|
+            q["status"] == "open" && (!self.continuous_mode() || q["scope"]["subject_id"] == self.conversation_subject)
+            && (self.modal != Modal::Question || self.question_modal_key.as_ref().is_none_or(|key| q["question_id"] == key["question_id"])))
     }
     pub fn continuous_mode(&self)->bool{self.live.as_ref().and_then(|l|l.conversation.as_ref()).is_some_and(|v|!v["continuous"].is_null())}
     pub fn dialogue_state(&self)->Value{self.live.as_ref().and_then(|l|l.conversation.as_ref()).map(|v|v["continuous"].clone()).unwrap_or(Value::Null)}
@@ -1409,6 +1436,10 @@ impl App {
             && self.journal.reviewed_sha256 == self.journal.candidate_sha256
     }
     fn primary(&mut self) {
+        if self.focus == Focus::Activity && self.pending_actions().first().is_some_and(PendingAction::shows_attention_banner) {
+            self.open(Modal::Actions);
+            return;
+        }
         if self.foreground_coordinator().is_some(){self.interrupt_coordinator();return;}
         if self.model_setup_needed(){self.open_model_setup();return;}
         if self.coordination_mode()&&self.focus==Focus::Activity&&self.coordination_card().is_some(){self.inline_card_action();return;}
@@ -1741,6 +1772,30 @@ impl App {
     }
     fn handle_modal(&mut self, key: KeyEvent) {
         if self.provider_settings(){self.provider_key(key);return;}
+        if self.modal == Modal::Actions && (!self.inbox_details || matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('d' | 'D'))) {
+            self.inbox_key(key);
+            return;
+        }
+        if self.modal == Modal::Question && self.question_from_inbox {
+            if key.code == KeyCode::Esc {
+                self.modal = Modal::Actions;
+                self.question_from_inbox = false;
+                self.inbox_details = false;
+                self.modal_scroll = 0;
+                self.mark();
+                return;
+            }
+            if self.question_modal_key != self.pending_conversation_question().map(Self::question_key) {
+                return;
+            }
+            if matches!(key.code, KeyCode::Enter) && key.kind != KeyEventKind::Press { return; }
+            if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+                let direction = if key.code == KeyCode::Tab { KeyCode::Down } else { KeyCode::Up };
+                self.handle_live_modal(KeyEvent::new(direction, KeyModifiers::NONE));
+                return;
+            }
+            if matches!(key.code, KeyCode::Left | KeyCode::Right) { return; }
+        }
         if key.code == KeyCode::Esc {
             self.modal = if self.modal == Modal::Artifact {
                 self.modal_action=if self.candidate_read(){2}else{1};
@@ -1795,15 +1850,6 @@ impl App {
                 }
                 _ => {}
             }
-        }
-        if self.modal == Modal::Actions {
-            if key.code == KeyCode::Enter && key.kind == KeyEventKind::Press && self.blocking_question().is_some() {
-                self.modal = Modal::None;
-                self.set_target(Target::ReplyFirst);
-                self.focus = Focus::Composer;
-                self.mark();
-            }
-            return;
         }
         if self.live.is_some() {
             self.handle_live_modal(key);
@@ -2075,11 +2121,16 @@ impl App {
                     let old=self.question_choice.unwrap_or(count-1);
                     self.question_choice=Some(if key.code==KeyCode::Down {(old+1)%count}
                         else {(old+count-1)%count});
+                    if self.question_from_inbox { self.scroll_to_inbox_answer(); }
                     self.mark(); return;
                 }
-                if let KeyCode::Char(c @ '1'..='9')=key.code {
+                if let KeyCode::Char(c @ '1'..='9')=key.code && !(self.question_from_inbox && self.question_choice == Some(count.saturating_sub(1))) {
                     let selected=(c as u8-b'1') as usize;
-                    if selected<count { self.question_choice=Some(selected); self.mark(); return; }
+                    if selected<count {
+                        self.question_choice=Some(selected);
+                        if self.question_from_inbox { self.scroll_to_inbox_answer(); }
+                        self.mark(); return;
+                    }
                 }
                 if conversation && self.question_choice==Some(count-1){
                     match key.code{
@@ -2165,7 +2216,7 @@ impl App {
                 }else{self.notice="No steering suggestion is pending for this task".into();}
             },
             Modal::Question if self.modal_action==1 => {
-                if self.coordination_mode()&&self.question_modal_key!=self.pending_conversation_question().map(|q|serde_json::json!({"question_id":q["question_id"],"revision":q["scope"]["question_revision"]})){self.notice="Question changed; your answer is retained. Reopen the current question before saving.".into();return;}
+                if self.coordination_mode()&&self.question_modal_key!=self.pending_conversation_question().map(Self::question_key){self.notice="Question changed; your answer is retained. Reopen the current question before saving.".into();return;}
                 let question=self.pending_conversation_question().or_else(||self.pending_choice());
                 let Some(question) = question else {
                     self.modal_action = 0;
@@ -2182,7 +2233,22 @@ impl App {
                     _=>String::new(),
                 };
                 if answer.is_empty() { self.notice="Select a choice or enter an answer".into(); }
-                else { if self.coordination_mode(){let p=serde_json::json!({"question_id":question["question_id"],"question_revision":question["scope"]["question_revision"],"answer":answer,"coordination_version":1});self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"answer_conversation","payload":p})));}else{self.intent(LiveIntent::Answer(answer));}self.modal=Modal::None;self.notice="Answer pending durable receipt…".into(); }
+                else {
+                    if self.coordination_mode() || self.question_from_inbox {
+                        let payload = serde_json::json!({
+                            "question_id": question["question_id"],
+                            "question_revision": question["scope"]["question_revision"],
+                            "decision_revision": question["scope"]["decision_revision"],
+                            "coordination_version": self.coordination_mode().then_some(1),
+                            "answer": answer
+                        });
+                        self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"answer_conversation","payload":payload})));
+                    } else {
+                        self.intent(LiveIntent::Answer(answer));
+                    }
+                    self.modal = Modal::None;
+                    self.notice = "Sending answer…".into();
+                }
             },
             Modal::Review => match self.modal_action {
                 1=>self.intent(LiveIntent::OpenArtifact),
@@ -2216,7 +2282,9 @@ impl App {
         let point=(mouse.column,mouse.row).into();
         if self.modal!=Modal::None{
             if !self.modal_rect.contains(point){return;}
-            if self.provider_settings()&&self.provider_picker.is_some(){
+            if self.modal == Modal::Actions && !self.inbox_details {
+                self.inbox_key(KeyEvent::new(if up {KeyCode::Up} else {KeyCode::Down}, KeyModifiers::NONE));
+            }else if self.provider_settings()&&self.provider_picker.is_some(){
                 for _ in 0..3{self.catalog_key(KeyEvent::new(if up{KeyCode::Up}else{KeyCode::Down},KeyModifiers::NONE));}
             }else{
                 self.modal_scroll=if up{self.modal_scroll.saturating_sub(3)}else{self.modal_scroll.saturating_add(3).min(self.modal_scroll_limit)};
@@ -2233,7 +2301,8 @@ impl App {
             self.detach_now();return;
         }
         if self.modal==Modal::Login{self.login_key(event);return;}
-        if self.coordination_mode()&&self.modal==Modal::None&&self.focus==Focus::Composer&&(self.draft_reply.is_none()||self.composer.text().is_empty()){
+        if self.coordination_mode() && self.modal == Modal::None && self.focus == Focus::Composer
+            && (self.draft_reply.is_none() || (self.journal.target != Target::ReplyFirst && self.composer.text().is_empty())) {
             let kind=match &event{Event::Paste(_)=>Some("paste"),Event::Key(k) if k.kind!=KeyEventKind::Release&&matches!(k.code,KeyCode::Char(_))&&!k.modifiers.intersects(KeyModifiers::CONTROL|KeyModifiers::ALT)=>Some("typed"),_=>None};
             if let Some(kind)=kind{self.draft_reply=Some(self.coordination_context(kind));}
         }
@@ -2879,12 +2948,13 @@ impl App {
                 c["actions"].as_array().is_none_or(Vec::is_empty)));
         let needs_setup = self.proposal_needs_setup();
         let approve_plan = self.coordination_card().is_some() && self.live.as_ref().is_some_and(|l| l.phase == "running");
-        let pending_count = self.pending_actions().len();
-        let question_preview = self.blocking_question().and_then(|q|q["prompt"].as_str())
-            .and_then(|s|s.trim().split("\n\n").next()).map(Self::safe);
+        let pending = self.pending_actions();
+        let pending_count = pending.len();
+        let question_preview = pending.first().filter(|a| a.shows_attention_banner())
+            .and_then(|a| a.description.trim().lines().next().map(|p| (a.title, Self::safe(p))));
         let empty_session = empty_session && !needs_setup && !approve_plan && pending_count == 0;
-        let question_rows = question_preview.as_deref().map_or(0, |p|
-            Paragraph::new(p).wrap(Wrap {trim:false}).line_count(screen.width).clamp(1, if screen.height < 22 {2} else {4}) as u16);
+        let question_rows = question_preview.as_ref().map_or(0, |(_,p)|
+            Paragraph::new(p.as_str()).wrap(Wrap {trim:false}).line_count(screen.width).clamp(1, if screen.height < 22 {2} else {4}) as u16);
         let activity_h = if question_rows > 0 { 2 + question_rows } else if empty_session { 1 } else { 3 };
         let max_editor_h = if screen.height >= 44 {
             6
@@ -3012,11 +3082,11 @@ impl App {
             self.journal.second_calls
         };
         let action = self.action_label();
-        if let Some(question) = &question_preview {
-            Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), "Coordinator needs your help", base.fg(attention).add_modifier(Modifier::BOLD));
+        if let Some((label, question)) = &question_preview {
+            Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Needs your attention · {label}"), base.fg(attention).add_modifier(Modifier::BOLD));
             frame.render_widget(Paragraph::new(question.as_str()).wrap(Wrap {trim:false}).style(base),
                 Rect::new(0,activity_y+1,screen.width,question_rows));
-            Self::draw_line(frame, Rect::new(0,activity_y+1+question_rows,screen.width,1), "F9  Read full request · /reply to answer", base.fg(accent));
+            Self::draw_line(frame, Rect::new(0,activity_y+1+question_rows,screen.width,1), if self.focus == Focus::Activity { "Enter  Open inbox" } else { "F9  Open inbox" }, base.fg(accent));
         } else if needs_setup {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Set up this project · {title}"), base.fg(attention));
             if let Some(settings) = self.suggested_initial_settings() {
@@ -3162,7 +3232,7 @@ impl App {
                 "Steer selected task (reconnecting; draft preserved)".into(),
             Target::SteerFirst if self.live.is_some() => if self.development_mode(){"In-scope steering · existing approved policy".into()}else{"Steer selected task".into()},
             Target::SteerFirst => "Steer: clarify choices (unavailable)".into(),
-            Target::ReplyFirst => "Answer development question · scope/policy unchanged".into(),
+            Target::ReplyFirst => "Reply to coordinator question".into(),
             Target::SteerSecond => "Steer: walkthrough (unavailable)".into(),
         };
         let focus_label = if self.focus == Focus::Target {
@@ -3217,7 +3287,7 @@ impl App {
         frame.render_widget(&self.composer.area, editor_rect);
         let toolbar_y = composer_y + composer_box_h as u16;
         let send=format!("{}[{}]",if self.focus==Focus::Send{">"}else{""},if self.model_setup_needed(){"Use saved model"}else if self.foreground_coordinator().is_some()&&self.live_steering_available(){"Steer"}else{"Send"});
-        let actions = if pending_count > 0 { format!(" [F9 Actions ({pending_count})]") } else { String::new() };
+        let actions = if pending_count > 0 { format!(" [F9 Inbox ({pending_count})]") } else { String::new() };
         let multi = if self.composer.multiline { "on" } else { "off" };
         Self::draw_line(
             frame,
@@ -3515,6 +3585,7 @@ impl App {
     }
     fn modal_body(&self) -> (String, String) {
         if self.modal == Modal::Actions {return self.actions_body();}
+        if self.modal == Modal::Question && self.question_from_inbox { return self.inbox_question_body(); }
         if self.modal==Modal::Login{return self.login_body();}
         if self.modal==Modal::Help&&self.continuous_mode(){
             return ("Help · conversation controls".into(),format!("{}\nAlt+Enter queues a separate follow-up, including in F2 multiline mode. F7 opens the queue; arrows select, E withdraws/restores pending text to edit without sending. Applied guidance cannot be withdrawn. Interruption holds unconsumed input; reopening never replays it.\n\nUp/Down moves inside multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter adds a newline; F2 is the fallback (Enter adds a newline, Tab selects Send). Ctrl-R opens history; PageUp/PageDown scrolls chat. Paste stays literal.\n\nEscape/Ctrl-C clears nonempty main input; with empty input it interrupts the foreground coordinator. /interrupt does the same. Escape in a popup backs out one level. Ctrl-Q leaves immediately from any editor/overlay; empty-input Ctrl-D or /exit also leaves. Background work stays with the service. /pause stops new dispatch separately; /resume explicitly continues.\n\n/login signs in to a provider; F3 G signs in for the selected profile. /model and /thinking open selection; S saves, A uses the saved model and shares project context. /status shows current state and reported usage. F3 settings, F4 target, F6 tasks. Type / to discover commands; Tab completes. Explicit scope/policy/question actions keep their own approval boundaries. Esc returns to the draft.",if self.live_steering_available(){"Enter sends idle input or steers the foreground coordinator at its next agent boundary."}else{"Enter sends a conversation message. This service queues later turns until its next idle update adds live steering."}));
@@ -3795,13 +3866,26 @@ impl App {
             .saturating_sub(content.height as usize)
             .min(u16::MAX as usize) as u16;
         self.modal_scroll = self.modal_scroll.min(self.modal_scroll_limit);
-        if self.modal==Modal::ScopeEditor{
+        if self.modal == Modal::Actions && !self.inbox_details && self.inbox_selection.is_some() {
+            let rows = self.pending_actions();
+            let selected = rows.iter().position(|a| Some(&a.key) == self.inbox_selection.as_ref());
+            let mut state = ListState::default().with_selected(selected);
+            let safe = Self::safe(&body);
+            frame.render_stateful_widget(List::new(safe.lines()).highlight_symbol("› ")
+                .highlight_style(base.fg(accent).add_modifier(Modifier::REVERSED)), content, &mut state);
+        }else if self.modal==Modal::ScopeEditor{
             let hint_h=4.min(content.height);frame.render_widget(paragraph.clone().scroll((self.modal_scroll,0)),Rect::new(content.x,content.y,content.width,hint_h));
             let edit_rect=Rect::new(content.x,content.y+hint_h,content.width,content.height.saturating_sub(hint_h));
             self.scope_editor.area.set_style(base);self.scope_editor.area.set_cursor_style(if self.modal_action==1{base.add_modifier(Modifier::REVERSED)}else{base});frame.render_widget(&self.scope_editor.area,edit_rect);
         }else{frame.render_widget(paragraph.scroll((self.modal_scroll, 0)), content);}
         let actions = if self.modal == Modal::Actions {
-            if self.blocking_question().is_some() {"Enter reply · ↑/↓ scroll · Esc back"} else {"↑/↓ scroll · Esc back"}.into()
+            self.inbox_controls().into()
+        } else if self.modal == Modal::Question && self.question_from_inbox {
+            if self.question_modal_key == self.pending_conversation_question().map(Self::question_key) {
+                "↑/↓ choose · Enter send answer · Esc inbox"
+            } else {
+                "Esc inbox"
+            }.into()
         } else if self.modal==Modal::Login{
             "Up/Down choose · Enter continue · Ctrl-B browser · Esc cancel/back · Ctrl-Q leave".into()
         }else if self.modal == Modal::History {
@@ -3874,7 +3958,7 @@ impl App {
                 inner.width,
                 1,
             ),
-            if self.modal==Modal::Login{"PRIVATE SIGN-IN · credentials stay outside project state"}else if self.chat().is_some(){"PROJECT SERVICE · conversation and decisions are durable"}else if self.live.is_some(){"SIMULATED SERVICE · actions go through durable project IPC"}else{"SIMULATED DEMO · actions affect this isolated journal only"},
+            if self.modal == Modal::Actions || (self.modal == Modal::Question && self.question_from_inbox){""}else if self.modal==Modal::Login{"PRIVATE SIGN-IN · credentials stay outside project state"}else if self.chat().is_some(){"PROJECT SERVICE · conversation and decisions are durable"}else if self.live.is_some(){"SIMULATED SERVICE · actions go through durable project IPC"}else{"SIMULATED DEMO · actions affect this isolated journal only"},
             base,
         );
     }
@@ -5190,14 +5274,19 @@ mod tests {
         terminal.draw(|f| app.render(f,Duration::ZERO)).unwrap();
         let screen = terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();
         assert!(screen.contains("Can the check runner use the GUI toolkit and a virtual display?"), "{screen}");
-        assert!(screen.contains("/reply"));
+        assert!(screen.contains("F9  Open inbox"));
         assert!(!screen.contains("Unrelated blocker"));
         app.input(key(KeyCode::F(9)));
         let (title, content) = app.modal_body();
-        assert!(title.contains("Pending actions"));
+        assert!(title.contains("Inbox"));
+        assert!(!content.contains("The build failed during configuration."));
+        app.input(key(KeyCode::Char('d')));
+        let (_, content) = app.modal_body();
         assert!(content.contains(prompt));
         assert!(content.contains("The build failed during configuration."));
         assert!(!content.contains("Unrelated blocker"));
+        app.input(key(KeyCode::Esc));
+        assert_eq!(app.modal, Modal::Actions);
         assert_eq!(app.composer.text(), "unfinished answer");
         assert!(app.take_intent().is_none());
         app.input(key(KeyCode::Enter));
@@ -5222,8 +5311,8 @@ mod tests {
         chat["development"] = json!({"workflows":[]});
         chat["coordination"] = json!({"version":1,"requests":[{"subject_id":"discussion","card":{"ready":true,"proposal":{"title":"Add export"}}}]});
         chat["questions"] = json!([
-            {"status":"open","scope":{"subject_id":"discussion"},"prompt":"Which file format?"},
-            {"status":"open","scope":{"subject_id":"discussion"},"prompt":"Include totals?"},
+            {"question_id":"q-format","status":"open","scope":{"subject_id":"discussion","question_revision":1},"prompt":"Which file format?"},
+            {"question_id":"q-total","status":"open","scope":{"subject_id":"discussion","question_revision":1},"prompt":"Include totals?"},
             {"status":"answered","scope":{"subject_id":"discussion"},"prompt":"Old question"},
             {"status":"open","scope":{"subject_id":"other"},"prompt":"Different topic"}
         ]);
@@ -5235,8 +5324,85 @@ mod tests {
         app.input(key(KeyCode::Enter));
         assert!(app.take_intent().is_none());
         app.input(key(KeyCode::Esc));
+        assert_eq!(app.modal, Modal::Actions);
+        app.input(key(KeyCode::Esc));
         assert_eq!(app.modal, Modal::None);
     }
+    #[test]
+    fn inbox_answers_the_selected_planning_question() {
+        let mut app = continuous_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["development"] = json!({"workflows":[]});
+        chat["coordination"] = json!({"version":1,"requests":[]});
+        chat["questions"] = json!([
+            {"question_id":"q-format","status":"open","scope":{"subject_id":"discussion","question_revision":1},"prompt":"Which format?","options":["CSV"]},
+            {"question_id":"q-deps","status":"open","scope":{"subject_id":"discussion","question_revision":3},"prompt":"Is the toolkit installed?","options":["Missing","Installed"]}
+        ]);
+        app.input(Event::Paste("unfinished chat".into()));
+        app.input(key(KeyCode::F(9)));
+        app.input(key(KeyCode::Down));
+        app.input(key(KeyCode::Enter));
+        assert_eq!(app.modal, Modal::Question);
+        assert!(app.modal_body().1.contains("Is the toolkit installed?"));
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Down));
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(reply)) = app.take_intent() else { panic!("Missing answer") };
+        assert_eq!(reply["payload"]["question_id"], "q-deps");
+        assert_eq!(reply["payload"]["question_revision"], 3);
+        assert_eq!(reply["payload"]["answer"], "Installed");
+        assert_eq!(app.composer.text(), "unfinished chat");
+    }
+    #[test]
+    fn inbox_rechecks_selection_after_a_refresh_and_preserves_the_plan_draft() {
+        let mut app = coordination_ui_tests::app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["development"] = json!({"workflows":[]});
+        chat["coordination"]["requests"][0]["card"] = json!({"ready":true,"card_id":"plan-1","proposal":{"title":"Export report"}});
+        chat["questions"] = json!([{"question_id":"q1","status":"open","scope":{"subject_id":"discussion","question_revision":1},"prompt":"Which report?"}]);
+        app.input(Event::Paste("draft while reading".into()));
+        app.input(key(KeyCode::F(9)));
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["questions"] = json!([]);
+        app.input(key(KeyCode::Enter));
+        assert_eq!(app.modal, Modal::Actions);
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Down));
+        app.input(key(KeyCode::Enter));
+        assert_eq!(app.modal, Modal::Scope);
+        assert_eq!(app.composer.text(), "draft while reading");
+        assert!(app.take_intent().is_none());
+    }
+
+    #[test]
+    fn inbox_tracks_a_request_across_refresh_and_refuses_a_superseded_answer() {
+        let mut app = coordination_ui_tests::app();
+        let mut chat = app.live.as_ref().unwrap().conversation.clone().unwrap();
+        chat["development"] = json!({"workflows":[]});
+        chat["questions"] = (1..=24).map(|i| json!({"question_id":format!("q{i}"),
+            "status":"open","scope":{"subject_id":"discussion","question_revision":1},
+            "prompt":format!("Install tool {i}?"),"options":["Yes","No"]})).collect();
+        let snapshot = |chat: &Value| json!({"tasks":[], "session":{"phase":"running"}, "conversation":chat});
+        app.apply_snapshot(&snapshot(&chat));
+        app.input(key(KeyCode::F(9)));
+        app.input(key(KeyCode::End));
+        let mut terminal = Terminal::new(TestBackend::new(80,24)).unwrap();
+        terminal.draw(|f| app.render(f, Duration::ZERO)).unwrap();
+        let screen = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>();
+        assert!(screen.contains("› Planning question · Install tool 24?"), "{screen}");
+        chat["questions"].as_array_mut().unwrap().reverse();
+        app.apply_snapshot(&snapshot(&chat));
+        app.input(key(KeyCode::Enter));
+        assert!(app.modal_body().1.contains("Install tool 24?"));
+        app.input(key(KeyCode::Down));
+        chat["questions"][0]["scope"]["question_revision"] = json!(2);
+        app.apply_snapshot(&snapshot(&chat));
+        app.input(key(KeyCode::Enter));
+        assert_eq!(app.modal_body().0, "Question changed");
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Esc));
+        assert_eq!(app.modal, Modal::Actions);
+    }
+
     #[test]
     fn resume_distinguishes_session_pause_workflow_recovery_and_questions() {
         let mut app = continuous_app();

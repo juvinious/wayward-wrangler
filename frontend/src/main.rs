@@ -384,7 +384,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
                     let id=command_id(&mut counter);let action=value["action"].as_str().unwrap_or("");
                     let original=if action=="conversation.steer"{app.submission_draft.take()}else{None};
                     let mut payload=json!({"command_id":id,"action":value["action"],"payload":value["payload"]});
-                    if action=="resume_session"{payload["expected_state_revision"]=json!(revision.load(Ordering::SeqCst));}
+                    if action=="resume_session" || (action=="answer_conversation" && !app.coordination_mode()){payload["expected_state_revision"]=json!(revision.load(Ordering::SeqCst));}
                     match enqueue_mutation(&outbox_dir,&commands_tx,id.clone(),payload){
                         Ok(())=>{app.provider_command_started(action,&id);app.interrupt_command_started(action,&id);if action=="conversation.steer"{app.message_submitted();}
                             if !matches!(action,"coordination.present"|"candidate.present"){app.notice=match action{"cancel_conversation"=>"Stopping coordinator · keep drafting or Ctrl-Q to leave","conversation.steer"=>"Steering pending · applies at the next agent boundary",_=>"Sending · delivery pending"}.into();}},

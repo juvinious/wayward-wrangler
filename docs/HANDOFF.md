@@ -1,14 +1,16 @@
 # Waywr handoff
 
-Waywr v0.1.0 is published as the latest normal Linux release. The installation
-and release preparation PRs merged through CI. The tag workflow validated the
-source, built the bundle and passed its security audit. Its final tag lookup
-failed. The verified job artifacts and notes were published from that run, then
-the public latest installer returned `waywr 0.1.0 (v0.1.0)` in an isolated prefix.
+The workflow and UI branch starts from the merged v0.1.0 publisher fix. F9
+now opens a selectable inbox for the current topic. The chat banner previews a
+request, D expands its explanation, and Enter opens the selected action.
+Planning answers carry the chosen question ID and revision. Opening a request
+preserves the chat draft.
 
-This branch corrects the publish lookup. The regression uses real annotated
-and lightweight Git refs and checks that a mismatch prevents publication.
-The next tag will exercise the corrected publisher on GitHub.
+The TUI regressions cover a blocked check, multiple questions, selection through
+refresh and a superseded question. The coordinator now gets guidance to lead
+with the prerequisite. Its wording in ordinary project use still needs a human
+trial. Next, try a real prerequisite in this build, then simplify the approval
+flow. Task-based QA remains a separate slice.
 
-[Installation](distribution.md) · [Release guide](releases.md) ·
+[Current plan](agents/usability-plan.md) · [Controls](tui-controls.md) ·
 [Task-based QA](agents/task-profile-routing.md)

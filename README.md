@@ -90,9 +90,13 @@ and press Enter, or describe the change you want. Tab focuses the plan options,
 including Details. `/plan` shows the deliverables, acceptance checks and full
 permissions. Approval applies to the displayed revision and its settings.
 
-When a check needs your help, chat shows the coordinator’s question. Press **F9**
-(or type `/actions`) for the full request and other pending actions on this topic.
-Press Enter there to compose a reply to the blocker.
+When the coordinator needs your help, the question appears above the composer.
+Keep typing or press **F9** to open the inbox for this topic. Use **↑/↓** to
+choose a request, **Enter** to open it, or **D** to read the full explanation.
+For a planning question, choose an option or write your own answer and press
+Enter to send. For a blocked check, Enter opens a separate reply so your
+unfinished chat message is still there when you return. `/actions` also opens
+the inbox.
 
 F6 inspects tasks. `/discuss` switches the conversation to the inspected request.
 

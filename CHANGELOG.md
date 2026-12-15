@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- F9 opens a selectable inbox for the current topic. Read the details or answer a specific coordinator question while keeping your chat draft.
+
 ## [0.1.0] - 2026-12-15
 
 - Open a project in the terminal, approve a plan, and follow delegated work through review, checks and local delivery.
