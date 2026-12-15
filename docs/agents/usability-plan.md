@@ -17,11 +17,11 @@ of completed ordinary use.
 
 ## Current priority
 
-Recover a completed shared-runtime coordinator call whose runner exited between
-persisting its decoded result and publishing its receipt. Reopening with a new
-preview should let the current owner continue from the verified result. Reuse
-the existing scope and result adoption checks. Exclude other operation kinds,
-cancelled attempts and incomplete or conflicting evidence.
+A coordinator whose shared runtime has exited without a usable response must
+leave one actionable request. The operator can request a fresh decision in F9.
+Preserve the failed call and approved work. Keep incomplete host attempts,
+worker effects and checks outside this recovery path. An older service stopped
+on a validated failed decision should be eligible for idle handover.
 
 Delivered follow-ups now get a fresh approvable workflow. F9 opens the current
 topic's requests and accepts answers to individual questions while preserving

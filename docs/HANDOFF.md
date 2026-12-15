@@ -1,17 +1,18 @@
 # Waywr handoff
 
-A shared-runtime development coordinator can now recover a completed call that
-lost its final receipt. The service checks the original evidence. Interactive
-attachment with a newer preview also checks blocked coordinators on an older
-busy service. The owner retains responsibility for integration and delivery.
+Sumshade advanced past the lost receipt. A later shared-runtime coordinator
+request failed with local settlement, no decision and unknown remote outcome.
+The old service repeatedly posted the same attention event.
 
-A real runner was stopped after saving its result using a localhost fixture.
-Recovery published one validated receipt. A cancellation and a mismatched result
-both prevented publication. The attachment recovery check also validated the
-reported attempt on an isolated copy. The live project was inspected read-only.
+A verified failure now opens one F9 request. Enter on **Retry coordinator**
+reserves a fresh call under the existing scope. The failed receipt remains
+available. A detached service with that failure can pass the release-change
+check if its other work and its exact host units are quiescent.
 
-Next, reopen that project with the workflow preview and observe the owner's
-adoption of the result. Incomplete evidence remains fenced. Delivery of the
-operator's follow-up is still unverified.
+Isolated checks covered repeated ticks, F9 selection and reservation of a new
+operation. An isolated copy of the operator's failed attempt passed the
+release-change state check. Next, reopen using the workflow preview and verify
+the live retry. The provider's original failure reason and subsequent delivery
+remain unverified.
 
-[Recovery contract](coordinator-recovery.md) · [Current plan](agents/usability-plan.md)
+[Recovery contract](coordinator-recovery.md) · [Controls](tui-controls.md) · [Current plan](agents/usability-plan.md)

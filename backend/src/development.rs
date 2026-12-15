@@ -487,6 +487,8 @@ impl Session {
         }
         if crate::provider_selection::enabled(self){
             if let Some(previous)=row(&tx,kind,key)?{
+                if event_kind == "development.attention" && value["question"]["kind"] == "coordinator_retry"
+                    && previous["pending"] != value["pending"] { return Ok(()); }
                 if kind=="workflow"&&matches!(previous["status"].as_str(),Some("cancelling"|"cancelled"|"delivered"))&&previous["status"]!=value["status"]&&!(previous["status"]=="cancelling"&&value["status"]=="cancelled"){return Err("Terminal/cancelling request fences stale observation; preserve current state".into());}
                 if kind=="workflow"&&previous["policy"]!=value["policy"]{return Err("Provider policy changed during observation; reload the current request without replay".into());}
                 if kind=="unit"&&previous["attempt_revision"]!=value["attempt_revision"]&&event_kind!="development.capacity_resumed"&&!(event_kind=="development.evidence_retrieved"&&previous["status"]=="running"&&value["status"]=="ready"&&value["receipt"]["status"]=="completed"&&value["evidence_context"]["source_operation"]==previous["operation_id"]&&value["attempt_revision"].as_u64()==previous["attempt_revision"].as_u64().map(|n|n+1)){return Err("Task routing changed before reservation; reload future attempt".into());}
@@ -676,6 +678,16 @@ impl Session {
             }
             let text=strv(&body["payload"],"text")?;
             if text.trim().is_empty() || text.len()>16000{return Err("Answer is empty or too large".into())}
+            if work["question"]["kind"] == "coordinator_retry" {
+                if !text.trim().eq_ignore_ascii_case("retry") {
+                    return Err("The task is waiting. Reply retry to request a fresh coordinator decision.".into());
+                }
+                let receipt = failed_coordinator_reply(self, &work)?.ok_or("Coordinator failure evidence changed")?;
+                if work["question"]["receipt_sha256"] != hash(&receipt)? || !authority(self,&work)? {
+                    return Err("Coordinator retry no longer matches the recorded attempt or scope".into());
+                }
+                work["pending"] = Value::Null;
+            }
             let answer=json!({"question":work["question"],"text":text,"source_command":body["command_id"],"scope_base":work["scope_base"],"policy_unchanged":true});
             if !work["answers"].is_array(){work["answers"]=json!([])}
             work["answers"].as_array_mut().unwrap().push(answer.clone());
@@ -1093,6 +1105,37 @@ pub(crate) fn op_dir(s: &Session, work: &str, op: &str) -> PathBuf {
         .join(work)
         .join(op)
 }
+/// A coordinator can only propose an action through its validated result.
+/// A failed receipt plus local settlement allows a new decision by request,
+/// even when the remote provider's final status remains unknown.
+pub(crate) fn failed_coordinator_reply(s: &Session, work: &Value) -> Result<Option<Value>, String> {
+    let pending = &work["pending"];
+    if pending["kind"] != "coordinate" { return Ok(None); }
+    let key = strv(work, "work_id")?;
+    let op = strv(pending, "operation_id")?;
+    if [key, op].iter().any(|id| Path::new(id).file_name().and_then(|n| n.to_str()) != Some(*id)) {
+        return Err("Invalid pending coordinator identity".into());
+    }
+    let directory = op_dir(s, key, op);
+    if !directory.join("active-host-attempt.json").is_file() { return Ok(None); }
+    let attempt = Attempt::load(&s.workflow.state, &directory)?;
+    let Some(done) = attempt.validated_receipt()? else { return Ok(None); };
+    if done["status"] != "failed" || done["exit_code"] != 3 || !done["result_sha256"].is_null()
+        || ["result.json","uncertain.json","cancel.json","retired.json"].iter().any(|m| attempt.directory.join(m).exists()) {
+        return Ok(None);
+    }
+    let packet = read(&directory.join("packet.json"))?;
+    let proof = read(&attempt.directory.join("completion.json"))?;
+    if attempt.intent()?["project_key"] != s.key || done["packet_sha256"] != hash(&packet)?
+        || packet["operation_id"] != op || packet["run_id"] != key || packet["development"] != true
+        || packet["operation_kind"] != "development-coordinator" || packet["execution"]["runtime"]["protocol"] != 1
+        || packet["execution"]["profile"] != "development-profiles-v1" || proof["provider_selection_v1"] != true
+        || proof["category"] != "uncertain" || proof["settled"] != true || proof["known_completion"] != false
+        || proof["capabilities_valid"] != true || proof["action_valid"] != false || proof["no_model_request_sent"] != false {
+        return Ok(None);
+    }
+    Ok(Some(done))
+}
 fn bump(w: &mut Value) {
     w["revision"] = json!(w["revision"].as_u64().unwrap_or(0) + 1)
 }
@@ -1494,6 +1537,7 @@ impl Service {
                 }
                 work["status"] = json!("attention");
                 work["attention"] = json!(reason);
+                if self.session.development_record("workflow", &key)?.as_ref() == Some(&work) { continue; }
                 bump(&mut work);
                 self.session
                     .development_save("workflow", &key, &work, "development.attention")?;
@@ -2250,6 +2294,16 @@ hash(&json!([
                 w["capacity_retry_at"] = json!(now() + 5.0);
                 bump(w);
                 return s.development_save("workflow", &key, w, "development.operation_failed");
+            }
+            if let Some(receipt) = failed_coordinator_reply(s,w)? {
+                let prompt = "The provider returned no usable coordinator reply. Choose Retry coordinator in F9 or reply retry.";
+                w["question"] = json!({"kind":"coordinator_retry","prompt":prompt,"reason":"The local call ended. The provider’s final status is unknown.",
+                    "source_operation":op,"scope_base":w["scope_base"],"receipt_sha256":hash(&receipt)?});
+                w["attention"] = json!(prompt);
+                w["status"] = json!("attention");
+                w["recovery"] = recovery::observe(w,Cause::ProductDecision,&key,op,prompt,json!({"receipt":receipt}))?;
+                bump(w);
+                return s.development_save("workflow",&key,w,"development.attention");
             }
             return Err(format!(
                 "Coordinator/check outcome needs reconciliation; immutable evidence {}: {}",
@@ -4020,6 +4074,52 @@ mod coordinator_recovery_tests {
         crate::provider_selection::migrate_project(&s.project,&s.workflow.state,&s.key).unwrap();s.development_schema().unwrap();
         w["pending"]=Value::Null;s.development_save("workflow",strv(&w,"work_id").unwrap(),&w,"fixture.idle").unwrap();
         (dir,service,w)
+    }
+    #[test]
+    fn ordinary_failed_coordinator_requests_one_decision_after_reopen() {
+        let (_root, service, mut work) = fixture();
+        let session = &service.session;
+        let key = work["work_id"].as_str().unwrap().to_owned();
+        let op = "coordinator-failed";
+        let dir = op_dir(session, &key, op);
+        let packet = json!({"operation_id":op,"run_id":key,"development":true,"operation_kind":"development-coordinator",
+            "execution":{"profile":"development-profiles-v1","runtime":{"protocol":1}}});
+        let saved = operation::prepare_host(&session.workflow.state,&dir,&packet,&session.key).unwrap();
+        let attempt = Attempt::create(&session.workflow.state,&dir,&session.key,&std::env::current_exe().unwrap(),&session.release,service.generation).unwrap();
+        for (name,value) in [
+            ("claim.json",json!({"runner":{"fixture":true},"invocation_id":"fixture"})),
+            ("spawn-committed.json",json!({"attempt_id":attempt.id})),
+            ("receipt.json",json!({"schema_version":2,"attempt_id":attempt.id,"operation_id":op,"unit":attempt.unit,
+                "packet_sha256":saved["packet_sha256"],"runner":{"fixture":true},"invocation_id":"fixture","status":"failed","exit_code":3}))
+        ] { write(&attempt.directory.join(name),&value,true).unwrap(); }
+        write(&dir.join("invocation-reservation.json"),&json!({"attempt_id":attempt.id}),true).unwrap();
+        work["pending"]=json!({"kind":"coordinate","operation_id":op,"scope_base":work["scope_base"],"requirement_generation":work["requirement_generation"]});
+        work["status"]=json!("attention");
+        session.development_save("workflow",&key,&work,"fixture.failure").unwrap();
+        assert!(session.quiescent_for_release_change().is_err(),"A receipt alone cannot prove local settlement");
+        write(&attempt.directory.join("completion.json"),&json!({"schema_version":1,"provider_selection_v1":true,"category":"uncertain",
+            "known_completion":false,"settled":true,"capabilities_valid":true,"action_valid":false,"no_model_request_sent":false}),true).unwrap();
+        session.quiescent_for_release_change().expect("A recorded coordinator failure should permit idle service handover");
+        let before = session.snapshot().unwrap()["cursor"].clone();
+        service.tick_development().unwrap();
+        let saved = session.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(saved["question"]["source_operation"],op,"Failed response never reached the operator inbox");
+        let after = session.snapshot().unwrap()["cursor"].clone();
+        assert_ne!(before,after);
+        service.tick_development().unwrap();
+        assert_eq!(session.snapshot().unwrap()["cursor"],after,"Same failed call kept posting attention");
+        let command = |text:&str| json!({"command_id":"retry-from-inbox","action":"development.reply",
+            "payload":{"work_id":key,"revision":saved["revision"],"text":text}});
+        assert!(session.development_command(&command("what happened?")).is_err());
+        assert_eq!(session.development_command(&command("retry")).unwrap()["status"],"accepted");
+        let mut resumed=session.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(resumed["status"],"running");
+        assert!(resumed["pending"].is_null() && resumed["question"].is_null());
+        service.tick_development_work(&mut resumed).unwrap();
+        let next=resumed["pending"]["operation_id"].as_str().expect("fresh decision was not reserved");
+        assert_ne!(next,op);
+        assert!(op_dir(session,&key,next).join("packet.json").is_file());
+        assert_eq!(attempt.validated_receipt().unwrap().unwrap()["status"],"failed");
     }
     #[test]
     fn recovery_preparation_waits_for_changed_cause_and_preserves_pause_authority_and_artifacts(){

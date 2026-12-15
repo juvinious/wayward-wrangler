@@ -1,5 +1,6 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RequestKind {
+    Retry,
     Reply,
     Question,
     Setup,
@@ -23,7 +24,7 @@ impl PendingAction<'_> {
     fn shows_attention_banner(&self) -> bool {
         matches!(
             self.key.0,
-            RequestKind::Reply
+            RequestKind::Retry | RequestKind::Reply
                 | RequestKind::Question
                 | RequestKind::Provider
                 | RequestKind::Candidate
@@ -44,15 +45,22 @@ impl App {
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
         {
+            let retry = work["question"]["kind"] == "coordinator_retry";
+            let key = if retry {
+                RequestKey(RequestKind::Retry, serde_json::json!({
+                    "work_id":work["work_id"],"revision":work["revision"],"coordination_version":1,
+                    "question_sha256":waywr_backend::codec::canonical_sha256(&work["question"]).unwrap_or_default(),
+                    "text":"retry"
+                }))
+            } else {
+                RequestKey(RequestKind::Reply, serde_json::json!([work["work_id"], work["revision"]]))
+            };
             actions.push(PendingAction {
-                key: RequestKey(
-                    RequestKind::Reply,
-                    serde_json::json!([work["work_id"], work["revision"]]),
-                ),
-                title: "Coordinator asks",
+                key,
+                title: if retry { "Retry coordinator" } else { "Coordinator asks" },
                 description: prompt,
                 reason: work["question"]["reason"].as_str(),
-                instruction: "Press Enter to write a reply.",
+                instruction: if retry { "Enter requests one fresh decision." } else { "Press Enter to write a reply." },
             });
         }
         for q in self
@@ -204,11 +212,14 @@ impl App {
                 "Requests updated · ↑/↓ select · Esc close"
             };
         };
+        if selected.key.0 == RequestKind::Retry {
+            return if self.inbox_details { "Enter retry · Esc inbox" } else { "↑/↓ select · Enter retry · D details · Esc close" };
+        }
         if !self.inbox_details {
             return "↑/↓ select · Enter open · D details · Esc close";
         }
         match selected.key.0 {
-            RequestKind::Reply | RequestKind::Question => "↑/↓ scroll · Enter answer · Esc inbox",
+            RequestKind::Retry | RequestKind::Reply | RequestKind::Question => "↑/↓ scroll · Enter answer · Esc inbox",
             RequestKind::Setup => "↑/↓ scroll · Enter settings · Esc inbox",
             RequestKind::Plan => "↑/↓ scroll · Enter review plan · Esc inbox",
             RequestKind::Candidate | RequestKind::Provider => {
@@ -320,6 +331,10 @@ impl App {
                 let Some(i) = selected else { return };
                 let key = actions[i].key.clone();
                 match key.0 {
+                    RequestKind::Retry => {
+                        self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"development.reply","payload":key.1})));
+                        self.modal = Modal::None;
+                    }
                     RequestKind::Question => {
                         self.open(Modal::Question);
                         self.scroll_to_inbox_answer();

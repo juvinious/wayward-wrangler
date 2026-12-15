@@ -602,6 +602,8 @@ impl App {
             "development.dependency_combined"=>("Waywr","Dependency satisfied · Combined integration includes the required producer.".into()),
             "development.unit_outcome"=>("Waywr",format!("Worker {} · {}{}",body["name"].as_str().unwrap_or("task"),body["status"].as_str().unwrap_or("settled"),body["worker_report"]["summary"].as_str().map(|s|format!(" · {s}")).unwrap_or_default())),
             "development.worker_report_retained"=>("Waywr",format!("Worker {} · failed · {}",body["name"].as_str().unwrap_or("task"),body["worker_report"]["report"]["summary"].as_str().unwrap_or("Failure report retained; inspect evidence"))),
+            "development.attention" if body["question"]["kind"] == "coordinator_retry" =>
+                ("Waywr", "Coordinator reply unavailable · Open F9 to request a fresh decision.".into()),
             "development.attention"=>("Waywr",format!("Development needs attention · {} · Use /reply for a saved coordinator question; /steer records an in-scope change.",body["attention"].as_str().unwrap_or("Inspect retained evidence"))),
             "development.answer"=>("You",format!("Answer to development question · {}",body["text"].as_str().unwrap_or("Answer saved"))),
             "scope.authorized"=>("Waywr",body["label"].as_str().unwrap_or("Scope authorized · execution unavailable").into()),
@@ -635,9 +637,15 @@ impl App {
                 else{"Reconciliation needs attention."})),
             _ => ("Waywr",format!("{task} · {kind}")),
         };
+        let source_sha256 = if kind == "development.attention" {
+            let identity = serde_json::json!([kind,task,body["pending"]["operation_id"],body["attention"],body["question"]]);
+            let digest = waywr_backend::codec::canonical_sha256(&identity).unwrap_or_default();
+            if self.journal.messages.last().is_some_and(|last| last.source_sha256 == digest) { return; }
+            digest
+        } else { String::new() };
         if self.journal.scroll_back>0 || self.journal.scroll_anchor_seq.is_some() { self.journal.unread=self.journal.unread.saturating_add(1); }
         self.journal.messages.push(super::scenario::Message { at:event["at"].as_f64(),seq, speaker:speaker.into(), text,
-            task_id:task.into(), task_version:0, simulated:true, source_sha256:String::new(),activity:Self::event_activity(kind,body) });
+            task_id:task.into(), task_version:0, simulated:true, source_sha256,activity:Self::event_activity(kind,body) });
         while self.journal.messages.len()>200 { self.journal.messages.remove(0); }
         self.mark();
     }
@@ -5541,6 +5549,33 @@ mod tests {
         let mut app=continuous_app();rows(&mut app,json!([{"turn_id":"old-call","subject_id":"discussion","status":"reserved","started_at":100.}]));
         assert!(app.active_work_line(280.).is_some());app.journal.connection="reconnecting".into();
         assert!(app.active_work_line(280.).is_none(),"Disconnected UI keeps timing a call that may already have completed");
+    }
+    #[test]
+    fn inbox_retries_failed_coordinator_without_sending_the_chat_draft() {
+        let mut app=continuous_app();
+        let question=json!({"kind":"coordinator_retry","prompt":"The coordinator reply failed.","source_operation":"call-13"});
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]=json!({"workflows":[{
+            "work_id":"t-scope","revision":23,"status":"attention","question":question}]});
+        app.input(Event::Paste("Unsent draft".into()));
+        app.input(key(KeyCode::F(9)));
+        assert!(app.inbox_controls().contains("Enter retry"));
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(command))=app.take_intent() else { panic!("Retry did not submit") };
+        assert_eq!(command["action"],"development.reply");
+        assert_eq!(command["payload"]["question_sha256"],waywr_backend::codec::canonical_sha256(&question).unwrap());
+        assert_eq!(command["payload"]["text"],"retry");
+        assert_eq!(app.composer.text(),"Unsent draft");
+    }
+    #[test]
+    fn consecutive_attention_events_show_one_notice_for_the_same_operation() {
+        let mut app = continuous_app();
+        let start = app.journal.messages.len();
+        for (seq, op) in [(501,"call-a"),(502,"call-a"),(503,"call-b")] {
+            app.apply_event(&json!({"seq":seq,"type":"development.attention","task_id":"t-scope",
+                "body":{"attention":"Provider reply unavailable","pending":{"operation_id":op}}}));
+        }
+        assert_eq!(app.journal.messages.len(),start+2);
+        assert_eq!(app.live.as_ref().unwrap().last_seq,503);
     }
     #[test]
     fn blocked_coordinator_stops_timing_while_independent_work_continues() {

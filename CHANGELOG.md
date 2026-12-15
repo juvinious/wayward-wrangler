@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- When a coordinator request ends locally without a usable reply, F9 offers one **Retry coordinator** action. Submitted work and the chat draft are preserved.
+
 - Reopening a project can recover a finished coordinator response whose runner exited before recording its receipt. Waywr verifies the saved response without repeating the model call.
 
 - Finishing a coordinator call now waits for a busy project lock to record its result. The TUI stops the timer for a blocked operation and shows when a coordinator result is unconfirmed.
