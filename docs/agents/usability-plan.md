@@ -17,11 +17,11 @@ of completed ordinary use.
 
 ## Current priority
 
-A coordinator whose shared runtime has exited without a usable response must
-leave one actionable request. The operator can request a fresh decision in F9.
-Preserve the failed call and approved work. Keep incomplete host attempts,
-worker effects and checks outside this recovery path. An older service stopped
-on a validated failed decision should be eligible for idle handover.
+Prepare the next coordinator call after a request log grows beyond the evidence
+reader limit. Rebuild the model-facing history from committed request events,
+collapse repeated attention notices and allow bounded reads across the rebuilt
+history. Keep source work, prior approvals, receipts and frozen cursors intact.
+Git output, records and captured checks use the same chunk store. The provider's actual context limit and mandatory packet inputs still apply.
 
 Delivered follow-ups now get a fresh approvable workflow. F9 opens the current
 topic's requests and accepts answers to individual questions while preserving

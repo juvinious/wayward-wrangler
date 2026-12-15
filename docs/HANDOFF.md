@@ -1,18 +1,16 @@
 # Waywr handoff
 
-Sumshade advanced past the lost receipt. A later shared-runtime coordinator
-request failed with local settlement, no decision and unknown remote outcome.
-The old service repeatedly posted the same attention event.
+Long evidence no longer prevents coordinator preparation at the old 32 MiB
+file limit. Request history is rebuilt from committed events. New attention
+events carry the reason and question. Snapshot reads verify individual blocks;
+a fresh preparation can repair a damaged block from its source.
 
-A verified failure now opens one F9 request. Enter on **Retry coordinator**
-reserves a fresh call under the existing scope. The failed receipt remains
-available. A detached service with that failure can pass the release-change
-check if its other work and its exact host units are quiescent.
+On a disposable copy of the affected request, preparation produced 4,232,736
+bytes of history and retrieval reached the last page. The live request’s
+subsequent decision, checks and delivery remain unverified. The next ordinary
+check is to reopen the detached project with the local workflow preview.
 
-Isolated checks covered repeated ticks, F9 selection and reservation of a new
-operation. An isolated copy of the operator's failed attempt passed the
-release-change state check. Next, reopen using the workflow preview and verify
-the live retry. The provider's original failure reason and subsequent delivery
-remain unverified.
-
-[Recovery contract](coordinator-recovery.md) · [Controls](tui-controls.md) · [Current plan](agents/usability-plan.md)
+Five tests in the broader context and history groups also fail at the parent
+checkpoint. They cover review findings, discussion retrieval, packet fitting,
+history labels and provider migration. See the [evidence contract](context-delivery.md)
+and [current plan](agents/usability-plan.md).

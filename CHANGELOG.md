@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Coordinators and reviewers can read long request histories, diffs and check output in pages. Repeated attention notices take one entry in model history.
+
 - When a coordinator request ends locally without a usable reply, F9 offers one **Retry coordinator** action. Submitted work and the chat draft are preserved.
 
 - Reopening a project can recover a finished coordinator response whose runner exited before recording its receipt. Waywr verifies the saved response without repeating the model call.

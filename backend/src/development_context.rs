@@ -1,8 +1,10 @@
 //! Bounded, read-only evidence delivery. References are capabilities of an exact
 //! frozen packet, never paths supplied by a provider. No execution authority here.
+mod storage;
+
 use crate::{
     codec::{canonical_sha256, sha256},
-    execution::{read, write, write_bytes},
+    execution::{read, write},
     session_store::Session,
 };
 use serde::{Deserialize, Serialize};
@@ -28,48 +30,25 @@ pub const MEMORY_INSTRUCTION: &str = "Working memory v2: evidence_pages retains 
 fn compact(v: &Value) -> Result<Vec<u8>, String> {
     serde_json::to_vec(v).map_err(|e| e.to_string())
 }
-fn git_bytes(project: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+fn git_snapshot(s: &Session, args: &[&str]) -> Result<Value, String> {
     let mut child = Command::new("git")
         .arg("-C")
-        .arg(project)
+        .arg(&s.project)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let mut data = vec![];
-    let result = child
-        .stdout
-        .take()
-        .ok_or("Missing Git output")?
-        .take((OBJECT_LIMIT + 1) as u64)
-        .read_to_end(&mut data);
-    if data.len() > OBJECT_LIMIT || result.is_err() {
+    let result = storage::freeze(s, child.stdout.take().ok_or("Missing Git output")?);
+    if result.is_err() {
         let _ = child.kill();
-        let _ = child.wait();
-        return Err("Evidence object exceeds application reader memory limit or could not be read; no truncation supplied".into());
     }
     let status = child.wait().map_err(|e| e.to_string())?;
+    let meta = result?;
     if !status.success() {
-        return Err("Exact Git evidence is unavailable; no mutable-file substitution".into());
+        return Err("Exact Git evidence is unavailable".into());
     }
-    Ok(data)
-}
-fn snapshot(s: &Session, bytes: &[u8]) -> Result<Value, String> {
-    if bytes.len() > OBJECT_LIMIT {
-        return Err(
-            "Evidence snapshot exceeds reader memory bound; select a narrower immutable artifact"
-                .into(),
-        );
-    }
-    let digest = sha256(bytes);
-    let file = s
-        .workflow
-        .state
-        .join("session/context-objects")
-        .join(format!("{digest}.blob"));
-    write_bytes(&file, bytes, true)?;
-    Ok(json!({"sha256":digest,"bytes":bytes.len()}))
+    Ok(meta)
 }
 fn add(
     s: &Session,
@@ -77,10 +56,22 @@ fn add(
     id: &str,
     kind: &str,
     title: &str,
-    bytes: &[u8],
+    value: &Value,
     extra: Value,
 ) -> Result<(), String> {
-    let mut entry = snapshot(s, bytes)?;
+    let mut snapshot = storage::Snapshot::new(s);
+    serde_json::to_writer(&mut snapshot, value).map_err(|e| e.to_string())?;
+    add_meta(entries, id, kind, title, snapshot.finish()?, extra);
+    Ok(())
+}
+fn add_meta(
+    entries: &mut Vec<Value>,
+    id: &str,
+    kind: &str,
+    title: &str,
+    mut entry: Value,
+    extra: Value,
+) {
     entry["id"] = json!(id);
     entry["kind"] = json!(kind);
     entry["title"] = json!(title);
@@ -88,7 +79,6 @@ fn add(
         entry[k] = v.clone();
     }
     entries.push(entry);
-    Ok(())
 }
 fn file_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
@@ -305,41 +295,39 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
             &format!("unit:{uid}"),
             "record",
             uid,
-            &compact(u)?,
+            u,
             json!({"unit_id":uid}),
         )?;
         if let (Some(base), Some(head)) = (u["base_commit"].as_str(), u["result_commit"].as_str()) {
-            let bytes = git_bytes(
-                &s.project,
+            let meta = git_snapshot(
+                s,
                 &["diff", "--no-ext-diff", "--no-textconv", base, head],
             )?;
-            add(
-                s,
+            add_meta(
                 &mut entries,
                 &format!("diff:{uid}"),
                 "diff",
                 u["title"].as_str().unwrap_or(uid),
-                &bytes,
+                meta,
                 json!({"unit_id":uid,"base_commit":base,"commit":head}),
-            )?;
+            );
         }
     }
     for c in commits {
         if c.len() != 40 || !c.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Evidence requires exact commit IDs".into());
         }
-        let tree = git_bytes(&s.project, &["ls-tree", "-r", "--name-only", &c])?;
-        add(
-            s,
+        let tree = git_snapshot(s, &["ls-tree", "-r", "--name-only", &c])?;
+        add_meta(
             &mut entries,
             &format!("tree:{c}"),
             "tree",
             "Tracked source paths at exact commit",
-            &tree,
+            tree,
             json!({"commit":c}),
-        )?;
+        );
         let index=crate::project_knowledge::index(&s.project,&c)?;
-        add(s,&mut entries,&format!("project-index:{c}"),"knowledge","Complete eligible project path/instruction/convention map",&compact(&index)?,json!({"commit":c}))?;
+        add(s,&mut entries,&format!("project-index:{c}"),"knowledge","Complete eligible project path/instruction/convention map",&index,json!({"commit":c}))?;
         entries.push(json!({"id":format!("source:{c}"),"kind":"source","commit":c,"title":"Read a tracked blob at this exact commit using path; no filesystem traversal"}));
     }
     if !w.is_null() {
@@ -349,7 +337,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
             "workflow",
             "record",
             "Full saved workflow and authority",
-            &compact(&w)?,
+            &w,
             json!({}),
         )?;
         add(
@@ -358,7 +346,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
             "checks",
             "checks",
             "Exact saved combined check results",
-            &compact(&w["checks"])?,
+            &w["checks"],
             json!({"commit":w["checks"]["commit"]}),
         )?;
         for (i, check) in w["checks"]["result"]["checks"]
@@ -378,78 +366,28 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
                     {
                         return Err("Check evidence leaves project state".into());
                     }
-                    let bytes = file_bytes(&path)?;
-                    if sha256(&bytes) != expected {
+                    let meta = storage::freeze(s, fs::File::open(path).map_err(|e|e.to_string())?)?;
+                    if meta["sha256"] != expected {
                         return Err("Check evidence hash changed".into());
                     }
-                    add(
-                        s,
+                    add_meta(
                         &mut entries,
                         &format!("check:{i}:{stream}"),
                         "check-output",
                         "Immutable captured check output",
-                        &bytes,
+                        meta,
                         json!({"commit":w["checks"]["commit"]}),
-                    )?;
+                    );
                 }
             }
         }
     }
-    for r in crate::request_history::requests(s)?
-        .into_iter()
-        .filter(|r| r["request_id"] == packet["request_id"])
-    {
-        if let Some(log) = r["log_path"].as_str().filter(|p| Path::new(p).is_file()) {
-            let path = Path::new(log).canonicalize().map_err(|e| e.to_string())?;
-            let history = crate::project_layout::history_root(&s.project, &s.workflow.state)
-                .canonicalize()
-                .map_err(|e| e.to_string())?;
-            if !path.starts_with(history) {
-                return Err("Readable history leaves this project's evidence root".into());
-            }
-            let bytes = file_bytes(&path)?;
-            add(
-                s,
-                &mut entries,
-                "history",
-                "history",
-                "Request history snapshot at preparation",
-                &bytes,
-                json!({}),
-            )?;
-        } else {
-            let c = s.workflow.connection()?;
-            let mut q=c.prepare("SELECT e.seq,e.type,e.body FROM session_events e JOIN request_history_events h USING(seq) WHERE h.request_id=?1 ORDER BY e.seq").map_err(|e|e.to_string())?;
-            let mut bytes = vec![];
-            for row in q
-                .query_map([r["request_id"].as_str()], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?
-            {
-                let (seq, kind, body) = row.map_err(|e| e.to_string())?;
-                let body: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                bytes.extend(compact(
-                    &json!({"seq":seq,"type":kind,"body":crate::request_history::public(&body)}),
-                )?);
-                bytes.push(b'\n');
-                if bytes.len() > OBJECT_LIMIT {
-                    return Err("History snapshot exceeds reader memory bound; select a narrower immutable record".into());
-                }
-            }
-            add(
-                s,
-                &mut entries,
-                "history",
-                "history",
-                "Redacted request journal snapshot; readable projection not yet published",
-                &bytes,
-                json!({}),
-            )?;
+    if let Some(request_id) = packet["request_id"].as_str() {
+        let mut history = storage::Snapshot::new(s);
+        if crate::request_history::write_evidence(s, request_id, &mut history)? {
+            add_meta(&mut entries, "history", "history",
+                "Committed request events, with counts and event ranges for repeated notices",
+                history.finish()?, json!({}));
         }
     }
     if let Some(all) = packet["knowledge"].as_array() {
@@ -460,7 +398,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
                 &format!("knowledge:{i}"),
                 "knowledge",
                 "Accepted project knowledge at exact source commit",
-                &compact(k)?,
+                k,
                 json!({"commit":k["source_commit"]}),
             )?;
         }
@@ -661,7 +599,7 @@ pub fn validate_requests(value: &Value) -> Result<Vec<Request>, String> {
     }
     Ok(all)
 }
-fn page(s: &Session, manifest: &Value, request: &Request) -> Result<Value, String> {
+pub(crate) fn page(s: &Session, manifest: &Value, request: &Request) -> Result<Value, String> {
     let mut entry = manifest["entries"]
         .as_array()
         .and_then(|a| a.iter().find(|e| e["id"] == request.evidence_id))
@@ -674,7 +612,7 @@ fn page(s: &Session, manifest: &Value, request: &Request) -> Result<Value, Strin
                 .ok_or("Cursor snapshot not in this frozen evidence grant")?;
         }
     }
-    let (bytes, meta) = if entry["kind"] == "source" {
+    let meta = if entry["kind"] == "source" {
         let path = Path::new(&request.path);
         if !crate::project_knowledge::allowed_path(&request.path)
             || request.path.is_empty()
@@ -688,27 +626,15 @@ fn page(s: &Session, manifest: &Value, request: &Request) -> Result<Value, Strin
         let commit = entry["commit"]
             .as_str()
             .ok_or("Missing frozen source commit")?;
-        let bytes = git_bytes(
-            &s.project,
+        git_snapshot(
+            s,
             &["cat-file", "blob", &format!("{commit}:{}", request.path)],
-        )?;
-        let meta = snapshot(s, &bytes)?;
-        (bytes, meta)
+        )?
     } else {
         if !request.path.is_empty() {
             return Err("Only source references accept a path".into());
         }
-        let digest = entry["sha256"].as_str().ok_or("Missing evidence hash")?;
-        let bytes = file_bytes(
-            &s.workflow
-                .state
-                .join("session/context-objects")
-                .join(format!("{digest}.blob")),
-        )?;
-        if sha256(&bytes) != digest {
-            return Err("Immutable evidence object changed; read refused".into());
-        }
-        (bytes, entry.clone())
+        entry.clone()
     };
     let digest = meta["sha256"].as_str().ok_or("Missing content identity")?;
     let offset = if request.cursor.is_empty() {
@@ -723,32 +649,27 @@ fn page(s: &Session, manifest: &Value, request: &Request) -> Result<Value, Strin
         }
         n.parse::<usize>().map_err(|_| "Invalid evidence offset")?
     };
-    if offset > bytes.len() {
-        return Err("Evidence offset exceeds object".into());
-    }
-    let mut end = (offset + PAGE).min(bytes.len());
-    let text = std::str::from_utf8(&bytes).ok();
-    if let Some(text) = text {
-        if !text.is_char_boundary(offset) {
-            return Err("Cursor splits UTF-8".into());
-        }
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-    }
-    let encoding = if text.is_some() { "utf8" } else { "hex" };
-    let data = if let Some(text) = text {
-        text[offset..end].to_owned()
+    let total = meta["bytes"].as_u64().ok_or("Missing evidence size")?;
+    let (bytes, is_text) = storage::window(s, &meta, offset)?;
+    let (data, encoding, end) = if is_text {
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(e) if e.error_len().is_none() && ((offset + bytes.len()) as u64) < total => {
+                std::str::from_utf8(&bytes[..e.valid_up_to()]).map_err(|e| e.to_string())?
+            }
+            Err(_) => return Err("Cursor splits UTF-8 or evidence encoding changed".into()),
+        };
+        (text.to_owned(), "utf8", offset + text.len())
     } else {
-        bytes[offset..end]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        (crate::codec::lower_hex(&bytes), "hex", offset + bytes.len())
     };
     let mut provenance = entry.clone();
-    provenance.as_object_mut().unwrap().remove("retained_snapshots");
+    provenance
+        .as_object_mut()
+        .unwrap()
+        .remove("retained_snapshots");
     Ok(
-        json!({"evidence_id":request.evidence_id,"path":request.path,"sha256":digest,"offset":offset,"end":end,"total_bytes":bytes.len(),"encoding":encoding,"data":data,"citation":format!("evidence:{digest}:{offset}:{end}"),"complete":end==bytes.len(),"next_cursor":if end==bytes.len(){String::new()}else{format!("{digest}:{end}")},"provenance":provenance}),
+        json!({"evidence_id":request.evidence_id,"path":request.path,"sha256":digest,"offset":offset,"end":end,"total_bytes":total,"encoding":encoding,"data":data,"citation":format!("evidence:{digest}:{offset}:{end}"),"complete":end as u64==total,"next_cursor":if end as u64==total{String::new()}else{format!("{digest}:{end}")},"provenance":provenance}),
     )
 }
 /// Called only after a validated completed coordinator/reviewer result. No native

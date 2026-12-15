@@ -504,7 +504,22 @@ impl Session {
         if kind == "workflow" && value["status"] == "delivered" {
             tx.execute("UPDATE session_tasks SET status='approved',state_revision=state_revision+1 WHERE task_id=?1 AND status!='approved'",[key]).map_err(|e|e.to_string())?;
         }
-        let mut public=value.clone();if let Some(o)=public.as_object_mut(){if let Some(context)=o.remove("evidence_context"){o.insert("evidence_context".into(),crate::development_context::audit(&context));}}
+        let public = if event_kind == "development.attention" {
+            json!({
+                "work_id": value["work_id"], "status": value["status"], "attention": value["attention"],
+                "pending": {"operation_id": value["pending"]["operation_id"]},
+                "recovery": {"operation_id":value["recovery"]["operation_id"], "cause":value["recovery"]["cause"],
+                             "recovery_id":value["recovery"]["recovery_id"]},
+                "question": value["question"], "head": value["head"],
+                "requirement_generation": value["requirement_generation"]
+            })
+        } else {
+            let mut public = value.clone();
+            if let Some(o) = public.as_object_mut() && let Some(context) = o.remove("evidence_context") {
+                o.insert("evidence_context".into(), crate::development_context::audit(&context));
+            }
+            public
+        };
         let (seq, _) = event(&tx, event_kind, value["work_id"].as_str(), &public)?;
         if let Some(r) = value["request_id"].as_str() {
             request_history::tag(
@@ -3080,15 +3095,179 @@ mod tests {
         let continuation=s.conversation_next_queued().unwrap().unwrap();let mut continued=s.scope_packet(&continuation,&profile,&json!(hash(&profile).unwrap())).unwrap();let next_dir=s.workflow.state.join("session/coordinator").join(continuation["turn_id"].as_str().unwrap()).join("call-v1");crate::development_context::prepare(s,&next_dir,&mut continued).unwrap();assert!(!continued["evidence_pages"].as_array().unwrap().is_empty());assert_eq!(continued["working_summary"]["source_request"]["text"],"Inspect the relevant project evidence");
     }
     #[test]
+    fn attention_journal_records_the_decision_without_copying_the_workflow() {
+        let (_root, service, mut work) = fixture();
+        let s = &service.session;
+        let key = work["work_id"].as_str().unwrap().to_owned();
+        work["attention"] = json!("Review blocked");
+        work["last_coordinator_result"] = json!("archived detail ".repeat(8192));
+        s.development_save("workflow", &key, &work, "development.attention")
+            .unwrap();
+        let raw: String = s.workflow.connection().unwrap().query_row(
+            "SELECT body FROM session_events WHERE type='development.attention' ORDER BY seq DESC LIMIT 1",
+            [], |r| r.get(0)).unwrap();
+        assert!(
+            raw.len() < 4096,
+            "Attention event copied the entire saved workflow"
+        );
+        let notice: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(notice["attention"], work["attention"]);
+        assert_eq!(
+            s.development_record("workflow", &key).unwrap().unwrap(),
+            work
+        );
+    }
+    #[test]
+    fn fresh_preparation_rebuilds_damaged_derived_history_from_the_journal() {
+        let (_root, service, work) = fixture();
+        let s = &service.session;
+        let prepare = |name| {
+            let dir = op_dir(s, work["work_id"].as_str().unwrap(), name);
+            let mut packet = context_packet(s, &work);
+            crate::development_context::prepare(s, &dir, &mut packet).unwrap();
+            packet["evidence_index"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == "history")
+                .unwrap()
+                .clone()
+        };
+        let initial = prepare("first-projection");
+        let hash = initial["sha256"].as_str().unwrap();
+        let file = s
+            .workflow
+            .state
+            .join("session/context-objects")
+            .join(format!("{hash}.blob"));
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, b"incomplete local copy").unwrap();
+        assert_eq!(prepare("rebuilt-projection"), initial);
+        assert_eq!(fs::read(file).unwrap(), original);
+    }
+    #[test]
+    fn ordinary_oversized_request_history_can_be_rebuilt_and_read_in_pages() {
+        let (_root, service, w) = fixture();
+        let s = &service.session;
+        let request = w["request_id"].as_str().unwrap();
+        let record = crate::request_history::requests(s)
+            .unwrap()
+            .into_iter()
+            .find(|r| r["request_id"] == request)
+            .unwrap();
+        let path = PathBuf::from(record["log_path"].as_str().unwrap());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(33 * 1024 * 1024)
+            .unwrap();
+        let mut c = s.workflow.connection().unwrap();
+        let tx = c.transaction().unwrap();
+        for n in 0..5 {
+            let body = if n < 3 {
+                json!({"work_id":w["work_id"],"attention":"Same failed decision","revision":n,
+                "pending":{"operation_id":"failed-call"},"old_state":"Unneeded state dump".repeat(1000)})
+            } else {
+                json!({"text":if n==3 {"界".repeat(360000)}else{"Last useful decision".into()}})
+            };
+            let kind = if n < 3 {
+                "development.attention"
+            } else {
+                "conversation.message"
+            };
+            let (seq, _) = event(&tx, kind, w["work_id"].as_str(), &body).unwrap();
+            crate::request_history::tag(&tx, seq, request, "fixture").unwrap();
+        }
+        tx.commit().unwrap();
+        let dir = op_dir(s, w["work_id"].as_str().unwrap(), "large-history");
+        let mut packet = context_packet(s, &w);
+        crate::development_context::prepare(s, &dir, &mut packet)
+            .expect("History blocked coordinator preparation");
+        let manifest = read(&dir.join("context-evidence.json")).unwrap();
+        let mut cursor = String::new();
+        let mut text = String::new();
+        loop {
+            let request = crate::development_context::Request {
+                evidence_id: "history".into(),
+                path: String::new(),
+                cursor,
+            };
+            let page = crate::development_context::page(s, &manifest, &request).unwrap();
+            assert_eq!(page["offset"], text.len());
+            let data = page["data"].as_str().unwrap();
+            assert!(data.len() <= 16 * 1024);
+            text.push_str(data);
+            if page["complete"] == true {
+                assert_eq!(page["sha256"], sha256(text.as_bytes()));
+                break;
+            }
+            cursor = page["next_cursor"].as_str().unwrap().into();
+        }
+        assert!(text.contains("Last useful decision"));
+        assert_eq!(text.matches("Same failed decision").count(), 1);
+        assert!(!text.contains("Unneeded state dump"));
+    }
+    #[test]
+    fn large_distinct_history_reaches_its_last_decision_in_a_bounded_page() {
+        let (_root, service, work) = fixture();
+        let s = &service.session;
+        let mut c = s.workflow.connection().unwrap();
+        let tx = c.transaction().unwrap();
+        for n in 0..132 {
+            let text = format!("Report {n} on assignment {n}: ").repeat(11_000);
+            let (seq, _) = event(&tx, "conversation.message", None, &json!({"text":text})).unwrap();
+            crate::request_history::tag(&tx, seq, work["request_id"].as_str().unwrap(), "worker")
+                .unwrap();
+        }
+        tx.commit().unwrap();
+        let dir = op_dir(s, work["work_id"].as_str().unwrap(), "distinct-history");
+        let mut packet = context_packet(s, &work);
+        crate::development_context::prepare(s, &dir, &mut packet).unwrap();
+        let manifest = read(&dir.join("context-evidence.json")).unwrap();
+        let history = manifest["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "history")
+            .unwrap();
+        let bytes = history["bytes"].as_u64().unwrap();
+        assert!(bytes > 32 * 1024 * 1024);
+        let cursor = format!("{}:{}", history["sha256"].as_str().unwrap(), bytes - 16384);
+        let request = crate::development_context::Request {
+            evidence_id: "history".into(),
+            path: String::new(),
+            cursor,
+        };
+        let page = crate::development_context::page(s, &manifest, &request).unwrap();
+        assert_eq!(page["complete"], true);
+        assert_eq!(page["data"].as_str().unwrap().len(), 16384);
+        assert!(
+            page["data"]
+                .as_str()
+                .unwrap()
+                .contains("Report 131 on assignment 131")
+        );
+    }
+    #[test]
     fn context_history_cursor_and_compact_delivery_receipts_survive_continuation() {
         let (_d,service,mut w)=fixture();let s=&service.session;
-        let request=crate::request_history::requests(s).unwrap().into_iter().find(|r|r["request_id"]==w["request_id"]).unwrap();let path=PathBuf::from(request["log_path"].as_str().unwrap());fs::create_dir_all(path.parent().unwrap()).unwrap();let original="original public history\n".repeat(2000);fs::write(&path,&original).unwrap();
+        let append = |text: &str| {
+            let mut c = s.workflow.connection().unwrap();
+            let tx = c.transaction().unwrap();
+            let (seq, _) = event(&tx, "conversation.message", None, &json!({"text":text})).unwrap();
+            crate::request_history::tag(&tx,seq,w["request_id"].as_str().unwrap(),"user").unwrap();
+            tx.commit().unwrap();
+        };
+        append(&"original public history\n".repeat(2000));
         let mut packet=context_packet(s,&w);let dir=op_dir(s,w["work_id"].as_str().unwrap(),"history-context-1");crate::development_context::prepare(s,&dir,&mut packet).unwrap();
         let request=crate::development_context::Request{evidence_id:"history".into(),path:String::new(),cursor:String::new()};let first=crate::development_context::retrieve(s,&dir,&packet,&[request],&Value::Null,"Read initial page",&json!(["Unresolved historical finding"])).unwrap();let cursor=first["pages"][0]["next_cursor"].as_str().unwrap().to_owned();assert!(!cursor.is_empty());
-        w["evidence_pending"]=json!(true);w["evidence_context"]=crate::development_context::reference(&dir,&first).unwrap();s.development_save("workflow",w["work_id"].as_str().unwrap(),&w,"fixture").unwrap();fs::write(&path,"new current history\n").unwrap();
+        let next_request = crate::development_context::Request{evidence_id:"history".into(),path:String::new(),cursor:cursor.clone()};
+        let expected = crate::development_context::page(s,&read(&dir.join("context-evidence.json")).unwrap(),&next_request).unwrap();
+        append("new current history");
+        w["evidence_pending"]=json!(true);w["evidence_context"]=crate::development_context::reference(&dir,&first).unwrap();s.development_save("workflow",w["work_id"].as_str().unwrap(),&w,"fixture").unwrap();
         let mut second=context_packet(s,&w);let dir2=op_dir(s,w["work_id"].as_str().unwrap(),"history-context-2");crate::development_context::prepare(s,&dir2,&mut second).unwrap();assert_eq!(second["evidence_pages"][0]["sha256"],first["pages"][0]["sha256"]);
         let next=crate::development_context::Request{evidence_id:"history".into(),path:String::new(),cursor};let exchange=crate::development_context::retrieve(s,&dir2,&second,&[next],&w["evidence_context"],"Continue exact snapshot",&json!([])).unwrap();
-        assert_eq!(exchange["pages"][0]["sha256"],first["pages"][0]["sha256"]);assert_eq!(exchange["pages"][0]["data"].as_str().unwrap(),&original[16384..32768]);
+        assert_eq!(exchange["pages"][0]["sha256"],first["pages"][0]["sha256"]);assert_eq!(exchange["pages"][0]["data"],expected["data"]);
         assert_eq!(exchange["delivered"].as_array().unwrap().len(),1);assert_eq!(exchange["delivered"][0]["ranges"],json!([[0,16384]]));assert_eq!(exchange["unresolved_findings"],json!(["Unresolved historical finding"]));
         let forged=crate::development_context::Request{evidence_id:"source:outside-project".into(),path:"secret".into(),cursor:String::new()};let mut third=second.clone();third["operation_id"]=json!("forged-read");let dir3=op_dir(s,w["work_id"].as_str().unwrap(),"history-context-3");write(&dir3.join("context-evidence.json"),&read(&dir2.join("context-evidence.json")).unwrap(),true).unwrap();let denied=crate::development_context::retrieve(s,&dir3,&third,&[forged],&Value::Null,"Read denied",&json!([])).unwrap();assert_eq!(denied["pages"][0]["no_bytes_supplied"],true);
     }

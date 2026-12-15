@@ -384,6 +384,82 @@ pub(crate) fn compact_workflow(w: &Value) -> Value {
         "progress":{"current_sha256":w["progress"]["current"]["sha256"],"wait_state":w["progress"]["wait_state"]},
         "candidate":w["candidate"],"checkout_handoff":w["checkout_handoff"],"delivery":w["delivery"],"attention":w["attention"],"next_action":match w["status"].as_str(){Some("delivered")=>"Delivered; inspect the result or start a new request",Some("cancelled")=>"Cancelled; retained work remains available for inspection",Some("attention")=>"Inspect the saved concrete blocker before recovery",_=>"Follow current task/check/dependency status in the TUI"}})
 }
+// Both projections use the same request membership and public event fields.
+const REQUEST_EVENTS: &str = "SELECT e.seq,h.at,h.actor,e.type,e.task_id,
+    CASE WHEN e.type='development.attention' THEN json_object(
+        'attention', json_extract(e.body,'$.attention'), 'work_id', e.task_id,
+        'operation_id', coalesce(json_extract(e.body,'$.pending.operation_id'),json_extract(e.body,'$.recovery.operation_id')),
+        'cause', json_extract(e.body,'$.recovery.cause'), 'recovery_id', json_extract(e.body,'$.recovery.recovery_id'),
+        'question',json_extract(e.body,'$.question'), 'head',json_extract(e.body,'$.head'),
+        'requirement_generation',json_extract(e.body,'$.requirement_generation'))
+    ELSE e.body END
+    FROM session_events e JOIN request_history_events h USING(seq)
+    WHERE e.seq>?1 AND (h.request_id=?2 OR (h.request_id='' AND (
+        e.task_id=?3 OR json_extract(e.body,'$.turn_id') IN (
+            SELECT i.turn_id FROM dialogue_inputs i JOIN request_history_requests r USING(subject_id) WHERE r.request_id=?2
+        ) OR (e.type='session.state_changed'
+            AND e.seq>=(SELECT min(seq) FROM request_history_events WHERE request_id=?2)
+            AND e.seq<=coalesce((SELECT min(seq) FROM session_events
+                WHERE type IN ('development.delivered','development.cancelled') AND task_id=?3),9223372036854775807))
+    ))) AND e.type!='conversation.delta' ORDER BY e.seq LIMIT ?4";
+
+pub(crate) fn write_evidence(
+    s: &Session,
+    id: &str,
+    output: &mut impl Write,
+) -> Result<bool, String> {
+    let c = s.workflow.connection()?;
+    let Some(task) = c
+        .query_row(
+            "SELECT task_id FROM request_history_requests WHERE request_id=?1",
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(false);
+    };
+    let mut stmt = c.prepare(REQUEST_EVENTS).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(params![0, id, task, -1])
+        .map_err(|e| e.to_string())?;
+    let mut previous: Option<Value> = None;
+    let mut previous_identity = None;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let seq: i64 = row.get(0).map_err(|e| e.to_string())?;
+        let at: f64 = row.get(1).map_err(|e| e.to_string())?;
+        let actor: String = row.get(2).map_err(|e| e.to_string())?;
+        let kind: String = row.get(3).map_err(|e| e.to_string())?;
+        let task: Option<String> = row.get(4).map_err(|e| e.to_string())?;
+        let raw: String = row.get(5).map_err(|e| e.to_string())?;
+        // Compare the compact projection before redaction to distinguish different failures.
+        let identity =
+            (kind == "development.attention").then(|| (task.clone(), actor.clone(), raw.clone()));
+        if identity.is_some()
+            && identity == previous_identity
+            && let Some(record) = previous.as_mut()
+        {
+            record["last_seq"] = json!(seq);
+            record["occurrences"] = json!(record["occurrences"].as_u64().unwrap_or(1) + 1);
+            continue;
+        }
+        if let Some(record) = previous.take() {
+            serde_json::to_writer(&mut *output, &record).map_err(|e| e.to_string())?;
+            output.write_all(b"\n").map_err(|e| e.to_string())?;
+        }
+        let body: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        previous = Some(
+            json!({"seq":seq,"at":at,"actor":actor,"type":kind,"task_id":task,"body":public(&body)}),
+        );
+        previous_identity = identity;
+    }
+    if let Some(record) = previous {
+        serde_json::to_writer(&mut *output, &record).map_err(|e| e.to_string())?;
+        output.write_all(b"\n").map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
 pub fn project(s: &Session) -> Result<bool, String> {
     if !s.development() {
         return Ok(false);
@@ -425,9 +501,9 @@ pub fn project(s: &Session) -> Result<bool, String> {
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
-        let mut st=c.prepare("SELECT e.seq,h.at,h.actor,e.type,e.task_id,e.body FROM session_events e JOIN request_history_events h USING(seq) WHERE e.seq>?1 AND (h.request_id=?2 OR (h.request_id='' AND (e.task_id=?3 OR json_extract(e.body,'$.turn_id') IN (SELECT i.turn_id FROM dialogue_inputs i JOIN request_history_requests r USING(subject_id) WHERE r.request_id=?2) OR (e.type='session.state_changed' AND e.seq>=(SELECT min(seq) FROM request_history_events WHERE request_id=?2) AND e.seq<=coalesce((SELECT min(seq) FROM session_events WHERE type IN ('development.delivered','development.cancelled') AND task_id=?3),9223372036854775807))))) AND e.type!='conversation.delta' ORDER BY e.seq LIMIT 128").map_err(|e|e.to_string())?;
+        let mut st=c.prepare(REQUEST_EVENTS).map_err(|e|e.to_string())?;
         let page = st
-            .query_map(params![cursor, id, task], |r| {
+            .query_map(params![cursor, id, task, 128], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, f64>(1)?,
