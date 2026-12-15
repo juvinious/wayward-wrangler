@@ -4,7 +4,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
-## [0.1.0-rc.1] - 2026-12-15
+## [0.1.0] - 2026-12-15
 
 - Open a project in the terminal, approve a plan, and follow delegated work through review, checks and local delivery.
 - Choose provider, model and thinking level from searchable catalogs. Sign in from the TUI, switch coordinators and refresh model lists without rebuilding.

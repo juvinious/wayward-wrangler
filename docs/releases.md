@@ -6,9 +6,9 @@ GitHub Release with that version's changelog notes. No calendar release job runs
 
 ## Cadence and versions
 
-Release on demand when a useful increment is ready. Use a preview for changes to
-installation, startup, persistence or agent execution before offering them through
-latest-stable installation. Ship urgent security fixes as soon as they are ready.
+Release on demand when a useful increment is ready. Experimental 0.x versions
+can ship as normal releases through the latest-stable installer. Use a prerelease
+when a change needs a separate preview channel.
 
 - `v0.4.0-rc.1`: a preview, available through an explicit installer version.
 - `v0.4.0`: a normal release, offered by the latest-stable installer.
