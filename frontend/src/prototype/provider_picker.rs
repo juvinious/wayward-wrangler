@@ -226,7 +226,7 @@ impl App {
             return "Editing · arrows/Home/End cursor · Enter accept · Esc cancel\nTab/Shift-Tab accept and move focus · S saves after leaving the editor".into();
         }
         let local = match self.provider_section {
-            0 => "↑/↓ or Tab/Shift-Tab field · Enter choose/edit · F models · A activate saved",
+            0 => "↑/↓ or Tab/Shift-Tab field · Enter choose/edit · Del remove profile · F models · A activate saved",
             1 => "↑/↓ role · ←/→ profile · Space allowed · Enter default · I inherit · W worker",
             2 => "↑/↓ role · ←/→ profile · Space append/remove fallback",
             3 => "←/→ profile · G context grant · I interrupt mode · Enter switch · C cancel",

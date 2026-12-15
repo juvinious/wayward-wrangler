@@ -62,6 +62,40 @@ impl App {
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default()
     }
+    fn remove_profile(&mut self, name: &str) {
+        let prefs = &mut self.provider_edit.as_mut().unwrap()["preferences"];
+        let count = prefs["profiles"].as_object().unwrap().len();
+        if count == 1 {
+            self.notice = "Keep at least one project profile. Use + to create another.".into();
+            return;
+        }
+        let roles = prefs["roles"].as_object().unwrap();
+        let default_for = if prefs["coordinator"] == name {
+            Some("coordinator")
+        } else if prefs["worker_default"] == name {
+            Some("project worker")
+        } else {
+            roles.iter().find(|(_, role)| role["default"] == name).map(|(id, _)| id.as_str())
+        };
+        if let Some(role) = default_for {
+            self.notice = format!("Choose another {role} default in 2 Roles before removing {name}.");
+            return;
+        }
+        for role in prefs["roles"].as_object_mut().unwrap().values_mut() {
+            if let Some(allowed) = role["allowed"].as_array_mut() {
+                allowed.retain(|profile| profile != name);
+            }
+        }
+        for list in prefs["fallback"].as_object_mut().unwrap().values_mut() {
+            if let Some(alternatives) = list.as_array_mut() {
+                alternatives.retain(|profile| profile != name);
+            }
+        }
+        prefs["profiles"].as_object_mut().unwrap().remove(name);
+        self.provider_index = (self.provider_index % count).min(count - 2);
+        self.provider_grant = false;
+        self.notice = format!("Removed {name} from draft. S to save · L to reload saved preferences.");
+    }
     fn provider_command(&mut self, action: &str, mut payload: Value) {
         payload["subject_id"] = serde_json::json!(self.conversation_subject);
         payload["expected_revision"] = self
@@ -245,6 +279,7 @@ impl App {
                 if self.provider_section==0{self.provider_field=(self.provider_field+if key.code==KeyCode::Tab{1}else{PROVIDER_FIELDS.len()-1})%PROVIDER_FIELDS.len();}
                 else{let code=if key.code==KeyCode::Tab{KeyCode::Down}else{KeyCode::Up};self.provider_key(KeyEvent::new(code,KeyModifiers::NONE));return;}
             }
+            KeyCode::Delete if self.provider_section == 0 => self.remove_profile(&name),
             KeyCode::Char('+') if self.provider_section == 0 => {
                 let edit = self.provider_edit.as_mut().unwrap();
                 let mut copy = edit["preferences"]["profiles"][&name].clone();
@@ -418,7 +453,7 @@ impl App {
                         self.thinking_label(v)
                     ));
                 }
-                text.push_str("\n←/→ profile · + duplicate · G sign in · V providers · C provider models · F all models\n");
+                text.push_str("\n←/→ profile · + duplicate · Del remove · G sign in · V providers · C provider models · F all models\n");
                 for (i, field) in PROVIDER_FIELDS
                     .iter()
                     .enumerate()
@@ -533,6 +568,73 @@ mod provider_ui_tests {
         app.input(Event::Key(KeyEvent::new(KeyCode::F(3),KeyModifiers::NONE)));
         app
     }
+    #[test]
+    fn remove_profile_can_reload_or_save_the_selected_duplicate() {
+        use waywr_backend::{execution, provider_selection, session_store::Session};
+        let mut app = navigation_app();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let mut prefs = app.provider_state()["preferences"].clone();
+        prefs["profiles"]["extra"] = prefs["profiles"]["default"].clone();
+        prefs["roles"]["review"] = serde_json::json!({"default":"default","allowed":["default","extra"]});
+        prefs["fallback"]["review"] = serde_json::json!(["extra"]);
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["providers"]["preferences"] = prefs.clone();
+
+        app.input(key(KeyCode::Char('l')));
+        app.input(key(KeyCode::Right));
+        app.input(key(KeyCode::Delete));
+        assert_eq!(app.provider_names(), ["default"], "Delete should remove the selected profile from the draft");
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Char('l')));
+        assert_eq!(app.provider_names(), ["default","extra"]);
+        app.input(key(KeyCode::Right));
+        app.input(key(KeyCode::Delete));
+        app.input(key(KeyCode::Char('s')));
+        let Some(LiveIntent::Dialogue(mut command)) = app.take_intent() else { panic!("Expected preference save"); };
+        command["command_id"] = serde_json::json!("remove-extra");
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join(".waywr/state");
+        std::fs::create_dir_all(&state).unwrap();
+        execution::write(&state.join("state-contract.json"), &serde_json::json!({
+            "schema_version":1,"state_schema":9,"execution_host":"systemd-user-v1","project_key":"profiles"
+        }), true).unwrap();
+        let file = root.path().join(".waywr/coordinator.json");
+        execution::write(&file, &prefs, true).unwrap();
+        let session = Session::open(root.path(), &state, "profiles", "fixture").unwrap();
+        let active = provider_selection::current(&session).unwrap();
+        provider_selection::command(&session, &command).unwrap();
+        let saved = execution::read(&file).unwrap();
+        assert_eq!(saved["profiles"].as_object().unwrap().len(), 1);
+        assert_eq!(saved["roles"]["review"]["allowed"], serde_json::json!(["default"]));
+        assert_eq!(saved["fallback"]["review"], serde_json::json!([]));
+        assert_eq!(provider_selection::current(&session).unwrap(), active);
+    }
+
+    #[test]
+    fn remove_profile_keeps_last_profile_and_names_the_default_to_reassign() {
+        let mut app = navigation_app();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        app.input(key(KeyCode::Delete));
+        assert_eq!(app.provider_names(), ["default"]);
+        assert!(app.notice.contains("at least one"));
+
+        app.input(key(KeyCode::Char('+')));
+        app.input(key(KeyCode::Char('2')));
+        app.input(key(KeyCode::Down));
+        app.input(key(KeyCode::Enter));
+        app.input(key(KeyCode::Char('1')));
+        app.input(key(KeyCode::Delete));
+        assert_eq!(app.provider_names(), ["default", "profile_1"]);
+        assert!(app.notice.contains("implementation default"));
+        assert!(app.take_intent().is_none());
+
+        app.input(key(KeyCode::Char('2')));
+        app.input(key(KeyCode::Down));
+        app.input(key(KeyCode::Char('i')));
+        app.input(key(KeyCode::Char('1')));
+        app.input(key(KeyCode::Delete));
+        assert_eq!(app.provider_names(), ["default"]);
+    }
+
     #[test]
     fn refresh_from_model_picker_targets_visible_provider_and_keeps_draft() {
         let mut app=navigation_app();

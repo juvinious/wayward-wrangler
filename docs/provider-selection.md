@@ -84,7 +84,13 @@ F3, section1 Profiles:
   A request excluding the target keeps its policy and state and cannot dispatch
   through that model. Changing the project conversation model does not grant or
   resume excluded requests. Reserved/uncertain calls still fence replacement.
-- `+` duplicates a profile. Sections2–6 retain role defaults/allowed profiles,
+- `+` duplicates a profile. To remove one, select it with ←/→ in Profiles,
+  press Delete, then S to save. To undo all draft changes before saving, press L.
+  Removal also clears that profile from role allowed lists and fallback lists.
+  The project needs one profile. If the selected profile is a default, choose
+  its replacement in section 2 Roles first. Review any task overrides or
+  request policies that explicitly pin the profile before removing it.
+- Sections2–6 retain role defaults/allowed profiles,
   fallback, coordinator switching, unreserved task overrides and policy amendments.
   A new provider/destination needs the normal saved scope/policy/context grant;
   routine attempts under that policy need no repeated approval.

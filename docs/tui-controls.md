@@ -46,8 +46,9 @@ R refreshes the selected profile’s provider catalog in the background. In the 
 In Profiles, F or `/` opens all catalog models, V opens providers and C opens
 models for the current provider. Enter on provider/model fields opens the same
 pickers. E edits an exact ID or value directly, including IDs absent from the
-catalog. `+` duplicates a profile. Provider results include registered providers
-with zero catalog models; a zero-result model list explains manual entry.
+catalog. In the Profiles form, ←/→ selects a profile, `+` duplicates it and
+Delete removes it from the draft. S saves the draft. L reloads all saved preferences.
+Provider results include registered providers with zero catalog models; a zero-result model list explains manual entry.
 
 The Thinking field opens levels supplied by the selected model's runtime
 metadata, using the same picker controls. F3 pins draft and active model/level
