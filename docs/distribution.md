@@ -10,7 +10,7 @@ conversation state stay in each project's `.waywr` directory.
 | Method or command | Availability |
 | --- | --- |
 | Build and install this checkout | Available: `sh scripts/dev-install.sh` |
-| Public release installer | Implemented over HTTPS without GitHub login; published installer and binary release assets are still needed |
+| Public release installer | Available over HTTPS for Linux x86_64, starting with v0.1.0 |
 | Latest stable or an exact version | Supported by `scripts/install.sh`; omit `--version` for latest stable |
 | Upgrade the selected installation | Available with `waywr update` |
 | `waywr uninstall` | Planned |
@@ -72,8 +72,7 @@ must exist on the GitHub Release before the release installer can work.
 ## Install a public binary release
 
 The installer downloads public releases over HTTPS. It does not require GitHub
-CLI, a GitHub account, Rust, Python or npm. The updated installer and release
-assets must be published before the following download command can be used.
+CLI, a GitHub account, Rust, Python or npm. The installer fetches and verifies the published Linux bundle.
 Replace `OWNER/REPO` with the release repository:
 
 ```bash

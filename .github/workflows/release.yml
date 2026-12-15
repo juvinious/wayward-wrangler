@@ -148,7 +148,9 @@ jobs:
           RELEASE_SHA: ${{ needs.validate.outputs.source_commit }}
         run: |
           set -eu
-          actual=$(gh api "repos/$GH_REPO/commits/tags/$RELEASE_TAG" --jq .sha)
+          ref="refs/tags/$RELEASE_TAG"
+          refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' ls-remote --exit-code "$GITHUB_SERVER_URL/$GH_REPO.git" "$ref" "$ref^{}")
+          actual=$(printf '%s\n' "$refs" | awk -v ref="$ref" '$2 == ref { tag=$1 } $2 == ref "^{}" { peeled=$1 } END { print (peeled ? peeled : tag) }')
           [ "$actual" = "$RELEASE_SHA" ] || { echo 'Release tag moved after validation; refusing publication' >&2; exit 1; }
           set -- "$RELEASE_TAG" release/* --verify-tag --title "Waywr $RELEASE_TAG" --notes-file release-notes/notes.md
           case "$RELEASE_TAG" in

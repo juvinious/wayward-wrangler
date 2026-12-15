@@ -24,8 +24,7 @@ model controls and mouse-wheel scrolling. See [controls](tui-controls.md) and th
 [daily-use walkthrough](verify-usability.md).
 
 The [public installer](distribution.md#install-a-public-binary-release) now supports
-latest-stable/exact-version HTTPS downloads without GitHub login. Publication of
-the updated installer and first binary release remains. The installed launcher
+latest-stable/exact-version HTTPS downloads without GitHub login. The first published Linux bundle is v0.1.0. The installed launcher
 updates a source or binary installation in place. Uninstall remains planned. Debian packaging follows a working install/update/uninstall route;
 additional channels come later. More platforms require their own release builds.
 

@@ -31,7 +31,7 @@ def publish_command():
 
 
 class Publisher(unittest.TestCase):
-    def attempt(self, tag, moved=False):
+    def attempt(self, tag, moved=False, annotated=True):
         with tempfile.TemporaryDirectory(prefix='waywr-release-publisher-') as tmp:
             root = Path(tmp)
             (root / 'release').mkdir()
@@ -45,17 +45,25 @@ class Publisher(unittest.TestCase):
             gh.write_text(f'#!{sys.executable}\n' + '''import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
-if args[0] == 'api':
-    assert args[1] == 'repos/' + os.environ['GH_REPO'] + '/commits/tags/' + os.environ['RELEASE_TAG']
-    print(os.environ['FIXTURE_TAG_SHA'])
-    sys.exit(0)
+assert args[:2] == ['release', 'create'], args
 notes = Path(args[args.index('--notes-file') + 1]).read_text() if '--notes-file' in args else None
 Path(os.environ['PUBLISH_FIXTURE_RESULT']).write_text(json.dumps({'args': args, 'notes': notes}))
 ''')
             gh.chmod(0o700)
+            remote = root / 'example/wayward-wrangler.git'
+            remote.parent.mkdir()
+            subprocess.run(['git', 'init', '-q', str(remote)], check=True)
+            git = ['git', '-C', str(remote), '-c', 'user.name=Fixture', '-c',
+                   'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+                   '-c', 'tag.gpgSign=false']
+            subprocess.run(git + ['commit', '-q', '--allow-empty', '-m', 'Built source'], check=True)
+            built = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
+            if moved:
+                subprocess.run(git + ['commit', '-q', '--allow-empty', '-m', 'Different source'], check=True)
+            subprocess.run(git + ['tag', tag] + (['-a', '-m', tag] if annotated else []), check=True)
             env = {'PATH': str(root / 'bin') + ':' + os.environ['PATH'], 'RELEASE_TAG': tag,
                    'PUBLISH_FIXTURE_RESULT': str(root / 'result'), 'GH_REPO': 'example/wayward-wrangler',
-                   'RELEASE_SHA': 'a' * 40, 'FIXTURE_TAG_SHA': ('b' if moved else 'a') * 40}
+                   'GITHUB_SERVER_URL': root.as_uri(), 'RELEASE_SHA': built}
             result = subprocess.run(['sh', '-eu', '-c', publish_command()], cwd=root, env=env,
                                     text=True, capture_output=True, timeout=5)
             self.assertEqual(result.returncode == 0, not moved, result.stderr)
@@ -73,7 +81,7 @@ Path(os.environ['PUBLISH_FIXTURE_RESULT']).write_text(json.dumps({'args': args, 
         self.assertIsNone(result)
 
     def test_preview_is_a_prerelease_and_never_latest(self):
-        result, notes = self.attempt('v0.4.0-rc.1')
+        result, notes = self.attempt('v0.4.0-rc.1', annotated=False)
         self.assertIn('--prerelease', result['args'], 'Preview tag was published as a stable release')
         self.assertIn('--latest=false', result['args'])
         self.assertEqual(result['notes'], notes)
