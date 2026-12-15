@@ -5,12 +5,25 @@ requires one significant proposal → coordinator → workers → reviewed worki
 outcome before release. The concrete [Workboard brief](../../examples/release-acceptance-brief.md)
 is proposed; it is not an execution receipt or an approved application scope.
 
+## QuickCalc live result
+
+On December 15, 2026, the operator confirmed that Waywr took the calculator
+request from instructions through a working application. Waywr integrated the
+arithmetic and GUI assignments. Its verification needed Qt 6 development files
+and Xvfb on the host. The operator identified system dependencies as the only
+execution blocker and reported friction finding model selection, approvals and
+the pending question.
+
+This satisfies the operator’s small-project coordination trial. The proposed
+Workboard run adds full-stack delivery and browser acceptance. The later F9
+pending-actions flow has isolated TUI coverage and awaits feedback in ordinary use.
+
 ## Slice
 
 - **Outcome:** Waywr delivers a working, nontrivial full-stack application through
   its ordinary user entry point and local completion flow.
-- **Present gap:** isolated mechanisms and completed conversation calls have been
-  checked; useful end-to-end delivery through the shared runtime is unproven.
+- **Present gap:** the remaining proposed coverage is delivery of a substantial
+  web application, including browser inspection of the checked candidate.
 - **Acceptance:** an actual coordinator proposes, the human approves the presented
   scope/policy, real workers implement, exact reviews/checks run, the human inspects
   the candidate and Waywr completes local delivery. Verify the resulting app.

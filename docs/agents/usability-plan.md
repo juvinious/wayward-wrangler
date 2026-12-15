@@ -17,8 +17,8 @@ of completed ordinary use.
 
 ## Current priority: significant real workflow before release
 
-The user requires a proposal → coordinator → workers → working outcome before
-release. [Acceptance notes](release-acceptance.md) define the proposed Workboard
+The operator confirmed the proposal → coordinator → workers → working outcome
+on QuickCalc. [Acceptance notes](release-acceptance.md) record the result and define the proposed Workboard
 run, evidence and failure rules. Prepare a fresh isolated project/candidate; do
 not build the app outside Waywr or count fixture replies as useful delivery.
 Model roles and permission to use provider authentication are pending user input.
