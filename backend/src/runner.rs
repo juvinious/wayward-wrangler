@@ -258,7 +258,7 @@ fn execute(
         PathBuf::from(required(packet,"worktree")?)
     }else if chat||development{
         let scratch=directory.join("client-scratch");
-        if let Err(error)=fs::create_dir_all(&scratch){
+        if let Err(error)=crate::execution::create_runtime_dirs(&scratch){
             let reason=format!("Cannot prepare child working directory {}: {error}",scratch.display());
             // This is before dispatch or spawn, so no provider process exists.
             // A local preparation error must not become an ambiguous invocation.

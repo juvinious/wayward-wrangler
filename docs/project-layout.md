@@ -20,6 +20,9 @@ consults the running service. It restarts the verified idle owner at the new
 path. If the service was stopped, a directory identity saved on an earlier open
 lets Waywr recognize the move.
 
+If a view is still open during a rename, its draft and pending messages stay with
+the moved session. Reopen Waywr in the new folder to reconnect.
+
 During startup the coordinator service repairs its linked Git worktrees and
 resolves its worktree, history and evidence references from the current project
 root. New check output and evidence continuations use project-relative paths.

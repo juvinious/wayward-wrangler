@@ -90,7 +90,7 @@ fn candidate_dir(state:&Path,run:&str,stage:&str)->PathBuf{state.join("runs").jo
 fn publish(state:&Path,run:&str,stage:&str,result:&Value,scope:&Value,decision:&Value,context:&Value)->Result<Value,String>{
     let directory=candidate_dir(state,run,stage);
     let root=state.join("runs").join(run).canonicalize().map_err(|e|e.to_string())?;
-    fs::create_dir_all(&directory).map_err(|e|e.to_string())?;
+    crate::execution::create_runtime_dirs(&directory).map_err(|e|e.to_string())?;
     for path in [root.join("static"),root.join("static/candidates"),directory.clone()]{
         if !fs::symlink_metadata(&path).map_err(|e|e.to_string())?.file_type().is_dir(){
             return Err("Candidate publication directory is linked or not a directory".into());

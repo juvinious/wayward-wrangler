@@ -127,7 +127,7 @@ impl Attempt {
         let digest = sha256(required(&root_op, "operation_id")?.as_bytes());
         let unit = format!("waywr-op-{key}-{}-{id}.service", &digest[..16]);
         let directory = operation.join("attempts").join(&id);
-        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        crate::execution::create_runtime_dirs(&directory).map_err(|e| e.to_string())?;
         let intent = json!({"schema_version":VERSION,"attempt_id":id,"unit":unit,
             "project_key":key,"operation_id":root_op["operation_id"],
             "packet_sha256":packet_hash,"runner":runner,"runner_sha256":execution::hash_file(&runner)?,

@@ -75,7 +75,7 @@ fn tx_update(
 }
 impl Store {
     pub fn open(state: &Path) -> Result<Self, String> {
-        fs::create_dir_all(state).map_err(|e| e.to_string())?;
+        crate::execution::create_runtime_dirs(state).map_err(|e| e.to_string())?;
         let state = state.canonicalize().map_err(|e| e.to_string())?;
         let contract=state.join("state-contract.json");
         let expected=if contract.exists(){
@@ -140,7 +140,8 @@ impl Store {
         Ok(Self { state, writer:None })
     }
     pub(crate) fn connection(&self) -> Result<Connection, String> {
-        let conn = Connection::open(self.state.join("state.sqlite")).map_err(|e| e.to_string())?;
+        let conn = Connection::open_with_flags(self.state.join("state.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_millis(250))
             .map_err(|e| e.to_string())?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
@@ -973,6 +974,29 @@ mod routing_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn moved_project_late_diagnostic_leaves_old_path_absent() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("before");
+        let state = project.join(".waywr/state");
+        fs::create_dir_all(&state).unwrap();
+        fs::rename(&project, temp.path().join("after")).unwrap();
+        let result = crate::execution::write(&state.join("session/service-errors/late.json"), &json!({}), false);
+        assert!(!project.exists(), "late diagnostic recreated the project");
+        assert!(result.is_err());
+    }
+    #[test]
+    fn moved_project_connection_never_creates_a_replacement_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("before");
+        let state = project.join(".waywr/state");
+        fs::create_dir_all(&state).unwrap();
+        let store = Store::open(&state).unwrap();
+        fs::rename(&project, temp.path().join("after")).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        assert!(store.connection().is_err(), "stale connection created a new database");
+        assert!(!state.join("state.sqlite").exists());
+    }
     #[test]
     fn failed_state_commit_after_publication_reuses_exact_saved_output() {
         let temp = tempfile::tempdir().unwrap();

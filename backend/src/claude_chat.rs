@@ -159,7 +159,7 @@ pub fn prepare(
     }
     let argv = argv(p)?;
     let scratch = directory.join("client-scratch");
-    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    crate::execution::create_runtime_dirs(&scratch).map_err(|e| e.to_string())?;
     crate::execution::write_bytes(
         &directory.join("prompt.txt"),
         &crate::codec::canonical(&json!({

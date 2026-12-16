@@ -1303,7 +1303,7 @@ fn worktree_path(s: &Session, work: &str, name: &str) -> Result<PathBuf, String>
         return Err("Invalid worktree identity".into());
     }
     let base = s.project.join(".waywr/worktrees");
-    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    crate::execution::create_runtime_dirs(&base).map_err(|e| e.to_string())?;
     let base = base.canonicalize().map_err(|e| e.to_string())?;
     if !base.starts_with(&s.project) || base.starts_with(&s.workflow.state) {
         return Err("Worktree root leaves project or enters canonical state".into());
@@ -1328,7 +1328,7 @@ fn ensure_tree(s: &Session, path: &Path, branch: &str, base: &str) -> Result<(),
         return Ok(());
     }
     if let Some(p) = path.parent() {
-        fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        crate::execution::create_runtime_dirs(p).map_err(|e| e.to_string())?;
     }
     if git(
         &s.project,
@@ -3189,7 +3189,7 @@ fn execute_checks(packet_path: &Path) -> Result<Value, String> {
             }
             Err(error) => return Err(error.to_string()),
         };
-        fs::create_dir_all(&evidence_dir).map_err(|e| e.to_string())?;
+        crate::execution::create_runtime_dirs(&evidence_dir).map_err(|e| e.to_string())?;
         let index = results.len();
         let out = evidence_dir.join(format!("{index}.stdout"));
         let err = evidence_dir.join(format!("{index}.stderr"));

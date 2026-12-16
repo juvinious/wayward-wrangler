@@ -471,7 +471,7 @@ pub fn project(s: &Session) -> Result<bool, String> {
         return Ok(false);
     }
     let root = crate::project_layout::history_root(&s.project, &s.workflow.state);
-    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    crate::execution::create_runtime_dirs(&root).map_err(|e| e.to_string())?;
     let _lock = FileLock::exclusive(&root.join("projection.lock"))?;
     let mut catchup_pending = false;
     for request in requests(s)? {

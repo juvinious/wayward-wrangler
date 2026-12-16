@@ -26,13 +26,37 @@ pub fn random_token() -> Result<String, String> {
 pub fn read(path: &Path) -> Result<Value, String> {
     serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
+/// Runtime output may create directories inside a project, never the project itself.
+/// Anchor recursive creation to the open project directory so a concurrent rename
+/// cannot make mkdir walk back up the old path. External state keeps its layout.
+pub fn create_runtime_dirs(path: impl AsRef<Path>) -> std::io::Result<()> {
+    use crate::project_layout::{CANONICAL, LEGACY};
+    let path = path.as_ref();
+    if path.is_dir() {
+        return Ok(());
+    }
+    let layout = path.ancestors().find(|part| {
+        part.file_name().is_some_and(|name| name == CANONICAL || name == LEGACY)
+    });
+    let Some(project) = layout.and_then(Path::parent) else {
+        return fs::create_dir_all(path);
+    };
+    let root = File::open(if project.as_os_str().is_empty() { Path::new(".") } else { project })?;
+    let relative = path.strip_prefix(project).expect("project is an ancestor");
+    fs::create_dir_all(directory_fd_path(&root).join(relative))
+}
+
+pub fn directory_fd_path(directory: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
+}
+
 pub fn write(path: &Path, value: &Value, immutable: bool) -> Result<(), String> {
     let bytes = canonical(value).map_err(|e| e.to_string())?;
     write_bytes(path, &bytes, immutable)
 }
 pub fn write_bytes(path: &Path, bytes: &[u8], immutable: bool) -> Result<(), String> {
     let parent = path.parent().ok_or("missing parent directory")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    create_runtime_dirs(parent).map_err(|e| e.to_string())?;
     let tmp = parent.join(format!(
         ".publish-{}-{}",
         std::process::id(),
@@ -78,7 +102,7 @@ impl FileLock {
         Self::acquire(path, libc::LOCK_EX)
     }
     fn acquire(path: &Path, flags: libc::c_int) -> Result<Self, String> {
-        fs::create_dir_all(path.parent().ok_or("lock path has no parent")?)
+        create_runtime_dirs(path.parent().ok_or("lock path has no parent")?)
             .map_err(|e| e.to_string())?;
         let file = OpenOptions::new()
             .create(true)
@@ -126,7 +150,7 @@ pub fn contained_operation(state: &Path, directory: &Path) -> Result<PathBuf, St
     {
         return Err("Operation parent leaves selected state directory".into());
     }
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    create_runtime_dirs(parent).map_err(|e| e.to_string())?;
     if !parent
         .canonicalize()
         .map_err(|e| e.to_string())?
@@ -134,7 +158,7 @@ pub fn contained_operation(state: &Path, directory: &Path) -> Result<PathBuf, St
     {
         return Err("Operation parent leaves selected state directory".into());
     }
-    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    create_runtime_dirs(directory).map_err(|e| e.to_string())?;
     let directory = directory.canonicalize().map_err(|e| e.to_string())?;
     if !directory.starts_with(&state) {
         return Err("Operation path must be inside the selected state directory".into());

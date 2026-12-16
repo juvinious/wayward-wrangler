@@ -184,7 +184,7 @@ impl Service {
             service.publish_owner()?;
             if service.conversation{service.session.conversation_retire_stranded_mock()?;}
             let parent=service.config.ipc.parent().ok_or("IPC socket has no parent")?;
-            fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+            crate::execution::create_runtime_dirs(parent).map_err(|e|e.to_string())?;
             fs::set_permissions(parent,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;
             if service.config.ipc.exists(){
                 match UnixStream::connect(&service.config.ipc){
@@ -1079,7 +1079,7 @@ impl Service {
             directory.join("invocation-reservation.json").exists(){
             return Err("Retry requires an exhausted group of positively retired, never-executed attempts".into());
         }
-        fs::create_dir_all(&grant_dir).map_err(|e|e.to_string())?;
+        crate::execution::create_runtime_dirs(&grant_dir).map_err(|e|e.to_string())?;
         let record=json!({"schema_version":1,"command_id":command,"task_id":task_id,
             "operation_id":read(&directory.join("operation.json"))?["operation_id"],
             "previous_attempt":attempt.id,"retired_attempts":entries.len(),

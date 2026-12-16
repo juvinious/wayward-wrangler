@@ -17,7 +17,7 @@ def git(project, *args):
     return subprocess.check_output(["git", "-C", project, *args], text=True).strip()
 
 
-def launch(exe, project, registry, ipc):
+def launch(exe, project, registry, ipc, on_ready=None):
     master, slave = pty.openpty()
     termios.tcsetwinsize(slave, (40, 150))
     env = {k: os.environ[k] for k in ("PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HOME") if k in os.environ}
@@ -35,6 +35,8 @@ def launch(exe, project, registry, ipc):
                 except OSError:
                     break
             if b"Wayward Wrangler" in buf and b"settings" in buf.lower():
+                if on_ready:
+                    on_ready(master)
                 return True, ""
             if proc.poll() is not None:
                 break
@@ -74,10 +76,24 @@ def exercise(exe, original):
             shutil.copytree(project / ".waywr", copy / ".waywr")
             ok, reason = launch(exe, copy, registry, ipc)
             assert not ok and "location" in reason.lower(), reason
-            moved = project.rename(root / "after")
+            moved = root / "after"
             if exe == original:
-                time.sleep(.8)
-                assert not project.exists(), "Old service recreated the project at its previous path"
+                def move_while_attached(master):
+                    project.rename(moved)
+                    os.write(master, b"unfinished draft")
+                    draft = moved / ".waywr/state/session/draft.json"
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        assert not project.exists(), "Late write recreated the former project folder"
+                        if draft.exists() and json.loads(draft.read_text())["draft"]["text"] == "unfinished draft":
+                            return
+                        time.sleep(.05)
+                    raise AssertionError("The attached view did not save its draft in the moved session")
+
+                ok, reason = launch(original, project, registry, ipc, move_while_attached)
+                assert ok, reason
+            else:
+                project.rename(moved)
             # An undelivered client command is a concrete blocker to a restart.
             delivery = moved / ".waywr/state/session/outbox/test-pending.json"
             delivery.parent.mkdir(exist_ok=True)
@@ -102,14 +118,20 @@ def exercise(exe, original):
             ok, reason = launch(exe, moved, registry, ipc)
             assert ok, reason
             subprocess.run(["systemctl", "--user", "stop", f"waywr-{key}.service"], check=True)
-            last = moved.rename(root / "offline-move")
+            reorganized = root / "projects" / "tools"
+            reorganized.mkdir(parents=True)
+            last = moved.rename(reorganized / moved.name)
             ok, reason = launch(exe, last, registry, ipc)
             assert ok, reason
             assert git(last / tree, "status", "--porcelain") == "?? draft"
             with sqlite3.connect(last / ".waywr/state/state.sqlite") as db:
                 log, = db.execute("SELECT json_extract(record_json,'$.log_path') FROM request_history_requests WHERE request_id='example'").fetchone()
                 assert Path(log) == history and (last / log).exists()
-            print("Verified live and stopped project moves, copy refusal, dirty worktree and history.")
+            assert not project.exists() and not moved.exists(), "A previous project folder reappeared"
+            if original == exe:
+                draft = last / ".waywr/state/session/draft.json"
+                assert json.loads(draft.read_text())["draft"]["text"] == "unfinished draft"
+            print("Verified two moves, reopen under a different parent, copy refusal, dirty worktree and history.")
         finally:
             subprocess.run(["systemctl", "--user", "stop", f"waywr-{key}.service"], capture_output=True)
 

@@ -47,7 +47,7 @@ fn withdraw_pending(directory: &str, id: &str) -> Result<bool, String> {
     if !unclaimed() {
         return Ok(false);
     }
-    fs::create_dir_all(root.join("withdrawn")).map_err(|e| e.to_string())?;
+    crate::execution::create_runtime_dirs(root.join("withdrawn")).map_err(|e| e.to_string())?;
     match fs::rename(
         root.join("pending").join(format!("{id}.json")),
         root.join("withdrawn").join(format!("{id}.json")),
