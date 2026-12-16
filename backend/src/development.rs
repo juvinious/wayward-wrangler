@@ -2735,7 +2735,7 @@ hash(&json!([
         let marker = op_dir(s, &key, &eid).join("git-may-have-started.json");
         if (head == submitted || (head == expected && !marker.exists()))
             && let Some(owner) = &target_owner
-            && let Some(reason) = crate::project_workflow::checkout_blocker(owner,&head,&submitted)? {
+            && let Some(reason) = crate::project_workflow::checkout_blocker(owner,&branch,&head,&submitted)? {
             w["recovery"] = recovery::observe(w,Cause::DeliveryCheckout,&key,&eid,&reason,
                 json!({"effect_sha256":hash(e)?,"target":branch}))?;
             w["attention"] = json!(reason);
@@ -4702,6 +4702,7 @@ mod convergence_tests {
 
         service.tick_development_work(&mut work).unwrap();
         assert_eq!(work["recovery"]["phase"], "waiting");
+        assert!(work["recovery"]["detail"].as_str().unwrap().contains("outside the project folder"));
         let waiting = work["recovery"].clone();
         service.tick_development_work(&mut work).unwrap();
         assert_eq!(work["recovery"], waiting);
@@ -4730,6 +4731,7 @@ mod convergence_tests {
         git(&s.project,&["add","local-build"]).unwrap();
         service.tick_development_work(&mut work).unwrap();
         assert_eq!(work["recovery"]["phase"],"waiting");
+        assert!(work["recovery"]["detail"].as_str().unwrap().contains("git status --short"));
         assert!(work["recovery"]["detail"].as_str().unwrap().contains("local-build"));
         assert_eq!(git(&s.project,&["diff","--cached","--name-only"]).unwrap(),"local-build");
         git(&s.project,&["restore","--staged","local-build"]).unwrap();

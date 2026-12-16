@@ -1,6 +1,7 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RequestKind {
     Retry,
+    DeliveryFiles,
     Reply,
     Question,
     Setup,
@@ -24,7 +25,7 @@ impl PendingAction<'_> {
     fn shows_attention_banner(&self) -> bool {
         matches!(
             self.key.0,
-            RequestKind::Retry | RequestKind::Reply
+            RequestKind::DeliveryFiles | RequestKind::Retry | RequestKind::Reply
                 | RequestKind::Question
                 | RequestKind::Provider
                 | RequestKind::Candidate
@@ -61,6 +62,20 @@ impl App {
                 description: prompt,
                 reason: work["question"]["reason"].as_str(),
                 instruction: if retry { "Enter requests one fresh decision." } else { "Press Enter to write a reply." },
+            });
+        }
+        if let Some(work) = work
+            && !matches!(work["status"].as_str(), Some("delivered" | "cancelled"))
+            && work["recovery"]["cause"] == "delivery_checkout"
+            && work["recovery"]["phase"] == "waiting"
+            && let Some(detail) = work["recovery"]["detail"].as_str()
+        {
+            actions.push(PendingAction {
+                key: RequestKey(RequestKind::DeliveryFiles, serde_json::json!([work["work_id"], work["recovery"]["recovery_id"]])),
+                title: "Finish local delivery",
+                description: detail,
+                reason: None,
+                instruction: "Waywr rechecks automatically and continues when the checkout is ready.",
             });
         }
         for q in self
@@ -219,6 +234,7 @@ impl App {
             return "↑/↓ select · Enter open · D details · Esc close";
         }
         match selected.key.0 {
+            RequestKind::DeliveryFiles => "↑/↓ scroll · Esc inbox",
             RequestKind::Retry | RequestKind::Reply | RequestKind::Question => "↑/↓ scroll · Enter answer · Esc inbox",
             RequestKind::Setup => "↑/↓ scroll · Enter settings · Esc inbox",
             RequestKind::Plan => "↑/↓ scroll · Enter review plan · Esc inbox",
@@ -331,6 +347,7 @@ impl App {
                 let Some(i) = selected else { return };
                 let key = actions[i].key.clone();
                 match key.0 {
+                    RequestKind::DeliveryFiles => self.inbox_details = true,
                     RequestKind::Retry => {
                         self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"development.reply","payload":key.1})));
                         self.modal = Modal::None;

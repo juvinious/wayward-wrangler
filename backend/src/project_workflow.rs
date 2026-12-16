@@ -561,6 +561,7 @@ pub fn ref_head(project: &Path, branch: &str) -> Result<String, String> {
 /// walking unrelated untracked directories such as build output and .waywr.
 pub(crate) fn checkout_blocker(
     owner: &Path,
+    branch: &str,
     expected: &str,
     commit: &str,
 ) -> Result<Option<String>, String> {
@@ -568,8 +569,10 @@ pub(crate) fn checkout_blocker(
 
     let tracked = git(owner, &["status", "--porcelain=v1", "--untracked-files=no"])?;
     if !tracked.is_empty() {
+        // The porcelain status has two status columns and a separating space.
+        let first = tracked.lines().next().and_then(|line| line.get(3..)).unwrap_or(&tracked);
         return Ok(Some(format!(
-            "Commit or stash tracked changes in the target checkout: {tracked}"
+            "Stash or commit your changes to {first} before updating {branch}.\n\nIn the checkout for {branch}, run `git status --short` to review your changes. To set all tracked edits aside temporarily, run `git stash push` in that checkout. If you commit them, Waywr checks the updated revision before delivery.\n\nLocal changes\n{tracked}"
         )));
     }
     let incoming = Command::new("git")
@@ -622,8 +625,9 @@ pub(crate) fn checkout_blocker(
             }
             if !local.stdout.is_empty() {
                 let files = String::from_utf8_lossy(&local.stdout);
+                let first = files.lines().next().unwrap_or_default();
                 return Ok(Some(format!(
-                    "Move {} aside to finish delivery",
+                    "Move your copy of {first} outside the project folder.\n\nThe update to {branch} needs the same path as your local copy. After delivery, you can compare your saved copy with the new version.\n\nLocal paths to move\n{}",
                     files.trim_end()
                 )));
             }
@@ -651,7 +655,7 @@ pub fn advance_target(
         return Err("Target branch advanced since approval/candidate; integrate and check its new revision before delivery".into());
     }
     if let Some(owner) = target_checkout(project, target)? {
-        if let Some(blocker) = checkout_blocker(&owner, expected, commit)? {
+        if let Some(blocker) = checkout_blocker(&owner, target, expected, commit)? {
             return Err(blocker);
         }
         if git(&owner, &["branch", "--show-current"])? != target {

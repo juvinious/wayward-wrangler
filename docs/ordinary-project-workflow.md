@@ -28,8 +28,11 @@ implicitly committed. Committed-base development excludes dirty edits and can pr
 in isolated worktrees without stashing/resetting the primary checkout. Local delivery
 fast-forwards the named target. Unrelated untracked files stay in place. If the
 target checkout has staged or modified tracked files, or an incoming file would
-overwrite local content, Waywr shows which files need attention. Delivery
-continues after they are resolved. A target with no checkout advances by
+overwrite a local file, the main screen names the file and gives the next step.
+Press F9, select **Finish local delivery**, and press Enter for the affected
+branch and instructions. Move a conflicting untracked file outside the project
+to keep a copy. For tracked changes, review the edits and stash or commit them.
+Waywr rechecks automatically. A target with no checkout advances by
 compare-and-swap. A changed target commit requires checking the updated candidate.
 
 ## Project knowledge and recipes

@@ -2992,6 +2992,7 @@ impl App {
         let approve_plan = self.coordination_card().is_some() && self.live.as_ref().is_some_and(|l| l.phase == "running");
         let pending = self.pending_actions();
         let pending_count = pending.len();
+        let delivery_banner = pending.first().is_some_and(|a| a.key.0 == RequestKind::DeliveryFiles);
         let question_preview = pending.first().filter(|a| a.shows_attention_banner())
             .and_then(|a| a.description.trim().lines().next().map(|p| (a.title, Self::safe(p))));
         let empty_session = empty_session && !needs_setup && !approve_plan && pending_count == 0;
@@ -3128,7 +3129,10 @@ impl App {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Needs your attention · {label}"), base.fg(attention).add_modifier(Modifier::BOLD));
             frame.render_widget(Paragraph::new(question.as_str()).wrap(Wrap {trim:false}).style(base),
                 Rect::new(0,activity_y+1,screen.width,question_rows));
-            Self::draw_line(frame, Rect::new(0,activity_y+1+question_rows,screen.width,1), if self.focus == Focus::Activity { "Enter  Open inbox" } else { "F9  Open inbox" }, base.fg(accent));
+            let hint = if delivery_banner {
+                "F9  File instructions · Waywr rechecks automatically"
+            } else if self.focus == Focus::Activity { "Enter  Open inbox" } else { "F9  Open inbox" };
+            Self::draw_line(frame, Rect::new(0,activity_y+1+question_rows,screen.width,1), hint, base.fg(accent));
         } else if needs_setup {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Set up this project · {title}"), base.fg(attention));
             if let Some(settings) = self.suggested_initial_settings() {
@@ -3197,8 +3201,6 @@ impl App {
                     let detail=if workflow.as_ref().is_some_and(|w| Self::pending_operation_blocked(w)
                         && w["pending"]["kind"] == "coordinate" && w["recovery"]["cause"] == "uncertain_execution") {
                         "Coordinator result unconfirmed · No action needed from you · /inspect details".into()
-                    } else if let Some(r) = recovery.filter(|r|r["cause"]=="delivery_checkout") {
-                        format!("Delivery paused · {} · resumes automatically",Self::safe(r["detail"].as_str().unwrap_or("Check local files")))
                     } else if let Some(r)=recovery{format!("{} {} · {} · {} · /inspect evidence",if r["scope"]=="assignment"{"Assignment"}else{"Recovery"},r["phase"].as_str().unwrap_or("observed"),Self::safe(r["detail"].as_str().unwrap_or("Evidence retained")),if r["decision_needed"]==true{"Answer in chat"}else{"No decision needed"})}else{format!("Development: {status} · {running} workers active · {}",if status=="attention"{if self.development_reply_payload("").is_some(){"Answer in chat · /inspect reason"}else{"/inspect concrete blocker"}}else{"F6 tasks · /inspect history"})};
                     Self::draw_line(frame,Rect::new(0,activity_y+1,screen.width,1),format!("  ├─ {detail}"),base);
                 }else if self.scope_mode(){Self::draw_line(frame,Rect::new(0,activity_y+1,screen.width,1),format!("  ├─ Scope revision {} · execution unavailable · no workers launched",row.map_or(Value::Null,|v|v["version"].clone())),base);
@@ -5616,17 +5618,27 @@ mod tests {
         assert_eq!(app.live.as_ref().unwrap().last_seq,503);
     }
     #[test]
-    fn waiting_delivery_names_the_local_file_and_has_no_coordinator_timer() {
+    fn waiting_delivery_explains_the_file_and_opens_inbox_instructions() {
         let mut app = continuous_app();
+        let detail = "Move your copy of docs/release-notes.md outside the project folder.\nThe update to main would overwrite your copy.";
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"] = json!({
             "workflows":[{"work_id":"t-scope","status":"running","recovery":{"cause":"delivery_checkout",
-            "phase":"waiting","detail":"Move release-notes.md aside to finish delivery"}}],"units":[]});
+            "phase":"waiting","detail":detail}}],"units":[]});
+        app.composer.area.insert_str("My draft");
         assert!(app.active_work_line(100.).is_none());
-        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| app.render(frame, Duration::ZERO)).unwrap();
         let screen: String = terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect();
-        assert!(screen.contains("Delivery paused · Move release-notes.md aside to finish delivery"));
-        assert!(!screen.contains("No decision needed"));
+        assert!(screen.contains("Move your copy of docs/release-notes.md outside the project folder."));
+        assert!(screen.contains("F9") && screen.contains("rechecks automatically"));
+        app.input(key(KeyCode::F(9)));
+        app.input(key(KeyCode::Enter));
+        assert!(app.actions_body().1.contains("The update to main would overwrite your copy."));
+        assert!(app.inbox_controls().contains("Esc inbox"));
+        assert!(app.take_intent().is_none());
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][0]["recovery"]["phase"]=json!("resolved");
+        assert!(!app.actions_body().1.contains(detail));
+        assert_eq!(app.composer.text(), "My draft");
     }
     #[test]
     fn blocked_coordinator_stops_timing_while_independent_work_continues() {
