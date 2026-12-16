@@ -32,19 +32,24 @@ def bootstrap(path):
 def main():
     for name in ['ci.yml', 'release.yml']:
         command = bootstrap(ROOT / '.github/workflows' / name)
-        for permanent in [False, True]:
+        for failure, permanent, expected in [
+            ('none', False, ['update', 'install']),
+            ('update', False, ['update', 'update', 'install']),
+            ('update', True, ['update'] * 3),
+            ('install', False, ['update', 'install'] * 2),
+            ('install', True, ['update', 'install'] * 3),
+        ]:
             with tempfile.TemporaryDirectory(prefix='waywr-apt-fixture-') as directory:
                 root = Path(directory)
                 apt = root / 'apt-get'
                 apt.write_text('''#!/bin/sh
 printf '%s\\n' "$*" >> "$APT_FIXTURE_LOG"
-case "$*" in
- *update*)
-  if [ ! -e "$APT_FIXTURE_MARKER" ]; then
+case " $* " in
+ *" $APT_FIXTURE_FAILURE "*)
+  if [ "$APT_FIXTURE_PERMANENT" = 1 ] || [ ! -e "$APT_FIXTURE_MARKER" ]; then
    : > "$APT_FIXTURE_MARKER"
    exit 100
-  fi
-  if [ "$APT_FIXTURE_PERMANENT" = 1 ]; then exit 100; fi;;
+  fi;;
 esac
 ''')
                 apt.chmod(0o700)
@@ -52,19 +57,15 @@ esac
                 (root / 'sleep').chmod(0o700)
                 env = {'PATH': str(root) + ':' + os.environ['PATH'],
                        'APT_FIXTURE_LOG': str(root / 'calls'), 'APT_FIXTURE_MARKER': str(root / 'failed'),
-                       'APT_FIXTURE_PERMANENT': str(int(permanent))}
+                       'APT_FIXTURE_FAILURE': failure, 'APT_FIXTURE_PERMANENT': str(int(permanent))}
                 result = subprocess.run(['sh', '-e', '-c', command], env=env, capture_output=True, text=True, timeout=5)
                 calls = (root / 'calls').read_text().splitlines()
-                if permanent:
-                    assert result.returncode != 0, 'Permanent mirror failure was hidden'
-                    assert not any('install' in call for call in calls), 'Installed with failed/stale package indexes'
-                    assert len(calls) <= 4, 'Bootstrap retries are unbounded'
-                else:
-                    assert result.returncode == 0, f'{name}: temporary DNS failure was not retried'
-                    assert sum('update' in call for call in calls) == 2
-                    assert any('Error-Mode=any' in call for call in calls)
-                    assert sum('install' in call for call in calls) == 1
-    print('Builder prerequisite retries: temporary recovery and bounded permanent failure OK')
+                operations = ['install' if 'install' in call.split() else 'update' for call in calls]
+                assert operations == expected, f'{name}: {failure} failure: expected {expected}, got {operations}'
+                assert (result.returncode != 0) == permanent, f'{name}: unexpected exit {result.returncode}'
+                assert all('Error-Mode=any' in call for call in calls if 'update' in call.split())
+    print('PR and release builders: fresh indexes before each install, bounded retries, failures propagated')
+
 
 
 if __name__ == '__main__':

@@ -9,5 +9,9 @@ packets and a coordinator-selected worker profile. The limit applies across the
 project’s outstanding assignments; the service allows one active parent workflow.
 Operator feedback and live inference with these changes remain unverified.
 
+PR and release builder setup now retries package downloads with refreshed indexes
+after an Ubuntu mirror 404. Local bootstrap checks passed. Hosted validation
+requires the next push.
+
 Next is the [larger application trial](roadmap.md#coordination-through-a-substantial-application).
 Earlier context/history test failures remain outside this checkpoint.
