@@ -93,6 +93,29 @@ Catalog inspection reports authentication as not checked. It does not read the
 private credential store. Known catalog models must not be advertised as tested
 or authenticated. Use `waywr models list --search QUERY` outside a project as well.
 
+## Team profiles and max workers
+
+Open `/roles` or **F3 → 2 Roles**. Use ↑/↓ to select **Coordinator**, **Worker**
+or **Reviewer**, then ←/→ to browse saved profiles. Space makes a profile
+available to that role or removes it. Enter makes it the default and S saves.
+One profile can serve several roles. A role can have several available profiles.
+
+For example, assign a coding profile as the Worker default and add a second
+profile for test-writing assignments. Give Reviewer a separate profile. The
+coordinator can choose among the profiles approved for each assignment. The
+plan review shows the defaults and any choices fixed for that request. F6 shows
+the model selected for each reserved assignment. Use `/model` to switch the
+active coordinator.
+
+**Max workers** defaults to **2**. Workers and reviewers each use one slot.
+The coordinator can keep planning while both slots are occupied. Choose **1–16**
+or **No limit**, then press S. No limit lets every independent, ready assignment
+start as capacity permits. Concurrent calls to paid providers can use credits quickly.
+
+Lowering the project limit lets running assignments finish. New assignments wait
+for a slot. Each request also retains the limit shown when you approved its plan,
+so increasing the project limit applies within that request’s approved ceiling.
+
 ## Configuration and authentication
 
 The runtime supplies supported thinking levels and its default through catalog

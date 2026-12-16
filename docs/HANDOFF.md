@@ -1,13 +1,13 @@
 # Waywr handoff
 
-Simple view now offers `/model` and `/thinking` with one confirmation for the
-coordinator’s model and selected project context. The header distinguishes the
-current binding from a pending switch. F3 retains detailed profile editing.
-See [model selection](provider-selection.md#runtime-and-model-selection).
+`/roles` sets project worker limits and profile choices for each role. Simple
+plan review shows role models and the approved limit. F6 shows which model took
+each assignment. See [team profiles](provider-selection.md#team-profiles-and-max-workers).
 
-An isolated project exercised the picker, confirmation, durable switch and next
-coordinator routing after reopening. Its shared worker profile stayed intact.
-Live provider behavior and operator feedback on the new flow are unverified.
+An isolated project exercised capped and unlimited reservations, mixed provider
+packets and a coordinator-selected worker profile. The limit applies across the
+project’s outstanding assignments; the service allows one active parent workflow.
+Operator feedback and live inference with these changes remain unverified.
 
-Next is [profiles by work role](agents/usability-plan.md#plan-review-checkpoint-and-next-slice).
+Next is the [larger application trial](roadmap.md#coordination-through-a-substantial-application).
 Earlier context/history test failures remain outside this checkpoint.

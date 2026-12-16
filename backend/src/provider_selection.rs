@@ -96,6 +96,25 @@ pub struct RolePreference {
     pub default: String,
     pub allowed: Vec<String>,
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum WorkerLimit {
+    #[serde(rename = "unlimited")]
+    Unlimited,
+    #[serde(untagged)]
+    Limited(u64),
+}
+
+impl WorkerLimit {
+    pub const MAX_FINITE: u64 = 16;
+
+    pub fn slots(self, running: u64) -> u64 {
+        match self {
+            Self::Limited(n) => n.saturating_sub(running),
+            Self::Unlimited => u64::MAX,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preferences {
@@ -106,7 +125,7 @@ pub struct Preferences {
     pub worker_default: String,
     pub roles: BTreeMap<String, RolePreference>,
     pub fallback: BTreeMap<String, Vec<String>>,
-    pub concurrency: u64,
+    pub concurrency: WorkerLimit,
     pub dependency_network: bool,
     pub main_policy: String,
     #[serde(default)]
@@ -182,7 +201,7 @@ impl Preferences {
             || p.profile != "development-profiles-v1"
             || p.profiles.is_empty()
             || p.profiles.len() > 32
-            || !(1..=16).contains(&p.concurrency)
+            || matches!(p.concurrency, WorkerLimit::Limited(n) if !(1..=WorkerLimit::MAX_FINITE).contains(&n))
             || p.main_policy != "checked-fast-forward"
             || p.quality_preference.len() > 2000
         {

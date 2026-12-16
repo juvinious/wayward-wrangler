@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Use `/roles` to mix coordinator, worker and reviewer profiles and set **Max workers**. The default is two. Simple plan review shows the team and limit, and F6 shows the models used on assignments.
+
 - In Simple view, `/model` switches the coordinator model and thinking level in one review. `/thinking` changes the level alone. The header shows which model is active while a switch waits.
 
 - Simple view shows who is working on the current request, when checks are running, and when you need to act. Open `/status` for call usage or switch to Advanced for detailed activity.

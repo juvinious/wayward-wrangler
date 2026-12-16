@@ -36,9 +36,14 @@ context-sharing confirmation. A stored switch applies after the current turn.
 The isolated acceptance checks the active and pending labels, next-call routing
 and worker profile after reopening. See [model selection](../provider-selection.md#runtime-and-model-selection).
 
-Next, make profiles by work role understandable when reviewing a task. Start with
-the operator seeing which model will implement and which will review an assignment.
-The larger application trial follows.
+The [team controls](../provider-selection.md#team-profiles-and-max-workers) support
+role defaults, per-assignment choices and a project worker limit. Isolated checks
+cover named-profile selection, mixed worker/reviewer packets, live project limits
+and ceilings retained in approved requests. Simple plan review shows the team
+and F6 shows reserved assignment models.
+
+The next milestone is the [larger application trial](../roadmap.md#coordination-through-a-substantial-application).
+The live provider run still needs operator authorization.
 
 ## Workflow recovery checkpoint
 

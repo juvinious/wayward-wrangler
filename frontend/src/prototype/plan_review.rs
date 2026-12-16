@@ -132,6 +132,15 @@ impl App {
                 body.push_str(&format!("\n• {item}"));
             }
         }
+        let policy = &card["policy"];
+        if policy["workers"].is_object() {
+            body.push_str("\n\nTeam for this request");
+            for role in waywr_backend::provider_selection::ROLES {
+                body.push('\n');
+                body.push_str(&Self::role_summary(policy,role));
+            }
+            body.push_str(&format!("\nMax workers · {}", Self::worker_limit_label(&policy["workers"]["concurrency"])));
+        }
         body.push_str("\n\nOn approval\n");
         body.push_str(&Self::delivery_terms(&card["policy"]));
         let title = card["identity"]["base"]["revision"]

@@ -78,6 +78,7 @@ const COMMANDS: &[Command] = &[
     Command {name:"mode",description:"Choose Simple or Advanced view",shortcut:""},
     Command { name:"resume",description:"Resume this paused session",shortcut:"" },
     Command {name:"login",description:"Sign in to a model provider",shortcut:"F3 G"},
+    Command {name:"roles",description:"Assign team profiles and set max workers",shortcut:""},
     Command {name:"model",description:"Choose a model from the full catalog",shortcut:""},
     Command {name:"thinking",description:"Choose the model's thinking level",shortcut:""},
     Command {name:"status",description:"Inspect session, model, queue and usage",shortcut:""},
@@ -1572,6 +1573,7 @@ impl App {
         }
     }
     fn enabled_reason(&self, name: &str) -> Option<&'static str> {
+        if name=="roles" {return (self.development_view()["providers"]["schema_version"] != 1).then_some("Open a project with team profiles")}
         if name=="mode"{return (!self.continuous_mode()).then_some("Available in project conversation")}
         if name=="actions" {return (!self.development_mode()).then_some("No project development session")}
         if name=="resume" {return if self.live.as_ref().is_some_and(|l|l.phase=="paused") || self.development_resume_payload().is_some(){None}else if self.development_reply_payload("").is_some(){Some("Session is running; answer the saved development question with /reply")}else{Some("Session is already running; no selected workflow awaits operational recovery")}}
@@ -1651,6 +1653,11 @@ impl App {
         }
         if self.live.is_some() {
             match name {
+                "roles" => {
+                    self.open(Modal::Settings);
+                    self.provider_section = 1;
+                    self.provider_row = 0;
+                }
                 "model"|"thinking"=>{
                     self.open_coordinator_picker(name=="thinking");
                 },
@@ -3427,6 +3434,23 @@ impl App {
                     progress));
             }
             if live.tasks.is_empty(){text.push_str("No tasks. Describe a new request.\n");}
+            if self.simple_coordination_view() {
+                if let Some(task) = live.selected(self.journal.selected_task) {
+                    for unit in dev["units"].as_array().into_iter().flatten().filter(|u|u["work_id"] == task["task_id"]) {
+                        let role = Self::role_label(unit["role"].as_str().unwrap_or("implementation"));
+                        let selected = &unit["selection"]["profile"];
+                        let model = match (selected["provider"].as_str(),selected["model"].as_str()) {
+                            (Some(provider), Some(model)) => format!(" · {provider}/{model}"),
+                            _ => String::new(),
+                        };
+                        text.push_str(&format!("\n{role} · {} · {}{model}\n",
+                            unit["title"].as_str().or(unit["name"].as_str()).unwrap_or("Assignment"),
+                            unit["status"].as_str().unwrap_or("planned")));
+                    }
+                }
+                text.push_str("\n/roles sets team profiles and max workers.");
+                return text;
+            }
             if self.development_mode(){if let Some(workflows)=dev["workflows"].as_array(){for w in workflows{let unresolved=w["obligations"].as_array().map_or(0,|all|all.iter().filter(|o|o["status"]!="resolved").count());text.push_str(&format!("\nDevelopment: {} · {} unresolved obligations\nIntegration: {}\nHead: {}\nAttention: {}\n",w["status"].as_str().unwrap_or("unknown"),unresolved,w["result_branch"].as_str().or(w["integration_branch"].as_str()).unwrap_or("pending"),w["head"],w["attention"]));if let Some(path)=w["integration_checkout"]["directory"].as_str(){text.push_str(&format!("Combined checkout: {}\nUse this directory for preview; main advances only after delivery.\n",Self::safe(path)));}}}if let Some(units)=dev["units"].as_array(){for u in units{text.push_str(&format!("\n  {} · {}\n  {}/{} · {}\n  Dependencies: {}\n  Commit: {} · reported obligations: {}\n",u["title"].as_str().unwrap_or("Task"),u["status"].as_str().unwrap_or("planned"),u["provider"].as_str().unwrap_or("codex"),u["model"].as_str().unwrap_or(""),u["effort"].as_str().unwrap_or(""),u["start_after"],u["result_commit"],u["obligations"]));}}}
             text.push_str("\nF3 → 5 Tasks changes profiles for unreserved attempts; frozen selections remain in Inspect.\nOpen /output for live or retained worker streams. Herdr views are optional and explicit.");
             return text;
@@ -3677,7 +3701,7 @@ impl App {
         if self.modal == Modal::Question && self.question_from_inbox { return self.inbox_question_body(); }
         if self.modal==Modal::Login{return self.login_body();}
         if self.modal==Modal::Help&&self.continuous_mode(){
-            return ("Help · conversation controls".into(),format!("/mode chooses Simple or Advanced. /plan reopens the plan for this topic.\n\n{}\nAlt+Enter queues a separate follow-up, including in F2 multiline mode. F7 opens the queue; arrows select, E withdraws/restores pending text to edit without sending. Applied guidance cannot be withdrawn. Interruption holds unconsumed input; reopening never replays it.\n\nUp/Down moves inside multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter adds a newline; F2 is the fallback (Enter adds a newline, Tab selects Send). Ctrl-R opens history; PageUp/PageDown scrolls chat. Paste stays literal.\n\nEscape/Ctrl-C clears nonempty main input; with empty input it interrupts the foreground coordinator. /interrupt does the same. Escape in a popup backs out one level. Ctrl-Q leaves immediately from any editor/overlay; empty-input Ctrl-D or /exit also leaves. Background work stays with the service. /pause stops new dispatch separately; /resume explicitly continues.\n\n/login signs in to a provider; F3 G signs in for the selected profile. /model and /thinking open selection; S saves, A uses the saved model and shares project context. /status shows current state and reported usage. F3 settings, F4 target, F6 tasks. Type / to discover commands; Tab completes. Explicit scope/policy/question actions keep their own approval boundaries. Esc returns to the draft.",if self.live_steering_available(){"Enter sends idle input or steers the foreground coordinator at its next agent boundary."}else{"Enter sends a conversation message. This service queues later turns until its next idle update adds live steering."}));
+            return ("Help · conversation controls".into(),format!("/mode chooses Simple or Advanced. /plan reopens the plan for this topic.\n\n{}\nAlt+Enter queues a separate follow-up, including in F2 multiline mode. F7 opens the queue; arrows select, E withdraws/restores pending text to edit without sending. Applied guidance cannot be withdrawn. Interruption holds unconsumed input; reopening never replays it.\n\nUp/Down moves inside multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter adds a newline; F2 is the fallback (Enter adds a newline, Tab selects Send). Ctrl-R opens history; PageUp/PageDown scrolls chat. Paste stays literal.\n\nEscape/Ctrl-C clears nonempty main input; with empty input it interrupts the foreground coordinator. /interrupt does the same. Escape in a popup backs out one level. Ctrl-Q leaves immediately from any editor/overlay; empty-input Ctrl-D or /exit also leaves. Background work stays with the service. /pause stops new dispatch separately; /resume explicitly continues.\n\n/login signs in to a provider; F3 G signs in for the selected profile. In Simple view, /model and /thinking guide coordinator selection. /roles assigns team profiles and sets max workers. /status shows current state and reported usage. F3 settings, F4 target, F6 tasks. Type / to discover commands; Tab completes. Explicit scope/policy/question actions keep their own approval boundaries. Esc returns to the draft.",if self.live_steering_available(){"Enter sends idle input or steers the foreground coordinator at its next agent boundary."}else{"Enter sends a conversation message. This service queues later turns until its next idle update adds live steering."}));
         }
         if let Some(body)=self.dialogue_modal().filter(|_|!self.development_mode()||matches!(self.modal,Modal::Queue|Modal::QuestionConfirm)){return body}
         if self.live.is_some() { return self.live_modal_body(); }

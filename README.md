@@ -81,6 +81,10 @@ In Simple view, type `/model`, choose a model and its thinking level if availabl
 then confirm **Use model and share project context**. The header shows when the
 coordinator switches. Use `/thinking` to change the level alone.
 
+Open `/roles` to assign profiles to the coordinator, workers and reviewers.
+Workers and reviewers share two slots by default. Use **Max workers** to
+adjust the limit. [Team profiles and limits](docs/provider-selection.md#team-profiles-and-max-workers)
+
 F3 →1 Profiles supports F search, V provider, C model, manual IDs and options JSON.
 S saves. Press Ctrl-R in the model picker, or R in Profiles, to refresh the
 selected provider’s public catalog. Waywr uses the cached models on the next

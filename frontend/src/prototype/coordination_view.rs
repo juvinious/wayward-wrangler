@@ -144,41 +144,37 @@ impl App {
     fn coordination_context(&self, source: &str) -> Value {
         serde_json::json!({"version":1,"subject_id":self.conversation_subject,"request_id":self.coordination_request().map(|r|r["request_id"].clone()),"card_id":self.coordination_card().map(|c|c["card_id"].clone()),"reply_to_question":self.pending_conversation_question().map(|q|serde_json::json!({"question_id":q["question_id"],"revision":q["scope"]["question_revision"]})),"candidate":self.development_workflow().filter(|w|w["candidate"]["presented"]==true).map(|w|serde_json::json!({"work_id":w["work_id"],"candidate_id":w["candidate"]["candidate_id"],"commit":w["candidate"]["commit"]})),"development_question":self.development_workflow().filter(|w|!w["question"].is_null()).map(|w|serde_json::json!({"work_id":w["work_id"],"revision":w["revision"],"question_sha256":waywr_backend::codec::canonical_sha256(&w["question"]).unwrap_or_default()})),"provider_card_id":self.coordination_request().map(|r|r["provider_grant"]["card_id"].clone()),"provenance":{"kind":source,"deliberate_submission":true}})
     }
+    fn role_label(role: &str) -> &str {
+        match role {
+            "coordinator" => "Coordinator",
+            "implementation" => "Worker",
+            "review" => "Reviewer",
+            other => other,
+        }
+    }
+
+    fn worker_limit_label(limit: &Value) -> String {
+        if limit == "unlimited" { "No limit".into() }
+        else { limit.as_u64().map(|n|n.to_string()).unwrap_or_else(||"Unreported".into()) }
+    }
+
     fn role_summary(policy: &Value, role: &str) -> String {
         let pin = &policy["request_roles"][role];
-        let selection = if pin.is_null() {
-            &policy["routing"]["defaults"][role]
+        let (selection, source) = if pin.is_object() {
+            (pin, "fixed for this request")
+        } else if let Some(active) = policy["routing"]["profiles"].as_object().and_then(|profiles|
+            profiles.values().find(|entry| role == "coordinator" && entry["source"] == "current coordinator binding")) {
+            (active, "active")
         } else {
-            pin
+            (&policy["routing"]["defaults"][role], "default")
         };
         let profile = if selection["profile"].is_object() {
             &selection["profile"]
-        } else if role == "coordinator" {
-            &policy["coordinator"]
-        } else {
-            &policy["workers"]
-        };
-        format!(
-            "{}: {} · {} / {}{}",
-            match role {
-                "coordinator" => "Coordinator",
-                "implementation" => "Implementation",
-                _ => "Reviewer",
-            },
-            match profile["provider"].as_str() {
-                Some("claude") => "Claude",
-                Some("codex") => "Codex",
-                Some(v) => v,
-                None => "unconfigured",
-            },
-            profile["model"].as_str().unwrap_or("?"),
-            profile["options"]["reasoning"].as_str().or_else(|| profile["effort"].as_str()).unwrap_or("default"),
-            if pin.is_null() {
-                " (default)"
-            } else {
-                " (fixed for this request)"
-            }
-        )
+        } else if role == "coordinator" { &policy["coordinator"] } else { &policy["workers"] };
+        let level = profile["options"]["reasoning"].as_str().or_else(||profile["effort"].as_str())
+            .filter(|s| *s != "provider_default").map(|s| format!(" · {s}")).unwrap_or_default();
+        format!("{}: {}/{}{level} ({source})",Self::role_label(role),
+            profile["provider"].as_str().unwrap_or("?"),profile["model"].as_str().unwrap_or("?"))
     }
     fn delivery_terms(policy: &Value) -> String {
         let mut text = String::new();
@@ -625,6 +621,30 @@ mod proposal_presentation_tests {
             command["payload"]["interaction"]["card_id"],
             "approved-revision"
         );
+    }
+    #[test]
+    fn simple_plan_and_task_show_role_models_from_the_request() {
+        let mut app = tests::continuous_app();
+        let live = app.live.as_mut().unwrap();
+        let profile = |model| serde_json::json!({"profile":{"provider":"local","model":model}});
+        let chat = live.conversation.as_mut().unwrap();
+        let policy = serde_json::json!({"workers":{"concurrency":"unlimited"},
+            "routing":{"defaults":{"implementation":profile("builder"),"review":profile("general"),
+                "coordinator":profile("draft-model")},"profiles":{"bound":{"source":"current coordinator binding",
+                    "profile":{"provider":"local","model":"planner"}}}},
+            "request_roles":{"review":profile("auditor")}});
+        chat["coordination"] = serde_json::json!({"version":1,"requests":[{"subject_id":"discussion",
+            "card":{"card_id":"team","ready":true,"proposal":{"title":"Add search"},"policy":policy}}]});
+        live.tasks = vec![serde_json::json!({"task_id":"search","title":"Add search"})];
+        chat["development"]["units"] = serde_json::json!([{"work_id":"search","title":"Review filtering",
+            "role":"review","status":"running","selection":profile("auditor")}]);
+        app.open_plan_review();
+        let (_, body) = app.plan_body();
+        for text in ["Worker: local/builder", "Reviewer: local/auditor","Coordinator: local/planner","Max workers · No limit"] {
+            assert!(body.contains(text),"{body}");
+        }
+        let tasks = app.tasks_text();
+        assert!(tasks.contains("Reviewer · Review filtering · running · local/auditor"));
     }
     #[test]
     fn guided_plan_revision_uses_a_separate_editor_and_advanced_view_survives_reopening() {

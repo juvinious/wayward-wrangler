@@ -429,12 +429,14 @@ impl Session {
         let id=strv(unit,"unit_id")?;let Some(mut current)=row(&self.project,&tx,"unit",id)?else{return Ok(false)};
         if current["attempt_revision"]!=unit["attempt_revision"]||!matches!(current["status"].as_str(),Some("planned"|"ready")){return Ok(false);}
         let actual=row(&self.project,&tx,"workflow",strv(work,"work_id")?)?.ok_or("Missing parent")?;
-        let (_,revision)=crate::provider_selection::preferences(self)?;
+        let (preferences,revision)=crate::provider_selection::preferences(self)?;
         let stale=!matches!(actual["status"].as_str(),Some("running"|"initializing"))||unit["selection"]["preferences_revision"]!=revision||actual["policy"]!=work["policy"]||actual["requirement_generation"]!=work["requirement_generation"]||current["steering_generation"]!=unit["steering_generation"];
         if stale{
             current["attempt_revision"]=json!(current["attempt_revision"].as_u64().unwrap_or(1)+1);
             current["discarded_preparation"]=json!({"operation_id":unit["operation_id"],"reason":"Preferences or authority changed before reservation; no host launched"});
             save(&self.project,&tx,"unit",id,&current)?;event(&tx,"providers.reservation_fenced",current["work_id"].as_str(),&current)?;
+        }else if available_worker_slots(&tx, preferences.concurrency, &actual)? == 0 {
+            return Ok(false);
         }else{save(&self.project,&tx,"unit",id,unit)?;event(&tx,event_kind,unit["work_id"].as_str(),unit)?;}
         tx.commit().map_err(|e|e.to_string())?;Ok(!stale)
     }
@@ -1197,6 +1199,27 @@ fn bump(w: &mut Value) {
 fn belongs(v: &Value, work: &Value) -> bool {
     v["work_id"] == work["work_id"]
 }
+/// Count both implementation and review reservations in the same project database.
+fn available_worker_slots(
+    connection: &rusqlite::Connection,
+    project_limit: crate::provider_selection::WorkerLimit,
+    work: &Value,
+) -> Result<u64, String> {
+    use crate::provider_selection::WorkerLimit;
+    let request_limit = match work["policy"]["workers"].get("concurrency") {
+        Some(value) => serde_json::from_value::<WorkerLimit>(value.clone())
+            .map_err(|e| format!("Invalid approved worker limit: {e}"))?,
+        None => WorkerLimit::Limited(1),
+    };
+    let (project_running, request_running): (i64, i64) = connection.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE work_id=?1) FROM development_records
+         WHERE kind='unit' AND json_extract(record_json,'$.status')='running'",
+        [strv(work, "work_id")?],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|e| e.to_string())?;
+    Ok(project_limit.slots(project_running as u64).min(request_limit.slots(request_running as u64)))
+}
+
 fn units(s: &Session, w: &Value) -> Result<Vec<Value>, String> {
     Ok(s.development_records("unit")?
         .into_iter()
@@ -2069,7 +2092,15 @@ hash(&json!([
         let key = strv(w, "work_id")?;
         let all = units(s, w)?;
         // Start independent ready units up to configured capacity; one assigned worktree per unit.
-        let mut running = all.iter().filter(|u| u["status"] == "running").count();
+        if !all.iter().any(|u| matches!(u["status"].as_str(),Some("planned"|"ready"|"capacity-waiting"))) {
+            return Ok(());
+        }
+        let project_limit = if crate::provider_selection::enabled(s) {
+            crate::provider_selection::preferences(s)?.0.concurrency
+        } else {
+            crate::provider_selection::WorkerLimit::Unlimited
+        };
+        let mut slots = available_worker_slots(&s.workflow.connection()?, project_limit, w)?;
         for u in &mut all.clone() {
             if u["status"] == "capacity-waiting"
                 && now() >= u["retry_at"].as_f64().unwrap_or(f64::MAX)
@@ -2084,7 +2115,7 @@ hash(&json!([
                     "development.capacity_resumed",
                 )?;
             }
-            if running >= w["policy"]["workers"]["concurrency"].as_u64().unwrap_or(1) as usize {
+            if slots == 0 {
                 break;
             }
             if matches!(u["status"].as_str(), Some("planned" | "ready"))
@@ -2124,7 +2155,7 @@ hash(&json!([
                     crate::development_context::prepare(s,&op_dir(s,key,&op),&mut packet)?;
                     fit_development_packet(&mut packet)?;
                     operation::prepare_host(&s.workflow.state,&op_dir(s,key,&op),&packet,&s.key).map_err(|e|e.detail)?;
-                    if s.development_reserve_unit(w,u,"development.review_started")?{running+=1;}return Ok(());
+                    if s.development_reserve_unit(w,u,"development.review_started")?{slots -= 1;}return Ok(());
                 }
                 preparation_cause=Cause::Workspace;
                 let tree = PathBuf::from(strv(u, "worktree")?);
@@ -2164,8 +2195,8 @@ hash(&json!([
                 operation::prepare_host(&s.workflow.state, &op_dir(s, &key, &op), &packet, &s.key)
                     .map_err(|e| e.detail)?;
                 if crate::provider_selection::enabled(s){
-                    if s.development_reserve_unit(w,u,"development.assignment_started")?{running+=1;}
-                }else{s.development_save("unit",strv(u,"unit_id")?,u,"development.assignment_started")?;running+=1;}
+                    if s.development_reserve_unit(w,u,"development.assignment_started")?{slots -= 1;}
+                }else{s.development_save("unit",strv(u,"unit_id")?,u,"development.assignment_started")?;slots -= 1;}
                 Ok(())})();
                 if let Err(error)=prepared{
                     if !crate::provider_selection::enabled(s){return Err(error)}
@@ -3891,7 +3922,8 @@ exit 1
         fs::write(s.project.join(".waywr/project.toml"),format!("schema_version = 2\nproject_key = \"{}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 5\n",s.key)).unwrap();
         crate::provider_selection::migrate_project(&s.project,&s.workflow.state,&s.key).unwrap();s.development_schema().unwrap();
         let (prefs,rev)=crate::provider_selection::preferences(s).unwrap();let mut config=prefs.value();
-        config["profiles"]["reviewer"]=json!({"provider":"claude","model":"claude-sonnet-5-5","effort":"medium","binary":"/missing/claude","binary_sha256":null,"context_bytes":98304});
+        config["profiles"]["reviewer"] = config["profiles"]["claude"].clone();
+        config["roles"]["implementation"]=json!({"default":"claude","allowed":["claude","codex"]});
         config["roles"]["review"]=json!({"default":"reviewer","allowed":["reviewer"]});
         crate::provider_selection::save(s,&json!({"command_id":"fixture-role-save","action":"providers.save","payload":{"expected_revision":rev,"preferences":config}})).unwrap();
         let (prefs,rev)=crate::provider_selection::preferences(s).unwrap();
@@ -3900,6 +3932,8 @@ exit 1
         let submitted=submission(s,&work,"submitted",work["head"].as_str().unwrap(),&[("fixture.txt","exact local fixture")],json!([]));
         for (name,role) in [("edit","implementation"),("review","review")]{
             let uid=format!("{}-{name}",work["work_id"].as_str().unwrap());let unit=json!({"unit_id":uid,"work_id":work["work_id"],"request_id":work["request_id"],"name":name,"title":name,"role":role,"instructions":"Fixture only","status":"planned","paths":if role=="review"{vec![]}else{vec!["other.txt"]},"start_after":[],"accept_after":[],"attempt_revision":1,"base_commit":null,"branch":format!("waywr/{}/tasks/{name}/work",work["work_id"].as_str().unwrap()),"worktree":worktree_path(s,work["work_id"].as_str().unwrap(),name).unwrap(),"review_target_names":if role=="review"{vec!["submitted"]}else{vec![]}});
+            let mut unit = unit;
+            if role == "implementation" { unit["requested_profile"] = json!("codex"); }
             s.development_save("unit",&uid,&unit,"fixture").unwrap();
         }
         service.start_development_units(&work).unwrap();let mut frozen=vec![];
@@ -3907,6 +3941,7 @@ exit 1
             let dir=op_dir(s,work["work_id"].as_str().unwrap(),unit["operation_id"].as_str().unwrap());let packet=read(&dir.join("packet.json")).unwrap();
             assert!(!dir.join("active-host-attempt.json").exists());
             assert_eq!(packet["provider"],if unit["role"]=="review"{"claude"}else{"codex"});
+            if unit["role"]=="implementation"{assert_eq!(packet["execution"]["selection"]["source"],"coordinator choice");}
             if unit["role"]=="review"{assert_eq!(packet["review_targets"][0]["result_commit"],submitted["result_commit"]);assert!(!Path::new(unit["worktree"].as_str().unwrap()).exists());}
             frozen.push((dir.join("packet.json"),fs::read(dir.join("packet.json")).unwrap()));
         }
@@ -3921,13 +3956,16 @@ exit 1
         let current=s.development_record("unit",&uid).unwrap().unwrap();assert_eq!(current["status"],"planned");assert_eq!(current["attempt_revision"],2);
     }
     pub(super) fn fixture() -> (tempfile::TempDir, Service, Value) {
+        fixture_with_preferences(crate::provider_selection::recovery_tests::prefs())
+    }
+    pub(super) fn fixture_with_preferences(preferences: Value) -> (tempfile::TempDir, Service, Value) {
         let d = tempfile::tempdir().unwrap();
         let project = d.path().join("project");
         let state = project.join(".waywr/state");
         fs::create_dir_all(&state).unwrap();
         let key = "a".repeat(32);
         write(&state.join("state-contract.json"),&json!({"schema_version":1,"state_schema":9,"execution_host":"systemd-user-v1","project_key":key}),true).unwrap();
-        write(&project.join(".waywr/coordinator.json"),&crate::provider_selection::recovery_tests::prefs(),true).unwrap();
+        write(&project.join(".waywr/coordinator.json"),&preferences,true).unwrap();
         let exe = std::env::current_exe().unwrap();
         let service = Service::new(Config {
             project: project.clone(),
@@ -4726,6 +4764,42 @@ mod recovery_progress_tests{
     }
     fn ready(s:&Session,w:&Value,name:&str,profile:&str)->Value{
         json!({"unit_id":format!("{}-{name}",w["work_id"].as_str().unwrap()),"work_id":w["work_id"],"request_id":w["request_id"],"name":name,"title":name,"instructions":"Existing authorized fixture assignment","role":"implementation","requested_profile":profile,"status":"planned","paths":[format!("{name}.txt")],"start_after":[],"accept_after":[],"attempt_revision":1,"branch":format!("waywr/{}/tasks/{name}/work",w["work_id"].as_str().unwrap()),"worktree":worktree_path(s,w["work_id"].as_str().unwrap(),name).unwrap(),"base_commit":null})
+    }
+    #[test]
+    fn worker_limit_is_shared_across_requests_and_unlimited_requires_explicit_selection() {
+        let (_dir,service,w) = fixture();
+        let s = &service.session;
+        let other = json!({"work_id":"another-request","unit_id":"other-review","role":"review","status":"running"});
+        s.development_save("unit","other-review",&other,"fixture.active").unwrap();
+        for name in ["first","second","third"] {
+            let unit = ready(s,&w,name,"");
+            s.development_save("unit",strv(&unit,"unit_id").unwrap(),&unit,"fixture.ready").unwrap();
+        }
+        service.start_development_units(&w).unwrap();
+        let count = || units(s,&w).unwrap().iter().filter(|u| u["status"]=="running").count();
+        assert_eq!(count(),1,"The running reviewer in the other request occupies one of two project slots");
+        let (prefs,rev) = crate::provider_selection::preferences(s).unwrap();
+        let mut prefs = prefs.value();
+        prefs["concurrency"] = json!(1);
+        let changed = crate::provider_selection::save(s,&json!({"command_id":"lower-project-cap","action":"providers.save",
+            "payload":{"expected_revision":rev,"preferences":prefs}})).unwrap();
+        service.start_development_units(&w).unwrap();
+        assert_eq!(count(),1,"Lowering the cap preserves all running assignments");
+        assert_eq!(s.development_record("unit","other-review").unwrap().unwrap()["status"],"running");
+        prefs["concurrency"] = json!("unlimited");
+        crate::provider_selection::save(s,&json!({"command_id":"unlimit-project","action":"providers.save",
+            "payload":{"expected_revision":changed["preferences_revision"],"preferences":prefs}})).unwrap();
+        service.start_development_units(&w).unwrap();
+        assert_eq!(count(),2,"The request keeps its approved ceiling");
+        let (_new_dir, service, fresh) = super::tests::fixture_with_preferences(prefs);
+        let s = &service.session;
+        assert_eq!(fresh["policy"]["workers"]["concurrency"],"unlimited");
+        for name in ["one","two","three"] {
+            let unit = ready(s,&fresh,name,"");
+            s.development_save("unit",strv(&unit,"unit_id").unwrap(),&unit,"fixture.ready").unwrap();
+        }
+        service.start_development_units(&fresh).unwrap();
+        assert_eq!(units(s,&fresh).unwrap().iter().filter(|u|u["status"]=="running").count(),3);
     }
     #[test]
     fn recovery_scoped_preparation_block_keeps_unaffected_assignment_available_and_no_call_launched(){
