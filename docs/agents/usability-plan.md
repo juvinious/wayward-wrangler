@@ -31,10 +31,14 @@ composer. Advanced retains the detailed activity stream. Terminal checks cover
 assignment, coordinator, checks, question and delivery, plus reconnecting and
 a stopped scheduler. See [everyday status](../tui-controls.md).
 
-Next, simplify coordinator model selection. Start with the normal model picker
-and verify that the operator can tell which saved model and thinking level are
-active. Preserve explicit provider access decisions. Profiles by work role and
-the larger application trial follow.
+Simple view now takes the coordinator from model and thinking selection to one
+context-sharing confirmation. A stored switch applies after the current turn.
+The isolated acceptance checks the active and pending labels, next-call routing
+and worker profile after reopening. See [model selection](../provider-selection.md#runtime-and-model-selection).
+
+Next, make profiles by work role understandable when reviewing a task. Start with
+the operator seeing which model will implement and which will review an assignment.
+The larger application trial follows.
 
 ## Workflow recovery checkpoint
 

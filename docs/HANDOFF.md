@@ -1,14 +1,13 @@
 # Waywr handoff
 
-Simple view pins the current topic’s work above the composer. The operator sees
-the coordinator, a named assignment, checks, a pending request or delivery.
-Advanced shows call telemetry and routine service events. `/status` includes
-the cause and operator guidance when project scheduling stops.
-See [controls](tui-controls.md) and [provider usage](provider-selection.md#execution-results-and-usage).
+Simple view now offers `/model` and `/thinking` with one confirmation for the
+coordinator’s model and selected project context. The header distinguishes the
+current binding from a pending switch. F3 retains detailed profile editing.
+See [model selection](provider-selection.md#runtime-and-model-selection).
 
-Isolated 60- and 80-column terminal checks covered task progress, requests,
-reconnection, service failure and an independent reviewer during recovery.
-Operator feedback on the new display is pending.
+An isolated project exercised the picker, confirmation, durable switch and next
+coordinator routing after reopening. Its shared worker profile stayed intact.
+Live provider behavior and operator feedback on the new flow are unverified.
 
-Next slice is [coordinator model selection](agents/usability-plan.md#plan-review-checkpoint-and-next-slice).
+Next is [profiles by work role](agents/usability-plan.md#plan-review-checkpoint-and-next-slice).
 Earlier context/history test failures remain outside this checkpoint.

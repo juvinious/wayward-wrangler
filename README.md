@@ -69,14 +69,17 @@ See the [ordinary-project contract](docs/ordinary-project-workflow.md) for curre
 implementation boundaries.
 
 New projects select a default from runtime configuration/catalog data, not a model
-constant in Rust. Configure authentication explicitly, then choose a provider/model
-in F3 before requesting work:
+constant in Rust. Configure authentication for the provider you want to use:
 
 ```bash
 waywr models refresh PROVIDER
 waywr models list --search MODEL_OR_PROVIDER
 waywr models login PROVIDER --method oauth # or --method apiKey when supported
 ```
+
+In Simple view, type `/model`, choose a model and its thinking level if available,
+then confirm **Use model and share project context**. The header shows when the
+coordinator switches. Use `/thinking` to change the level alone.
 
 F3 →1 Profiles supports F search, V provider, C model, manual IDs and options JSON.
 S saves. Press Ctrl-R in the model picker, or R in Profiles, to refresh the

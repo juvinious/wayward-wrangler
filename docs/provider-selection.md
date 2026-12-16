@@ -10,20 +10,21 @@ is evidence only. The [product direction](execution-adapter-decision.md) owns th
 breadth requirement; no native compatibility route is maintained for this rewrite.
 
 An explicitly connected IPC inspection client can still display retired settings;
-they cannot execute. This is not the normal startup path. For a model change in
-a current session, choose the provider/model and thinking level, S save, then A
-uses the saved model for the coordinator and shares the selected project context. Saving alone
-does not replace the active binding. Existing request policies may require a
+they cannot execute. This is not the normal startup path. In Simple view, `/model` lets you choose the coordinator model and confirm the switch.
+In F3, S saves a profile and A activates it for the coordinator. Existing request policies may require a
 separate amendment in section6 Policy before that request can use a new model;
 they do not veto a new discussion's model choice. Old preference revisions and bindings stay
 as evidence; no prior approval grants a newly selected destination authority.
 
 ## Runtime and model selection
 
-/model opens the complete model picker for the coordinator profile; /thinking
-opens its runtime-advertised thinking choices. Selection remains a draft until
-saved/activated. /status shows the saved/active model, connection, current queue
-and reported usage without executing work. [Live steering](live-input.md) uses
+`/model` searches all providers. Choose a model and, when offered, its thinking
+level. Confirm **Use model and share project context** to apply the choice after
+the current coordinator turn. The header shows the active model and any pending
+switch. Worker and reviewer assignments keep their own profiles. Use `/thinking`
+to change just the active model’s thinking level. Esc goes back one step.
+Advanced view opens the F3 profile draft. `/status` shows the connection, queue
+and reported usage. [Live steering](live-input.md) uses
 the active attempt's frozen selection; it never redirects an existing call to
 a newly saved model or expands its grants.
 
@@ -156,7 +157,7 @@ For the built-in Anthropic provider, run `waywr models login anthropic --method 
 for its subscription login flow or `waywr models login anthropic --method apiKey`
 for an API key. A missing-credentials reply does not retry
 automatically: sign in, then deliberately send again. Older queued inputs remain
-held. To use another provider, choose it in /model, save and review activation.
+held. To use another provider, choose it with `/model` in Simple view and confirm the destination.
 
 Never place actual keys/tokens in model options or tracked configuration. Runtime
 options cannot override credentials, headers, endpoint, signal or process identity.

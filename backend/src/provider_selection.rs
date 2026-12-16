@@ -591,15 +591,7 @@ pub fn save(s: &Session, body: &Value) -> Result<Value, String> {
     Preferences::parse(&value)?;
     for (_, profile) in value["profiles"].as_object_mut().unwrap() {
         profile["transport"]["destination"]=crate::model_runtime::destination(profile["provider"].as_str().ok_or("Provider missing")?,&profile["transport"])?;
-        if profile["binary_sha256"].is_null() {
-            if let Some(binary) = profile["binary"]
-                .as_str()
-                .map(Path::new)
-                .filter(|p| p.is_file())
-            {
-                profile["binary_sha256"] = json!(crate::execution::hash_file(binary)?);
-            }
-        }
+        pin_available_binary(profile)?;
     }
     let value = &value;
     let mut c = s.workflow.connection()?;
@@ -609,6 +601,14 @@ pub fn save(s: &Session, body: &Value) -> Result<Value, String> {
     if let Some(v) = prior(&tx, body)? {
         return Ok(v);
     }
+    let rev = save_revision(s, &tx, p, value)?;
+    let out = json!({"status":"accepted","preferences_revision":rev});
+    commit(&tx, body, &out)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    reconcile(s)?;
+    Ok(out)
+}
+fn save_revision(s: &Session, tx: &rusqlite::Transaction<'_>, payload: &Value, value: &Value) -> Result<u64, String> {
     let raw: String = tx
         .query_row(
             "SELECT value FROM session_metadata WHERE name='provider_preferences'",
@@ -617,7 +617,7 @@ pub fn save(s: &Session, body: &Value) -> Result<Value, String> {
         )
         .map_err(|e| e.to_string())?;
     let head: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    if p["expected_revision"] != head["revision"] {
+    if payload["expected_revision"] != head["revision"] {
         return Err("Preferences changed; reload before saving".into());
     }
     if digest(&read(&s.project.join(".waywr/coordinator.json"))?)? != head["sha256"] {
@@ -632,17 +632,65 @@ pub fn save(s: &Session, body: &Value) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     tx.execute("UPDATE session_metadata SET value=?1 WHERE name='provider_preferences'",[encode(&json!({"revision":rev,"sha256":hash,"published_sha256":head["sha256"],"value":value,"publication_pending":true}))?]).map_err(|e|e.to_string())?;
     event(
-        &tx,
+        tx,
         "providers.preferences_saved",
         None,
-        &json!({"revision":rev,"sha256":hash,"preferences":value,"subject_id":p["subject_id"],"applies":"unreserved future attempts; active coordinator changes only through Switch"}),
+        &json!({"revision":rev,"sha256":hash,"preferences":value,"subject_id":payload["subject_id"],"applies":"unreserved future attempts; active coordinator changes only through Switch"}),
     )?;
-    let out = json!({"status":"accepted","preferences_revision":rev});
-    commit(&tx, body, &out)?;
-    tx.commit().map_err(|e| e.to_string())?;
-    reconcile(s)?;
-    Ok(out)
+    Ok(rev)
 }
+
+fn pin_available_binary(profile: &mut Value) -> Result<(), String> {
+    if profile["binary_sha256"].is_null() {
+        if let Some(binary) = profile["binary"].as_str().map(Path::new).filter(|p| p.is_file()) {
+            profile["binary_sha256"] = json!(crate::execution::hash_file(binary)?);
+        }
+    }
+    Ok(())
+}
+
+/// Resolve the exact route shown for consent and checked again on acceptance.
+pub fn coordinator_choice_profile(base: &Value, provider: &str, model: &str, level: Option<&str>) -> Result<Value, String> {
+    let mut profile = base.clone();
+    if base["provider"] != provider || base["model"] != model {
+        profile["options"] = json!({});
+    }
+    profile["provider"] = json!(provider);
+    profile["model"] = json!(model);
+    profile["effort"] = json!("provider_default");
+    let options = profile["options"].as_object_mut().ok_or("Coordinator options unavailable")?;
+    if let Some(level) = level {
+        options.insert("reasoning".into(), json!(level));
+    } else {
+        options.remove("reasoning");
+    }
+    profile["transport"]["destination"] = crate::model_runtime::destination(provider, &profile["transport"])?;
+    pin_available_binary(&mut profile)?;
+    Ok(profile)
+}
+
+fn select_coordinator(prefs: &mut Preferences, profile: Value) -> Result<String, String> {
+    let previous = &prefs.coordinator;
+    let shared = prefs.worker_default == *previous || ROLES.iter()
+        .any(|role| *role != "coordinator" && prefs.role_allowed(role).contains(previous));
+    let name = if !shared || prefs.profile_value(previous)? == profile {
+        previous.clone()
+    } else {
+        if prefs.profiles.len() >= 32 { return Err("All 32 profiles are in use. Remove an unused profile in F3.".into()); }
+        (1..=32).map(|i| if i == 1 { "coordinator".into() } else { format!("coordinator_{i}") })
+            .find(|id| !prefs.profiles.contains_key(id))
+            .ok_or("No free coordinator profile slot. Review project profiles in F3.")?
+    };
+    prefs.profiles.insert(name.clone(), serde_json::from_value(profile).map_err(|e|e.to_string())?);
+    prefs.coordinator = name.clone();
+    if let Some(role) = prefs.roles.get_mut("coordinator") {
+        role.default = name.clone();
+        if !role.allowed.contains(&name) { role.allowed.push(name.clone()); }
+    }
+    Preferences::parse(&prefs.value())?;
+    Ok(name)
+}
+
 pub fn snapshot(s: &Session) -> Result<Value, String> {
     let (p, revision) = preferences(s)?;
     let coordinator = current(s)?;
@@ -762,7 +810,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     }
     crate::conversation_store::valid_command(body, body["action"].as_str().unwrap_or(""))
         .map_err(|e| e.to_string())?;
-    let (prefs, revision) = preferences(s)?;
+    let (mut prefs, mut revision) = preferences(s)?;
     let payload = &body["payload"];
     if body["action"] == "providers.refresh" {
         let discovery = discover_with(Some(&prefs));
@@ -790,14 +838,34 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
         return Err("Provider preferences changed; reload settings".into());
     }
     let out = match body["action"].as_str().unwrap_or("") {
-        "providers.switch" => {
+        "providers.switch" | "providers.choose_model" => {
             if prefs.schema_version != 3 { return Err("Save shared-runtime profiles in F3 before switching".into()); }
             if switch_pending(s) {
                 return Err("A coordinator switch is pending; inspect or cancel it first".into());
             }
-            let name = payload["profile_id"]
-                .as_str()
-                .ok_or("Choose a coordinator profile")?;
+            let selected_name;
+            let name = if body["action"] == "providers.choose_model" {
+                if payload["grant_context"] != true || payload["mode"] != "after_current_turn" {
+                    return Err("Confirm the coordinator destination and selected project context".into());
+                }
+                let selected = &payload["profile"];
+                let current = current(s)?;
+                let base = if current["profile"]["transport"]["entry"].is_string() {
+                    current["profile"].clone()
+                } else { prefs.profile_value(&prefs.coordinator)? };
+                let profile = coordinator_choice_profile(&base,
+                    selected["provider"].as_str().ok_or("Choose a provider")?,
+                    selected["model"].as_str().ok_or("Choose a model")?,
+                    selected["options"]["reasoning"].as_str())?;
+                if profile != *selected {
+                    return Err("The coordinator route or options changed. Reopen the picker to review the destination.".into());
+                }
+                selected_name = select_coordinator(&mut prefs, profile)?;
+                revision = save_revision(s, &tx, payload, &prefs.value())?;
+                selected_name.as_str()
+            } else {
+                payload["profile_id"].as_str().ok_or("Choose a coordinator profile")?
+            };
             if !prefs.role_allowed("coordinator").contains(&name.to_owned()) {
                 return Err("Profile is outside the configured coordinator set".into());
             }
@@ -1015,6 +1083,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     };
     commit(&tx, body, &out)?;
     tx.commit().map_err(|e| e.to_string())?;
+    if body["action"] == "providers.choose_model" { reconcile(s)?; }
     Ok(out)
 }
 /// Invoked by the existing scheduler after receipt adoption. Workers and Git lanes keep running.

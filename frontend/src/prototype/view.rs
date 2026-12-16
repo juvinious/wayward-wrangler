@@ -311,6 +311,7 @@ pub struct App {
     project_edit:Option<Value>,provider_edit:Option<Value>,catalog_status:String,provider_section:usize,provider_index:usize,provider_row:usize,provider_field:usize,provider_typing:bool,provider_interrupt:bool,
     provider_picker:Option<CatalogPicker>,provider_follow:bool,
     provider_activation:Option<ActivationReview>,
+    coordinator_choice:Option<CoordinatorChoice>,
 }
 
 impl App {
@@ -385,7 +386,7 @@ impl App {
             live,
             pending_primary_task: None,
             submission_draft: None,
-            scope_edit:None,scope_editor:Composer::default(),scope_field:1,scope_ack:None,scope_step:0,conversation_subject:"discussion".into(),queue_index:0,login:None,restored_queue_input:None,last_queue_restore:None,conversation_revision_request:false,question_confirmation:None,project_edit:None,provider_edit:None,catalog_status:String::new(),provider_section:0,provider_index:0,provider_row:0,provider_field:0,provider_typing:false,provider_interrupt:false,provider_picker:None,provider_follow:true,provider_activation:None,
+            scope_edit:None,scope_editor:Composer::default(),scope_field:1,scope_ack:None,scope_step:0,conversation_subject:"discussion".into(),queue_index:0,login:None,restored_queue_input:None,last_queue_restore:None,conversation_revision_request:false,question_confirmation:None,project_edit:None,provider_edit:None,catalog_status:String::new(),provider_section:0,provider_index:0,provider_row:0,provider_field:0,provider_typing:false,provider_interrupt:false,provider_picker:None,provider_follow:true,provider_activation:None,coordinator_choice:None,
         };
         if app.live.is_none() { app.schedule(); }
         if app.journal.effects == "subtle" {
@@ -1007,7 +1008,7 @@ impl App {
                 }
             }
         }
-        if modal==Modal::Settings&&self.provider_state()["schema_version"]==1{self.provider_edit=Some(self.provider_draft());self.provider_typing=false;self.provider_interrupt=false;self.provider_picker=None;self.provider_follow=true;self.provider_activation=None;}
+        if modal==Modal::Settings&&self.provider_state()["schema_version"]==1{self.provider_edit=Some(self.provider_draft());self.provider_typing=false;self.provider_interrupt=false;self.provider_picker=None;self.provider_follow=true;self.provider_activation=None;self.coordinator_choice=None;}
         self.modal = modal;
         self.modal_action = usize::from(self.question_from_inbox);
         if self.question_from_inbox && self.question_choice.is_none() {
@@ -1651,10 +1652,7 @@ impl App {
         if self.live.is_some() {
             match name {
                 "model"|"thinking"=>{
-                    self.open(Modal::Settings);self.provider_section=0;self.provider_field=if name=="thinking"{2}else{1};
-                    let names=self.provider_names();let coordinator=self.provider_draft()["coordinator"].as_str().unwrap_or("").to_owned();
-                    self.provider_index=names.iter().position(|n|n==&coordinator).unwrap_or(0);
-                    self.open_catalog(if name=="thinking"{CatalogScope::Thinking}else{CatalogScope::Models(None)});
+                    self.open_coordinator_picker(name=="thinking");
                 },
                 "login"=>self.open_login(None),
                 "status"=>self.open(Modal::Status),
@@ -3049,7 +3047,7 @@ impl App {
             Span::styled(self.live.as_ref().filter(|live|live.phase!="running").map(|live|format!(" · Session {}",live.phase)).unwrap_or_default(),base.fg(tone.attention).add_modifier(Modifier::BOLD)),
             Span::styled(format!(" · {project}"), base.fg(fg)),
             Span::styled(if simple {String::new()} else if let Some(chat)=self.chat(){if active_model.is_some(){format!(" · {}",chat["status"].as_str().unwrap_or("blocked"))}else{format!(" · {}/{} · {}",chat["profile"]["provider"].as_str().unwrap_or("Claude"),chat["profile"]["model"].as_str().unwrap_or("unconfigured"),chat["status"].as_str().unwrap_or("blocked"))}}else if self.live.is_some(){" · Coordinator: fake/deterministic".into()}else{" · Coordinator: scripted".into()},base.fg(tone.option)),
-            Span::styled(if self.provider_state()["switch"]["status"].as_str().is_some_and(|s|matches!(s,"requested"|"waiting"|"blocked")){" · Switch pending"}else{""},base.fg(tone.attention)),
+            Span::styled(if !simple && self.development_view()["providers"]["switch"]["status"].as_str().is_some_and(|s|matches!(s,"requested"|"waiting"|"blocked")){" · Switch pending"}else{""},base.fg(tone.attention)),
             Span::styled(if self.journal.connection == "connected" { " · Service connected" } else { " · Service reconnecting" }, base.fg(if self.journal.connection == "connected" { tone.success } else { tone.attention })),
             Span::styled(if simple || wide && self.coordination_mode() { " · F3 settings · /mode" } else if wide { " · Settings F3" } else { "" }, base.fg(tone.muted)),
         ]);

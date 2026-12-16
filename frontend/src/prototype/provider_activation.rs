@@ -1,5 +1,11 @@
 // A local review of a saved profile. Only explicit confirmation emits a switch;
 // backend profile, policy, generation and settlement checks remain authoritative.
+struct CoordinatorChoice {
+    base: Value,
+    revision: u64,
+    generation: u64,
+    thinking_only: bool,
+}
 struct ActivationReview {
     profile_id: String,
     profile: Value,
@@ -10,6 +16,82 @@ struct ActivationReview {
     from_composer: bool,
 }
 impl App {
+    fn open_coordinator_picker(&mut self, thinking_only: bool) {
+        self.open(Modal::Settings);
+        self.provider_section = 0;
+        self.provider_field = if thinking_only { 2 } else { 1 };
+        let names = self.provider_names();
+        let Some(state) = self.provider_edit.as_ref() else {
+            self.notice = "Coordinator settings are still loading.".into();
+            return;
+        };
+        let name = state["preferences"]["coordinator"].as_str().unwrap_or("").to_owned();
+        let Some(index) = names.iter().position(|n| n == &name) else {
+            self.notice = "Coordinator settings are still loading.".into();
+            return;
+        };
+        self.provider_index = index;
+        if self.simple_coordination_view() && self.development_view()["providers"]["preferences"]["schema_version"] == 3 {
+            let generation = self.live.as_ref().and_then(|l| l.conversation.as_ref())
+                .and_then(|c| c["binding"]["generation"].as_u64());
+            if matches!(state["switch"]["status"].as_str(), Some("requested"|"waiting"|"blocked")) {
+                self.close_coordinator_picker();
+                self.notice = "A coordinator switch is pending. Open F3 → Switch for details.".into();
+                return;
+            }
+            let (Some(revision),Some(generation)) = (state["revision"].as_u64(), generation) else {
+                self.close_coordinator_picker();
+                self.notice = "Waiting for the current coordinator settings.".into();
+                return;
+            };
+            let active = &state["coordinator"]["profile"];
+            let base = if active["transport"]["entry"].is_string() { active } else { &state["preferences"]["profiles"][&name] }.clone();
+            if thinking_only && !self.model_metadata(&base)["thinking_levels"].as_array().is_some_and(|levels| !levels.is_empty()) {
+                self.close_coordinator_picker();
+                self.notice = "This model lists no thinking levels. F3 has its runtime options.".into();
+                return;
+            }
+            self.provider_edit.as_mut().unwrap()["preferences"]["profiles"][&name] = base.clone();
+            self.coordinator_choice = Some(CoordinatorChoice { base, revision, generation, thinking_only });
+        }
+        self.open_catalog(if thinking_only {CatalogScope::Thinking} else {CatalogScope::Models(None)});
+    }
+
+    fn close_coordinator_picker(&mut self) {
+        self.coordinator_choice = None;
+        self.provider_picker = None;
+        self.provider_activation = None;
+        self.modal = Modal::None;
+        self.focus = Focus::Composer;
+        self.mark();
+    }
+
+    fn review_coordinator_choice(&mut self, name: &str) {
+        let choice = self.coordinator_choice.as_ref().unwrap();
+        let draft = &self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name];
+        match waywr_backend::provider_selection::coordinator_choice_profile(&choice.base,
+            draft["provider"].as_str().unwrap_or(""), draft["model"].as_str().unwrap_or(""),
+            draft["options"]["reasoning"].as_str()) {
+            Ok(profile) => {
+                let saved = &self.development_view()["providers"];
+                if profile == saved["coordinator"]["profile"] && profile == saved["preferences"]["profiles"][name] {
+                    self.close_coordinator_picker();
+                    self.notice = "This coordinator model and thinking level are already active.".into();
+                    return;
+                }
+                self.provider_activation = Some(ActivationReview {
+                    profile_id: name.to_owned(), profile, revision: choice.revision, generation: choice.generation,
+                    subject: self.conversation_subject.clone(), activate: true, from_composer: true,
+                });
+                self.provider_picker = None;
+                self.modal_scroll = 0;
+                self.notice.clear();
+            }
+            Err(reason) => { self.catalog_status = reason.clone(); self.notice = reason; }
+        }
+        self.mark();
+    }
+
     fn model_setup_needed(&self)->bool {
         self.development_view()["providers"]["setup_required"]==true
     }
@@ -113,9 +195,10 @@ impl App {
             "subject_id":target.subject,"mode":if interrupt {"interrupt"} else {"after_current_turn"},"grant_context":true}})));
     }
     fn activation_review_current(&self, review: &ActivationReview) -> bool {
-        let saved = self.provider_state();
+        let saved = &self.development_view()["providers"];
         saved["revision"].as_u64() == Some(review.revision)
-            && saved["preferences"]["profiles"][&review.profile_id] == review.profile
+            && (self.coordinator_choice.is_some() || saved["preferences"]["profiles"][&review.profile_id] == review.profile)
+            && (self.coordinator_choice.is_none() || review.subject == self.conversation_subject && !matches!(saved["switch"]["status"].as_str(), Some("requested"|"waiting"|"blocked")))
             && self
                 .live
                 .as_ref()
@@ -128,6 +211,11 @@ impl App {
             return;
         }
         if key.code == KeyCode::Esc {
+            if self.coordinator_choice.is_some() {
+                self.provider_activation = None;
+                self.open_catalog(if self.provider_field == 2 {CatalogScope::Thinking} else {CatalogScope::Models(None)});
+                return;
+            }
             self.finish_activation_review();
             self.mark();
             return;
@@ -168,6 +256,7 @@ impl App {
         } else if key.code == KeyCode::Enter && key.kind == KeyEventKind::Press {
             let review = self.provider_activation.as_ref().unwrap();
             if !review.activate {
+                self.coordinator_choice = None;
                 self.finish_activation_review();
                 self.mark();
                 return;
@@ -180,7 +269,14 @@ impl App {
                 return;
             }
             let review = self.finish_activation_review().unwrap();
-            self.request_profile_activation(review, false);
+            if self.coordinator_choice.take().is_some() {
+                self.notice = format!("Requested coordinator model {}.", review.profile["model"].as_str().unwrap_or(""));
+                self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"providers.choose_model","payload":{
+                    "profile":review.profile,"expected_revision":review.revision,"expected_generation":review.generation,
+                    "subject_id":review.subject,"mode":"after_current_turn","grant_context":true}})));
+            } else {
+                self.request_profile_activation(review, false);
+            }
             self.modal_scroll = 0;
             self.provider_follow = true;
         }
@@ -196,12 +292,18 @@ impl App {
         let review = self.provider_activation.as_ref().unwrap();
         let current = self.activation_review_current(review);
         let profile = &review.profile;
-        let route = if profile["transport"]["destination"]["kind"] == "runtime_builtin" {
+        let destination = &profile["transport"]["destination"];
+        let guided = self.coordinator_choice.is_some();
+        let route = if destination["kind"] == "runtime_builtin" {
             "SDK provider route".into()
+        } else if guided && destination["base_url"].is_string() {
+            format!("{} ({})", destination["base_url"].as_str().unwrap(), destination["api"].as_str().unwrap_or("configured API"))
         } else {
-            serde_json::to_string(&profile["transport"]["destination"]).unwrap_or_default()
+            serde_json::to_string(destination).unwrap_or_default()
         };
-        let body = format!(
+        let body = if guided {
+            format!("Use this model after the current coordinator turn. Share this project’s selected discussion and context with the provider.\n\nDestination: {route}")
+        } else { format!(
             "Use this saved model for coordinator conversations after the current turn. It may receive this project's selected discussion and coordinator context.\n\nDestination: {}\nOptions: {}\n\nExisting requests keep their own policies. A restricted request needs its own policy amendment before this model can work on it; it does not block new discussions. Workers keep their assignments.\n\nYour message stays unsent. After activation, Enter sends it. Activation does not sign in, resume paused work or interrupt an uncertain call.{}",
             route,
             profile["options"],
@@ -210,9 +312,10 @@ impl App {
             } else {
                 "\n\nSettings changed: Esc and reopen this review before activation."
             }
-        );
+        ) };
+        let confirm_label = if guided {"Use model and share project context"} else {"Activate and share project context"};
         let choices = format!(
-            "{} Keep current   {} Activate and share project context\n←/→ or Tab/Shift-Tab chooses · Enter confirms · Esc back\nPgUp/PgDn reads details · Home/End start/end",
+            "{} Keep current   {} {confirm_label}\n←/→ or Tab/Shift-Tab chooses · Enter confirms · Esc back\nPgUp/PgDn reads details · Home/End start/end",
             if review.activate { " " } else { "›" },
             if review.activate { "›" } else { " " }
         );
@@ -223,11 +326,11 @@ impl App {
             .saturating_add(1)
             .min(area.height);
         let summary = Paragraph::new(Self::safe(&format!(
-            "{}/{}\nThinking: {} · saved profile {}",
+            "{}/{}\nThinking: {}{}",
             profile["provider"].as_str().unwrap_or("?"),
             profile["model"].as_str().unwrap_or("?"),
             self.thinking_label(profile),
-            review.profile_id
+            if guided {String::new()} else {format!(" · saved profile {}",review.profile_id)}
         )))
         .wrap(Wrap { trim: false })
         .style(base.fg(accent));

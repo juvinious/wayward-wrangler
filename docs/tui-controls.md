@@ -47,6 +47,11 @@ there, leaving the message unsent until the user presses Enter again.
 
 ## Settings and model selection
 
+In Simple view, `/model` opens the coordinator picker. Choose a model, choose
+a thinking level if offered, then press Enter on **Use model and share project
+context**. `/thinking` starts with the active model’s levels. Esc backs up one
+step. The header shows the active model and level, plus any pending switch.
+
 F3 opens settings. Sections1–7 select Profiles, Roles, Fallback, Switch, Tasks,
 Policy and Project. S saves the current preferences/project draft, L reloads,
 R refreshes the selected profile’s provider catalog in the background. In the picker, Ctrl-R refreshes the provider being browsed and preserves the search. Section changes reset content scrolling.
@@ -60,13 +65,13 @@ Provider results include registered providers with zero catalog models; a zero-r
 
 The Thinking field opens levels supplied by the selected model's runtime
 metadata, using the same picker controls. F3 pins draft and active model/level
-labels; the main header shows the saved coordinator choice first and any different
+labels. In Advanced view the main header shows the saved coordinator choice first and any different
 active binding with its readiness state. Choosing or saving a different
 level does not switch the active coordinator or expand its context grant.
 
 The full filtered catalog is navigable; only the visible viewport is rendered.
 Counters distinguish total matches from the highlighted position. Selecting a
-model changes the draft only. S saves the profile. Press A in Profiles to use the saved model for the
+model from F3 changes the draft only. S saves the profile. Press A in Profiles to use the saved model for the
 coordinator and share the selected project context. In section 4 Switch, Enter
 applies the selected saved model. The switch waits for the current turn by
 default. I changes the timing and C cancels a pending switch. Section 6

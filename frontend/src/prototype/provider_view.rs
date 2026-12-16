@@ -19,6 +19,19 @@ impl App {
         profile["model"].as_str().map(|model|format!("Model: {model} · thinking {} · {}",self.thinking_label(profile),profile["provider"].as_str().unwrap_or("unconfigured")))
     }
     fn model_header_label(&self)->Option<String>{
+        if self.simple_coordination_view() {
+            let providers = &self.development_view()["providers"];
+            if let Some(active) = self.profile_model_label(&providers["coordinator"]["profile"]) {
+                let mut label = format!("Active {active}");
+                if matches!(providers["switch"]["status"].as_str(),Some("requested"|"waiting"|"blocked")) {
+                    if let Some(target) = self.profile_model_label(&providers["switch"]["target"]["profile"]) {
+                        let status = if providers["switch"]["status"] == "blocked" {"Switch blocked"} else {"Pending"};
+                        label.push_str(&format!("\n{status} {target}"));
+                    }
+                }
+                return Some(label);
+            }
+        }
         let saved=self.live.as_ref().and_then(|live|live.conversation.as_ref()).and_then(|c|{
             let prefs=&c["development"]["providers"]["preferences"];
             prefs["coordinator"].as_str().and_then(|name|prefs["profiles"].get(name))
@@ -727,6 +740,93 @@ mod provider_ui_tests {
         app.input(key(KeyCode::Right));app.input(key(KeyCode::Enter));
         assert!(matches!(app.take_intent(),Some(LiveIntent::Dialogue(v))if v["action"]=="providers.switch"&&v["payload"]["profile_id"]=="default"));
         assert_eq!(app.composer.text(),"Please document the app");
+    }
+    #[test]
+    fn simple_thinking_edits_the_active_model_and_escape_discards_the_choice() {
+        let mut app = navigation_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = serde_json::json!({"version":1});
+        chat["binding"] = serde_json::json!({"generation":2});
+        let state = &mut chat["development"]["providers"];
+        let mut active = state["preferences"]["profiles"]["default"].clone();
+        active["model"] = serde_json::json!("model-01");
+        active["options"]["reasoning"] = serde_json::json!("low");
+        state["coordinator"]["profile"] = active;
+        state["discovery"]["models"][1]["thinking_levels"] = serde_json::json!(["low","high"]);
+        let key = |code| Event::Key(KeyEvent::new(code,KeyModifiers::NONE));
+        app.command("thinking");
+        app.input(key(KeyCode::End));
+        app.input(key(KeyCode::Enter));
+        assert!(capture(&mut app,60,18,"thinking-review").contains("provider-a/model-01"));
+        app.input(key(KeyCode::Esc));
+        assert!(capture(&mut app,60,18,"thinking-back").contains("Choose thinking level"));
+        app.input(key(KeyCode::Esc));
+        assert_eq!(app.modal,Modal::None);
+        assert!(app.take_intent().is_none());
+        assert_eq!(app.provider_state()["coordinator"]["profile"]["options"]["reasoning"],"low");
+    }
+    #[test]
+    fn simple_coordinator_choice_runs_from_picker_to_durable_binding() {
+        use waywr_backend::{execution, provider_selection as routing, session_store::Session};
+        let mut app = navigation_app();
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join(".waywr/state");
+        std::fs::create_dir_all(&state).unwrap();
+        execution::write(&state.join("state-contract.json"), &serde_json::json!({
+            "schema_version":1,"state_schema":9,"execution_host":"systemd-user-v1","project_key":"choose"}),true).unwrap();
+        let prefs = app.provider_state()["preferences"].clone();
+        execution::write(&root.path().join(".waywr/coordinator.json"), &prefs,true).unwrap();
+        let session = Session::open(root.path(), &state,"choose","fixture").unwrap();
+        let catalog = app.provider_state()["discovery"].clone();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = serde_json::json!({"version":1});
+        chat["binding"] = serde_json::json!({"generation":1});
+        chat["development"]["providers"] = routing::snapshot(&session).unwrap();
+        chat["development"]["providers"]["discovery"] = catalog;
+        let last = &mut chat["development"]["providers"]["discovery"]["models"][59];
+        last["thinking_levels"] = serde_json::json!(["off","thorough"]);
+        last["thinking_default"] = serde_json::json!("off");
+        let key = |code| Event::Key(KeyEvent::new(code,KeyModifiers::NONE));
+        app.command("model");
+        app.input(key(KeyCode::End));
+        app.input(key(KeyCode::Enter));
+        assert!(capture(&mut app,80,24,"choose-level").contains("thorough"), "The model picker returned to the settings form");
+        app.input(key(KeyCode::End));
+        app.input(key(KeyCode::Enter));
+        let review = capture(&mut app,80,24,"confirm-choice");
+        assert!(review.contains("model-59") && review.contains("thorough") && review.contains("project context"));
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(mut command)) = app.take_intent() else {panic!("Confirmed choice did not reach service")};
+        assert_eq!(app.modal, Modal::None);
+        command["command_id"] = serde_json::json!("chosen-model");
+        let mut stale = command.clone();
+        stale["payload"]["expected_generation"] = serde_json::json!(0);
+        assert!(routing::command(&session,&stale).is_err());
+        assert_eq!(routing::preferences(&session).unwrap().1,1);
+        let mut changed_destination = command.clone();
+        changed_destination["payload"]["profile"]["transport"]["destination"]["provider"] = serde_json::json!("other-route");
+        assert!(routing::command(&session,&changed_destination).is_err());
+        assert_eq!(routing::preferences(&session).unwrap().1,1);
+        let accepted = routing::command(&session,&command).unwrap();
+        assert_eq!(routing::command(&session,&command).unwrap(),accepted);
+        assert_eq!(routing::current(&session).unwrap()["profile"]["model"],"model-00");
+        let pending = routing::snapshot(&session).unwrap();
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["providers"] = pending;
+        let header = app.model_header_label().unwrap();
+        assert!(header.contains("Active") && header.contains("model-00") && header.contains("Pending") && header.contains("model-59"));
+        routing::advance_switch(&session).unwrap();
+        let reopened = Session::open_existing(root.path(), &state,"choose","fixture").unwrap();
+        let active = routing::current(&reopened).unwrap();
+        assert_eq!(active["profile"]["model"],"model-59");
+        assert_eq!(active["profile"]["options"]["reasoning"],"thorough");
+        let (prefs, _) = routing::preferences(&reopened).unwrap();
+        assert_eq!(prefs.profile_value(&prefs.worker_default).unwrap()["model"],"model-00");
+        assert_eq!(prefs.profile_value(&prefs.coordinator).unwrap(),active["profile"]);
+        let policy = routing::discussion_policy(&reopened).unwrap();
+        let (_, next) = routing::execution(&reopened,"coordinator",&Value::Null,None,&policy,"next discussion").unwrap();
+        assert_eq!(next["profile"],active["profile"]);
+        assert_eq!(routing::switch(&reopened).unwrap()["status"],"applied");
     }
     #[test]
     fn switch_enter_applies_saved_model_under_the_same_profile_name() {
