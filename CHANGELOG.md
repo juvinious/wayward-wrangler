@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Local delivery preserves unrelated untracked files. When local changes block delivery, the task names the files and resumes once they are resolved.
+
 - Open a renamed project folder directly. Waywr verifies the idle owner, reconnects from the new location and repairs linked worktrees. Coordinators and workers can use prior check output and continue from saved evidence in the new folder.
 
 - Opening a project now waits briefly when background work holds the project lock, then attaches automatically.

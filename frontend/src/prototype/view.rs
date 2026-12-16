@@ -3197,6 +3197,8 @@ impl App {
                     let detail=if workflow.as_ref().is_some_and(|w| Self::pending_operation_blocked(w)
                         && w["pending"]["kind"] == "coordinate" && w["recovery"]["cause"] == "uncertain_execution") {
                         "Coordinator result unconfirmed · No action needed from you · /inspect details".into()
+                    } else if let Some(r) = recovery.filter(|r|r["cause"]=="delivery_checkout") {
+                        format!("Delivery paused · {} · resumes automatically",Self::safe(r["detail"].as_str().unwrap_or("Check local files")))
                     } else if let Some(r)=recovery{format!("{} {} · {} · {} · /inspect evidence",if r["scope"]=="assignment"{"Assignment"}else{"Recovery"},r["phase"].as_str().unwrap_or("observed"),Self::safe(r["detail"].as_str().unwrap_or("Evidence retained")),if r["decision_needed"]==true{"Answer in chat"}else{"No decision needed"})}else{format!("Development: {status} · {running} workers active · {}",if status=="attention"{if self.development_reply_payload("").is_some(){"Answer in chat · /inspect reason"}else{"/inspect concrete blocker"}}else{"F6 tasks · /inspect history"})};
                     Self::draw_line(frame,Rect::new(0,activity_y+1,screen.width,1),format!("  ├─ {detail}"),base);
                 }else if self.scope_mode(){Self::draw_line(frame,Rect::new(0,activity_y+1,screen.width,1),format!("  ├─ Scope revision {} · execution unavailable · no workers launched",row.map_or(Value::Null,|v|v["version"].clone())),base);
@@ -5612,6 +5614,19 @@ mod tests {
         }
         assert_eq!(app.journal.messages.len(),start+2);
         assert_eq!(app.live.as_ref().unwrap().last_seq,503);
+    }
+    #[test]
+    fn waiting_delivery_names_the_local_file_and_has_no_coordinator_timer() {
+        let mut app = continuous_app();
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"] = json!({
+            "workflows":[{"work_id":"t-scope","status":"running","recovery":{"cause":"delivery_checkout",
+            "phase":"waiting","detail":"Move release-notes.md aside to finish delivery"}}],"units":[]});
+        assert!(app.active_work_line(100.).is_none());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| app.render(frame, Duration::ZERO)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect();
+        assert!(screen.contains("Delivery paused · Move release-notes.md aside to finish delivery"));
+        assert!(!screen.contains("No decision needed"));
     }
     #[test]
     fn blocked_coordinator_stops_timing_while_independent_work_continues() {

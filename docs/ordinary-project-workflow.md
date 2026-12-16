@@ -26,8 +26,11 @@ scope approval of a hashed source manifest. Changes after approval refuse import
 Credential/state/dependency paths and symlinks are excluded. Existing files are never
 implicitly committed. Committed-base development excludes dirty edits and can proceed
 in isolated worktrees without stashing/resetting the primary checkout. Local delivery
-uses the named target, a verified clean target checkout or CAS of an unowned target
-ref. Changed targets and dirty target checkouts remain preserved and block delivery.
+fast-forwards the named target. Unrelated untracked files stay in place. If the
+target checkout has staged or modified tracked files, or an incoming file would
+overwrite local content, Waywr shows which files need attention. Delivery
+continues after they are resolved. A target with no checkout advances by
+compare-and-swap. A changed target commit requires checking the updated candidate.
 
 ## Project knowledge and recipes
 

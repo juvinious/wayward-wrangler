@@ -557,6 +557,82 @@ pub fn ref_head(project: &Path, branch: &str) -> Result<String, String> {
         ],
     )
 }
+/// Check paths the fast-forward will create, including ignored files. Avoid
+/// walking unrelated untracked directories such as build output and .waywr.
+pub(crate) fn checkout_blocker(
+    owner: &Path,
+    expected: &str,
+    commit: &str,
+) -> Result<Option<String>, String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let tracked = git(owner, &["status", "--porcelain=v1", "--untracked-files=no"])?;
+    if !tracked.is_empty() {
+        return Ok(Some(format!(
+            "Commit or stash tracked changes in the target checkout: {tracked}"
+        )));
+    }
+    let incoming = Command::new("git")
+        .current_dir(owner)
+        .args([
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--diff-filter=AT",
+            expected,
+            commit,
+            "--",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !incoming.status.success() {
+        return Err(String::from_utf8_lossy(&incoming.stderr).into_owned());
+    }
+    for raw in incoming.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path = Path::new(std::ffi::OsStr::from_bytes(raw));
+        let mut prefix = PathBuf::new();
+        for part in path.components() {
+            prefix.push(part);
+            let metadata = match fs::symlink_metadata(owner.join(&prefix)) {
+                Ok(metadata) => metadata,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.to_string()),
+            };
+            if metadata.is_dir() && prefix != path {
+                continue;
+            }
+            // A tracked file/directory may legitimately change type. Ask Git
+            // which local entries would be displaced. No ignore filters here.
+            let local = Command::new("git")
+                .current_dir(owner)
+                .args([
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--others",
+                    "--directory",
+                    "--no-empty-directory",
+                    "--",
+                ])
+                .arg(&prefix)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !local.status.success() {
+                return Err(String::from_utf8_lossy(&local.stderr).into_owned());
+            }
+            if !local.stdout.is_empty() {
+                let files = String::from_utf8_lossy(&local.stdout);
+                return Ok(Some(format!(
+                    "Move {} aside to finish delivery",
+                    files.trim_end()
+                )));
+            }
+            break;
+        }
+    }
+    Ok(None)
+}
+
 pub fn advance_target(
     project: &Path,
     target: &str,
@@ -575,21 +651,13 @@ pub fn advance_target(
         return Err("Target branch advanced since approval/candidate; integrate and check its new revision before delivery".into());
     }
     if let Some(owner) = target_checkout(project, target)? {
-        if !git(
-            &owner,
-            &["status", "--porcelain=v1", "--untracked-files=all"],
-        )?
-        .is_empty()
-        {
-            return Err(format!(
-                "Target checkout {} has local changes; preserved. Delivery waits for a clean target checkout or the approved PR policy",
-                owner.display()
-            ));
+        if let Some(blocker) = checkout_blocker(&owner, expected, commit)? {
+            return Err(blocker);
         }
         if git(&owner, &["branch", "--show-current"])? != target {
             return Err("Target checkout ownership changed; preserved".into());
         }
-        git(&owner, &["merge", "--ff-only", commit])?;
+        git(&owner, &["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", commit])?;
     } else {
         git(
             project,

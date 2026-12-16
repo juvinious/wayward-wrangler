@@ -342,7 +342,7 @@ pub fn snapshot(s: &Session) -> Result<Value, String> {
                     _ => "Working",
                 });
                 if w["question"].is_null()&&recovery.is_object()&&recovery["scope"]!="assignment"{
-                    v["status"]=json!(match recovery["phase"].as_str(){Some("waiting")=>if recovery["cause"]=="capacity"{"Waiting for capacity"}else{"Waiting for evidence"},Some("reconciling"|"coordinating")=>"Recovering",Some("needs-decision")=>"Needs your decision",_=>"Recovery blocked"});
+                    v["status"]=json!(match recovery["phase"].as_str(){Some("waiting") if recovery["cause"]=="delivery_checkout"=>"Waiting for local files",Some("waiting")=>if recovery["cause"]=="capacity"{"Waiting for capacity"}else{"Waiting for evidence"},Some("reconciling"|"coordinating")=>"Recovering",Some("needs-decision")=>"Needs your decision",_=>"Recovery blocked"});
                 }
 
             }

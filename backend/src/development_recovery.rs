@@ -19,6 +19,7 @@ pub enum Cause {
     SettledFailure,
     CheckFailure,
     GitEffect,
+    DeliveryCheckout,
     Workspace,
     Authority,
     ProviderConfiguration,
@@ -56,6 +57,11 @@ impl Cause {
                 "coordinating",
                 "Coordinator will adapt using the actual settled failure",
                 "new evidence, changed approach or useful follow-up",
+            ),
+            Self::DeliveryCheckout => (
+                "waiting",
+                "Resolve the listed local file changes in the target checkout",
+                "Delivery continues automatically once the checkout can fast-forward",
             ),
             Self::GitEffect => (
                 "reconciling",
@@ -668,6 +674,10 @@ pub fn active_recovery(w: &Value, all: &[Value]) -> Value {
 pub fn presentation(record: &Value) -> String {
     if !record.is_object() {
         return String::new();
+    }
+    if record["cause"] == "delivery_checkout" && record["phase"] == "waiting" {
+        return format!("Delivery paused · {}\nWaywr will continue automatically.",
+            record["detail"].as_str().unwrap_or("Check the target checkout"));
     }
     format!(
         "Recovery · {} · {}\n{}\nNext: {}\nWake: {}\n{} · {}",

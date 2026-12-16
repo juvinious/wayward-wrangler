@@ -1529,14 +1529,16 @@ impl Service {
         }
         for mut e in s.development_records("effect")?.into_iter().filter(|e|belongs(e,w)&&matches!(e["status"].as_str(),Some("intent"|"applied"))){
             let promote=e["kind"]=="promote";
+            let ordinary_target = promote && w["policy"]["project_workflow"].is_object();
             let tree=if promote{s.project.clone()}else{PathBuf::from(strv(w,"integration_worktree")?)};
-            let head=git(&tree,&["rev-parse","HEAD"])?;
+            let head=if ordinary_target {crate::project_workflow::ref_head(&tree,strv(w,"main_branch")?)?} else {git(&tree,&["rev-parse","HEAD"])?};
             let eid=strv(&e,"effect_id")?.to_owned();
             let applied=if promote{head==e["submitted_commit"]}else{head!=e["expected_head"]&&git(&tree,&["log","-1","--format=%B"])?.contains(&format!("Waywr-Intent: {eid}"))&&git(&tree,&["rev-parse","HEAD^1"])?==e["expected_head"]&&git(&tree,&["rev-parse","HEAD^2"])?==e["submitted_commit"]};
-            let unstarted=w["recovery"]["cause"]=="git_effect"&&head==e["expected_head"]&&!op_dir(s,&key,&eid).join("git-may-have-started.json").exists();
-            if !(applied||unstarted)||clean(&tree).is_err(){return Ok(())}
+            let unstarted=matches!(w["recovery"]["cause"].as_str(),Some("git_effect"|"delivery_checkout"))&&head==e["expected_head"]&&!op_dir(s,&key,&eid).join("git-may-have-started.json").exists();
+            if !(applied||unstarted)||(!ordinary_target && clean(&tree).is_err()){return Ok(())}
             if !w["recovery"].is_object(){w["recovery"]=recovery::observe(w,Cause::GitEffect,&key,&eid,"Reconciling the saved Git effect",json!({"effect":e}))?;}
             self.apply_development_effect(w,&mut e)?;
+            if e["status"] != "recorded" { return Ok(()); }
             w["recovery"]=recovery::resolved(&w["recovery"],json!({"effect_id":eid,"result_commit":e["result_commit"],"already_applied":applied}));
             if w["status"]=="attention"{w["status"]=json!("running");w["attention"]=Value::Null;}
             w["last_context_sha256"]=Value::Null;bump(w);recovery::retain_contract(s)?;
@@ -1956,7 +1958,7 @@ impl Service {
                 // assignments still use their own exact bases and worktrees.
                 self.start_development_units(w)?;return Ok(());
             }
-            if w["recovery"]["cause"]=="git_effect"{w["recovery"]=recovery::resolved(&w["recovery"],json!({"effect_id":effect["effect_id"],"result_commit":effect["result_commit"]}));w["attention"]=Value::Null;s.development_save("workflow",&key,w,"development.recovery_resolved")?;}
+            if effect["status"]=="recorded" && matches!(w["recovery"]["cause"].as_str(),Some("git_effect"|"delivery_checkout")){w["recovery"]=recovery::resolved(&w["recovery"],json!({"effect_id":effect["effect_id"],"result_commit":effect["result_commit"]}));w["attention"]=Value::Null;s.development_save("workflow",&key,w,"development.recovery_resolved")?;}
             w.as_object_mut().unwrap().remove("recovery_boundary");
             return Ok(());
         }
@@ -2731,6 +2733,16 @@ hash(&json!([
             return Err("Git effect branch changed externally; retained for reconciliation".into());
         }
         let marker = op_dir(s, &key, &eid).join("git-may-have-started.json");
+        if (head == submitted || (head == expected && !marker.exists()))
+            && let Some(owner) = &target_owner
+            && let Some(reason) = crate::project_workflow::checkout_blocker(owner,&head,&submitted)? {
+            w["recovery"] = recovery::observe(w,Cause::DeliveryCheckout,&key,&eid,&reason,
+                json!({"effect_sha256":hash(e)?,"target":branch}))?;
+            w["attention"] = json!(reason);
+            w.as_object_mut().unwrap().remove("recovery_boundary");
+            recovery::retain_contract(s)?;
+            return s.development_save("workflow",&key,w,"development.recovery");
+        }
         if head != expected {
             let applied = if promote {
                 head == submitted
@@ -2742,9 +2754,9 @@ hash(&json!([
             if !applied {
                 return Err("Git head diverged from saved integration intent; no replay".into());
             }
-            if !ordinary_target||target_owner.is_some(){clean(&tree)?;}
+            if !ordinary_target { clean(&tree)?; }
         } else {
-            if !ordinary_target||target_owner.is_some(){clean(&tree)?;}
+            if !ordinary_target { clean(&tree)?; }
             if tree.join(".git/MERGE_HEAD").exists()
                 || git(&tree, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok()
             {
@@ -3813,7 +3825,7 @@ mod tests {
         w["pending"] = Value::Null;
         (d, service, w)
     }
-    fn commit_files(tree: &Path, files: &[(&str, &str)]) -> String {
+    pub(super) fn commit_files(tree: &Path, files: &[(&str, &str)]) -> String {
         for (p, t) in files {
             fs::write(tree.join(p), t).unwrap();
         }
@@ -4644,6 +4656,96 @@ mod convergence_tests {
 
 #[cfg(test)] mod ordinary_candidate_tests {
  use super::*;
+    #[test]
+    fn ordinary_delivery_waits_for_a_collision_then_preserves_unrelated_files() {
+        let (_root, service, mut work) = super::coordinator_recovery_tests::fixture();
+        let s = &service.session;
+        let key = work["work_id"].as_str().unwrap().to_owned();
+        let base = git(&s.project, &["rev-parse", "HEAD"]).unwrap();
+        let tree = Path::new(work["integration_worktree"].as_str().unwrap());
+        let submitted = super::tests::commit_files(tree, &[("release-notes.md", "checked notes")]);
+        work["policy"]["project_workflow"] = json!({"completion":"checked-local"});
+        work["pending"] = Value::Null;
+        work["head"] = json!(submitted);
+        work["checks"] = json!({"commit":submitted,"result":{"passed":true}});
+        s.workflow
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE development_records SET record_json=?1 WHERE kind='workflow' AND id=?2",
+                params![work.to_string(), key],
+            )
+            .unwrap();
+        let effect = json!({"effect_id":"delivery","kind":"promote","work_id":key,"status":"intent",
+            "expected_head":base,"submitted_commit":submitted,"scope_base":work["scope_base"],
+            "requirement_generation":work["requirement_generation"]});
+        s.development_save("effect", "delivery", &effect, "fixture")
+            .unwrap();
+        let excludes = git(
+            &s.project,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "info/exclude",
+            ],
+        )
+        .unwrap();
+        use std::io::Write;
+        writeln!(
+            fs::OpenOptions::new().append(true).open(excludes).unwrap(),
+            "release-notes.md"
+        )
+        .unwrap();
+        fs::write(s.project.join("local-build"), b"my build").unwrap();
+        fs::write(s.project.join("release-notes.md"), b"my notes").unwrap();
+
+        service.tick_development_work(&mut work).unwrap();
+        assert_eq!(work["recovery"]["phase"], "waiting");
+        let waiting = work["recovery"].clone();
+        service.tick_development_work(&mut work).unwrap();
+        assert_eq!(work["recovery"], waiting);
+        assert!(
+            work["recovery"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("release-notes.md")
+        );
+        assert_eq!(git(&s.project, &["rev-parse", "HEAD"]).unwrap(), base);
+        assert_eq!(
+            fs::read(s.project.join("release-notes.md")).unwrap(),
+            b"my notes"
+        );
+        assert!(
+            !op_dir(s, &key, "delivery")
+                .join("git-may-have-started.json")
+                .exists()
+        );
+
+        fs::rename(
+            s.project.join("release-notes.md"),
+            s.project.join("my-notes.md"),
+        )
+        .unwrap();
+        git(&s.project,&["add","local-build"]).unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        assert_eq!(work["recovery"]["phase"],"waiting");
+        assert!(work["recovery"]["detail"].as_str().unwrap().contains("local-build"));
+        assert_eq!(git(&s.project,&["diff","--cached","--name-only"]).unwrap(),"local-build");
+        git(&s.project,&["restore","--staged","local-build"]).unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        assert_eq!(work["status"], "delivered");
+        assert_eq!(git(&s.project, &["rev-parse", "HEAD"]).unwrap(), submitted);
+        assert_eq!(
+            fs::read(s.project.join("local-build")).unwrap(),
+            b"my build"
+        );
+        assert_eq!(
+            fs::read(s.project.join("my-notes.md")).unwrap(),
+            b"my notes"
+        );
+    }
+
  #[test] fn ordinary_candidate_exact_feedback_checkout_and_retirement(){
  let(_d,service,mut w)=super::coordinator_recovery_tests::fixture();let s=&service.session;
  w["policy"]["project_workflow"]=json!({"human_validation":true,"completion":"checked-local","retention":"retire-clean-owned"});w["pending"]=Value::Null;w["checks"]=json!({"commit":w["head"],"result":{"passed":true,"checks":[{"success":true}]}});w["obligations"]=json!([{"name":"policy:human-validation","status":"open"}]);
