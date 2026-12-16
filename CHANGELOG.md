@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Simple view shows who is working on the current request, when checks are running, and when you need to act. Open `/status` for call usage or switch to Advanced for detailed activity.
+
 - When a combined check reports a missing tool or build package, Waywr names it on the main screen. After setup, choose **Run checks again** in F9 to continue.
 
 - Local delivery preserves unrelated untracked files. When a local file blocks delivery, the main screen names it and explains what to do. F9 opens the full instructions. Delivery resumes automatically once the checkout is ready.

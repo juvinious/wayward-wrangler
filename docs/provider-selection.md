@@ -198,8 +198,9 @@ not change that route. Filesystem/tool effects are adopted only through the exis
 host settlement, scope, exact commit/review and receipt checks.
 
 Activity and usage are carried into existing worker views and retained evidence.
-The main conversation also shows its current coordinator conversation call, or
-the most recent call with telemetry for the selected subject. It names that
+In Simple view, open `/status` for the current coordinator conversation call or
+the most recent call with telemetry for this topic. Advanced also shows these
+details in the main conversation. The readout names that
 call's selected provider/model and thinking level, separate from saved preferences.
 Active calls refresh through a small read-only telemetry request once per second;
 missing refreshes and disconnected views are labelled. A disconnected view does

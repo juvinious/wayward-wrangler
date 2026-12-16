@@ -94,7 +94,7 @@ impl App {
             return (
                 "Choose a view".into(),
                 format!(
-                    "{} Simple\n  Read the plan, approve it or ask for changes.\n\n{} Advanced\n  Use the detailed scope, policy and editing controls.",
+                    "{} Simple\n  Follow current work, answer requests and review the plan.\n\n{} Advanced\n  See call usage, worker activity, scope and policy details.",
                     if self.modal_action == 0 { "›" } else { " " },
                     if self.modal_action == 1 { "›" } else { " " }
                 ),

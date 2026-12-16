@@ -1,14 +1,14 @@
 # Waywr handoff
 
-A missing tool or build package in combined checks now appears on the main
-screen with the command it blocked. After supplying it, the operator can use
-**F9 → Run checks again**. See the [workflow guide](ordinary-project-workflow.md#when-a-check-needs-a-system-dependency).
+Simple view pins the current topic’s work above the composer. The operator sees
+the coordinator, a named assignment, checks, a pending request or delivery.
+Advanced shows call telemetry and routine service events. `/status` includes
+the cause and operator guidance when project scheduling stops.
+See [controls](tui-controls.md) and [provider usage](provider-selection.md#execution-results-and-usage).
 
-An isolated shell check failed, passed after setup and returned control to the
-coordinator. The service test used fixture host receipts. TUI coverage verifies
-the F9 action in an 80-column terminal with a draft. Recognition covers missing
-executables and selected shell, pkg-config and CMake diagnostics. Ordinary
-failed checks still go to the coordinator. Operator use of this flow is pending.
+Isolated 60- and 80-column terminal checks covered task progress, requests,
+reconnection, service failure and an independent reviewer during recovery.
+Operator feedback on the new display is pending.
 
-Next slice is [everyday status in Simple view](agents/usability-plan.md#plan-review-checkpoint-and-next-slice).
+Next slice is [coordinator model selection](agents/usability-plan.md#plan-review-checkpoint-and-next-slice).
 Earlier context/history test failures remain outside this checkpoint.

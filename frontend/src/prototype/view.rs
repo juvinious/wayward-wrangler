@@ -227,6 +227,7 @@ pub struct LiveState {
     pub worker_at_end: bool,
     pub worker_limit: Option<Value>,
     pub phase: String,
+    service_attention: Value,
     pub last_seq: u64,
     pub intents: VecDeque<LiveIntent>,
 }
@@ -326,7 +327,7 @@ impl App {
             artifact: None, preview_file:None, reviewed_sha: None,reviewed_identity:None,artifact_next_offset:0,artifact_complete:false,
             worker_task_id:None,operations:Vec::new(),worker_activities:Vec::new(),activity_task_id:None,activity_fetched:None,
             worker_index:0,worker_output:String::new(),worker_cursor:Value::Null,
-            worker_terminal:false,worker_at_end:false,worker_limit:None,phase: "running".into(), last_seq: 0,
+            worker_terminal:false,worker_at_end:false,worker_limit:None,phase: "running".into(), service_attention: Value::Null, last_seq: 0,
             intents: VecDeque::new() };
         let mut app=Self::with_journal(journal, PathBuf::new(), Some(live));
         app.composer.area.set_placeholder_text("Describe a new task request…");
@@ -438,6 +439,7 @@ impl App {
             live.tasks=body["tasks"].as_array().cloned().unwrap_or_default();
             live.conversation=body.get("conversation").cloned();
             if live.conversation.is_some(){self.composer.area.set_placeholder_text(if live.conversation.as_ref().is_some_and(|v|!v["chat"].is_null()){"Message the coordinator…"}else{"Message the mock coordinator…"});}
+            live.service_attention = body["service_attention"].clone();
             live.phase=body["session"]["phase"].as_str().unwrap_or("unknown").to_owned();
             self.journal.selected_task=selected_id.and_then(|id|live.tasks.iter().position(|v|v["task_id"]==id))
                 .unwrap_or_else(||self.journal.selected_task.min(live.tasks.len().saturating_sub(1)));
@@ -472,7 +474,7 @@ impl App {
                 self.journal.messages.push(super::scenario::Message{at:item["at"].as_f64(),seq,speaker:speaker.into(),
                     text:item["text"].as_str().unwrap_or("").into(),
                     task_id:item["task_id"].as_str().unwrap_or("").into(),task_version:0,
-                    simulated:true,source_sha256:String::new(),activity:None});
+                    simulated:true,source_sha256:String::new(),activity:None,detail_only:false});
             }
             self.journal.messages.sort_by_key(|message|message.seq);
             if self.journal.messages.len()>200{
@@ -506,18 +508,21 @@ impl App {
     pub fn apply_event(&mut self, event: &Value) {
         let Some(live)=self.live.as_mut() else { return; };
         let Some(seq)=event["seq"].as_u64() else { return; };
+        let kind = event["type"].as_str().unwrap_or("event");
+        let detail_only = matches!(kind, "development.cleanup_intent" | "development.resource_intent"
+            | "development.resource_retired" | "development.result_branch_updated"
+            | "development.coordinator_reserved" | "development.integration_intent"
+            | "development.dependency_notification" | "development.dependency_combined");
         if seq<=live.last_seq {
             // Rehydrate an older display cache from the same immutable event.
             // Do not append a message, reinterpret authority or alter the event.
-            let kind=event["type"].as_str().unwrap_or("");
             let activity=Self::event_activity(kind,&event["body"]);
-            if let Some(m)=self.journal.messages.iter_mut().find(|m|m.seq==seq&&m.speaker=="Waywr"&&m.activity.is_none()){
-                if activity.is_some(){m.activity=activity;if kind=="development.review_outcome"{m.text=Self::review_outcome_text(&event["body"]);}self.mark();}
+            if let Some(m)=self.journal.messages.iter_mut().find(|m|m.seq==seq&&m.speaker=="Waywr"&&(m.activity.is_none() || detail_only && !m.detail_only)){
+                if activity.is_some(){m.activity=activity;m.detail_only=detail_only;if kind=="development.review_outcome"{m.text=Self::review_outcome_text(&event["body"]);}self.mark();}
             }
             return;
         }
         live.last_seq=seq;
-        let kind=event["type"].as_str().unwrap_or("event");
         if kind.starts_with("conversation.input_")&&event["body"]["subject_id"]==self.conversation_subject{
             self.notice=match kind{"conversation.input_applied"=>"Steering applied to the agent context","conversation.input_held"=>"Steering was not applied; retained in F7 for editing or withdrawal","conversation.input_delivering"=>"Steering is entering the agent context","conversation.input_withdrawn"=>"Queued steering withdrawn",_=>"Steering pending"}.into();
         }
@@ -656,9 +661,9 @@ impl App {
             if self.journal.messages.last().is_some_and(|last| last.source_sha256 == digest) { return; }
             digest
         } else { String::new() };
-        if self.journal.scroll_back>0 || self.journal.scroll_anchor_seq.is_some() { self.journal.unread=self.journal.unread.saturating_add(1); }
+        if (self.journal.scroll_back>0 || self.journal.scroll_anchor_seq.is_some()) && !(detail_only && self.simple_coordination_view()) { self.journal.unread=self.journal.unread.saturating_add(1); }
         self.journal.messages.push(super::scenario::Message { at:event["at"].as_f64(),seq, speaker:speaker.into(), text,
-            task_id:task.into(), task_version:0, simulated:true, source_sha256,activity:Self::event_activity(kind,body) });
+            task_id:task.into(), task_version:0, simulated:true, source_sha256,detail_only,activity:Self::event_activity(kind,body) });
         while self.journal.messages.len()>200 { self.journal.messages.remove(0); }
         self.mark();
     }
@@ -864,7 +869,7 @@ impl App {
                 .journal
                 .messages
                 .iter()
-                .filter(|m| Self::visible_message(m))
+                .filter(|m| self.visible_message(m))
             {
                 let count = Paragraph::new(self.message_text(message, self.viewport_width))
                     .wrap(Wrap { trim: false })
@@ -914,7 +919,7 @@ impl App {
     }
     pub fn tick(&mut self) -> bool {
         let animate = self.journal.effects == "subtle" && self.journal.theme != "mono";
-        if self.active_work().is_some() && self.activity_changed.elapsed() >= Duration::from_millis(if animate { 250 } else { 1000 }) {
+        if !self.simple_coordination_view() && self.active_work().is_some() && self.activity_changed.elapsed() >= Duration::from_millis(if animate { 250 } else { 1000 }) {
             self.activity_changed = Instant::now();
             self.dirty = true;
         }
@@ -2658,10 +2663,10 @@ impl App {
             })
             .collect()
     }
-    fn visible_message(m: &super::scenario::Message) -> bool {
+    fn visible_message(&self, m: &super::scenario::Message) -> bool {
         // Both transitions remain in the append-only demo journal; the latest
         // delivery state lives in the activity summary instead of two bubbles.
-        !m.is_delivery_transition()
+        !(m.is_delivery_transition() || m.detail_only && self.simple_coordination_view())
     }
     fn activity_time(at: Option<f64>, now: f64) -> String {
         let Some(at) = at.filter(|at| at.is_finite() && *at >= 0.) else { return "time unavailable".into(); };
@@ -2707,14 +2712,16 @@ impl App {
         let label = if workers.is_empty() { stage.into() } else { format!("{stage} · {} workers", workers.len()) };
         Some((label, started))
     }
-    fn active_workers(&self) -> Vec<Value> {
+    fn active_workers(&self) -> Vec<&Value> {
         if self.live.as_ref().is_none_or(|live|live.phase != "running") { return Vec::new(); }
-        let Some(work) = self.development_workflow() else { return Vec::new(); };
+        let Some(work) = self.selected_development_workflow() else { return Vec::new(); };
         self.development_view()["units"].as_array().into_iter().flatten()
             .filter(|unit|unit["work_id"] == work["work_id"] && unit["status"] == "running")
-            .cloned().collect()
+            .collect()
     }
-    pub fn has_active_workers(&self) -> bool { !self.active_workers().is_empty() }
+    pub fn wants_worker_activity(&self) -> bool {
+        !self.simple_coordination_view() && self.journal.connection == "connected" && !self.active_workers().is_empty()
+    }
     fn worker_activity_lines(&self) -> Vec<Line<'static>> {
         let Some(live) = self.live.as_ref() else { return Vec::new(); };
         let selected = live.selected(self.journal.selected_task).and_then(|task|task["task_id"].as_str());
@@ -2811,11 +2818,11 @@ impl App {
     }
     fn conversation_text(&self, width: u16) -> Text<'static> {
         let mut lines: Vec<Line<'static>> = Vec::new();
-        if self
+        if !self.simple_coordination_view() && self
             .journal
             .messages
             .iter()
-            .all(|m| !Self::visible_message(m))
+            .all(|m| !self.visible_message(m))
         {
             if self.live.is_some() {
                 if self.live.as_ref().is_some_and(|v|v.conversation.is_some()){
@@ -2834,7 +2841,7 @@ impl App {
                 .journal
                 .messages
                 .iter()
-                .filter(|m| Self::visible_message(m))
+                .filter(|m| self.visible_message(m))
             {
                 lines.extend(self.message_text(m, width).lines);
             }
@@ -2844,12 +2851,12 @@ impl App {
             if !text.is_empty(){lines.push(Line::styled("• Coordinator · provisional",Style::default().fg(Tone::for_theme(&self.journal.theme).accent)));
                 lines.extend(Self::result_lines(&Self::safe(text),width,Tone::for_theme(&self.journal.theme)));}
         }
-        if let Some(line) = self.active_work_line(waywr_backend::execution::now()) {
-            lines.push(line);
-            lines.extend(self.worker_activity_lines());
-            lines.push(Line::from(""));
-        }
-        if self.advanced_view || !self.coordination_mode() || self.coordination_card().is_none() {
+        if !self.simple_coordination_view() {
+            if let Some(line) = self.active_work_line(waywr_backend::execution::now()) {
+                lines.push(line);
+                lines.extend(self.worker_activity_lines());
+                lines.push(Line::from(""));
+            }
             lines.extend(self.coordinator_activity_lines());
         }
         Text::from(lines)
@@ -3004,7 +3011,12 @@ impl App {
         let empty_session = empty_session && !needs_setup && !approve_plan && pending_count == 0;
         let question_rows = question_preview.as_ref().map_or(0, |(_,p)|
             Paragraph::new(p.as_str()).wrap(Wrap {trim:false}).line_count(screen.width).clamp(1, if screen.height < 22 {2} else {4}) as u16);
-        let activity_h = if question_rows > 0 { 2 + question_rows } else if empty_session { 1 } else { 3 };
+        let simple = self.simple_coordination_view();
+        let offline = simple && self.journal.connection != "connected";
+        let simple_rows = if self.focus == Focus::Activity || self.question_suggestion().is_some() { 3 } else { 2 };
+        let activity_h = if offline { 2 } else if question_rows > 0 { 2 + question_rows }
+            else if needs_setup || approve_plan { 3 } else if simple { simple_rows }
+            else if empty_session { 1 } else { 3 };
         let max_editor_h = if screen.height >= 44 {
             6
         } else if screen.height >= 30 {
@@ -3033,13 +3045,13 @@ impl App {
         let project=self.live.as_ref().map_or("Project Decision Log",|v|v.project.as_str());
         let header = Line::from(vec![
             Span::styled("Wayward Wrangler", base.fg(tone.accent).add_modifier(Modifier::BOLD)),
-            Span::styled(if self.development_mode(){" · DEVELOPMENT"}else if self.chat().is_some_and(|v|v["profile"]["mode"]!="mock-cli") {" · NATIVE CONVERSATION"}else if self.chat().is_some(){" · MOCK CLI STREAM"}else if self.live.is_some() {" · SIMULATED SERVICE"} else {" · SIMULATED DEMO"}, base.fg(tone.attention).add_modifier(Modifier::BOLD)),
+            Span::styled(if simple {""} else if self.development_mode(){" · DEVELOPMENT"}else if self.chat().is_some_and(|v|v["profile"]["mode"]!="mock-cli") {" · NATIVE CONVERSATION"}else if self.chat().is_some(){" · MOCK CLI STREAM"}else if self.live.is_some() {" · SIMULATED SERVICE"} else {" · SIMULATED DEMO"}, base.fg(tone.attention).add_modifier(Modifier::BOLD)),
             Span::styled(self.live.as_ref().filter(|live|live.phase!="running").map(|live|format!(" · Session {}",live.phase)).unwrap_or_default(),base.fg(tone.attention).add_modifier(Modifier::BOLD)),
             Span::styled(format!(" · {project}"), base.fg(fg)),
-            Span::styled(if let Some(chat)=self.chat(){if active_model.is_some(){format!(" · {}",chat["status"].as_str().unwrap_or("blocked"))}else{format!(" · {}/{} · {}",chat["profile"]["provider"].as_str().unwrap_or("Claude"),chat["profile"]["model"].as_str().unwrap_or("unconfigured"),chat["status"].as_str().unwrap_or("blocked"))}}else if self.live.is_some(){" · Coordinator: fake/deterministic".into()}else{" · Coordinator: scripted".into()},base.fg(tone.option)),
+            Span::styled(if simple {String::new()} else if let Some(chat)=self.chat(){if active_model.is_some(){format!(" · {}",chat["status"].as_str().unwrap_or("blocked"))}else{format!(" · {}/{} · {}",chat["profile"]["provider"].as_str().unwrap_or("Claude"),chat["profile"]["model"].as_str().unwrap_or("unconfigured"),chat["status"].as_str().unwrap_or("blocked"))}}else if self.live.is_some(){" · Coordinator: fake/deterministic".into()}else{" · Coordinator: scripted".into()},base.fg(tone.option)),
             Span::styled(if self.provider_state()["switch"]["status"].as_str().is_some_and(|s|matches!(s,"requested"|"waiting"|"blocked")){" · Switch pending"}else{""},base.fg(tone.attention)),
             Span::styled(if self.journal.connection == "connected" { " · Service connected" } else { " · Service reconnecting" }, base.fg(if self.journal.connection == "connected" { tone.success } else { tone.attention })),
-            Span::styled(if wide && self.coordination_mode() { " · F3 settings · /mode" } else if wide { " · Settings F3" } else { "" }, base.fg(tone.muted)),
+            Span::styled(if simple || wide && self.coordination_mode() { " · F3 settings · /mode" } else if wide { " · Settings F3" } else { "" }, base.fg(tone.muted)),
         ]);
         frame.render_widget(Paragraph::new(header).style(base), Rect::new(0, 0, screen.width, 1));
         if let Some(label)=active_model{frame.render_widget(Paragraph::new(Self::safe(&label)).wrap(Wrap{trim:false}).style(base.fg(tone.option)),Rect::new(0,1,screen.width,selection_h));}
@@ -3062,7 +3074,7 @@ impl App {
                 .journal
                 .messages
                 .iter()
-                .filter(|m| Self::visible_message(m))
+                .filter(|m| self.visible_message(m))
             {
                 let count = Paragraph::new(self.message_text(message, conv_width))
                     .wrap(Wrap { trim: false })
@@ -3131,7 +3143,10 @@ impl App {
             self.journal.second_calls
         };
         let action = self.action_label();
-        if let Some((label, question)) = &question_preview {
+        if offline {
+            Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), "Reconnecting to project service", base.fg(attention));
+            Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), "Waiting for current status · You can keep drafting", base);
+        } else if let Some((label, question)) = &question_preview {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Needs your attention · {label}"), base.fg(attention).add_modifier(Modifier::BOLD));
             frame.render_widget(Paragraph::new(question.as_str()).wrap(Wrap {trim:false}).style(base),
                 Rect::new(0,activity_y+1,screen.width,question_rows));
@@ -3156,6 +3171,13 @@ impl App {
         } else if approve_plan {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Approve this plan? · {title}"), base.fg(attention));
             Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), if self.focus == Focus::Activity { "←/→ choose · Enter select · Shift-Tab back to chat" } else { "Type approve this plan or request changes · Tab for options" }, base);
+        } else if simple && let Some(live) = self.live.as_ref() {
+            let (headline, detail) = self.everyday_status(live);
+            Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), Self::safe(&headline), base.fg(accent).add_modifier(Modifier::BOLD));
+            Self::draw_line(frame, Rect::new(0,activity_y+1,screen.width,1), Self::safe(&detail), base);
+            if self.focus == Focus::Activity {
+                Self::draw_line(frame, Rect::new(0,activity_y+2,screen.width,1), format!("› Enter  {action}"), base.fg(accent).add_modifier(Modifier::REVERSED));
+            }
         } else if empty_session {
             Self::draw_line(
                 frame,
@@ -3258,7 +3280,7 @@ impl App {
             );
         }
         if question_preview.is_none() && approve_plan && self.advanced_view {Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Approve","Change","Not now","Reject"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
-        if question_preview.is_none()&&!needs_setup&&self.coordination_mode()&&self.coordination_card().is_none()&&self.question_suggestion().is_some(){Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Save quoted answer"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action%2==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
+        if !offline&&question_preview.is_none()&&!needs_setup&&self.coordination_mode()&&self.coordination_card().is_none()&&self.question_suggestion().is_some(){Self::draw_line(frame,Rect::new(0,activity_y+2,screen.width,1),["Details","Save quoted answer"].iter().enumerate().map(|(i,n)|format!("{} [{n}]",if self.focus==Focus::Activity&&self.card_action%2==i{"›"}else{" "})).collect::<Vec<_>>().join(" "),base.fg(accent));}
         let separator_y = activity_y + activity_h;
         Self::draw_line(
             frame,
@@ -3633,7 +3655,15 @@ impl App {
     fn status_body(&self)->(String,String){
         let rows=self.queue_rows();
         let usage=self.coordinator_activity_lines().iter().map(|l|l.spans.iter().map(|s|s.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join("\n");
-        ("Status · current project".into(),format!("Project: {}\nConnection: {}\nSession: {}\nTopic: {}\n{}\nForeground coordinator: {}\nSteering pending/applying: {} · follow-ups queued: {}\n\n{}\n\n{}\nF7 opens queued inputs; E restores a pending input for editing.\n/interrupt stops the foreground call · /pause stops new dispatch.\nCtrl-Q leaves immediately; background work stays with the service.",
+        let service_issue = self.live.as_ref().map(|live| &live.service_attention)
+            .filter(|issue| issue.is_object()).map(|issue| format!("Project service · {}\n{}\n{}\n\n",
+                issue["status"].as_str().unwrap_or("Needs attention"),
+                issue["reason"].as_str().unwrap_or(""),
+                issue["operator_action"].as_str().unwrap_or(""))).unwrap_or_default();
+        let coordinator_issue = self.chat().filter(|chat| chat["status"] == "blocked")
+            .and_then(|chat| chat["reason"].as_str()).map(|reason| format!("Coordinator unavailable · {reason}\n\n"))
+            .unwrap_or_default();
+        ("Status · current project".into(),format!("{service_issue}{coordinator_issue}Project: {}\nConnection: {}\nSession: {}\nTopic: {}\n{}\nForeground coordinator: {}\nSteering pending/applying: {} · follow-ups queued: {}\n\n{}\n\n{}\nF7 opens queued inputs; E restores a pending input for editing.\n/interrupt stops the foreground call · /pause stops new dispatch.\nCtrl-Q leaves immediately; background work stays with the service.",
             self.live.as_ref().map_or("scripted fixture",|l|l.project.as_str()),self.journal.connection,
             self.live.as_ref().map_or("simulated",|l|l.phase.as_str()),self.selected_title(),
             self.model_header_label().unwrap_or_else(||"Model: not configured".into()),
@@ -4177,7 +4207,7 @@ mod tests {
             app.journal
                 .messages
                 .iter()
-                .filter(|m| App::visible_message(m))
+                .filter(|m| app.visible_message(m))
                 .count(),
             1
         );
@@ -4191,7 +4221,7 @@ mod tests {
             app.journal
                 .messages
                 .iter()
-                .filter(|m| App::visible_message(m))
+                .filter(|m| app.visible_message(m))
                 .count(),
             1
         );
@@ -5329,6 +5359,88 @@ mod tests {
         }
     }
     #[test]
+    fn everyday_status_follows_current_work_and_keeps_diagnostics_in_advanced() {
+        let mut app = worker_activity_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = json!({"version":1,"requests":[{"subject_id":"discussion","title":"Ledger"}]});
+        chat["turns"] = json!([{"subject_id":"discussion","status":"completed","runtime":{"model":"old-call"}}]);
+        chat["development"]["units"][1]["status"] = json!("integrated");
+        app.apply_event(&json!({"seq":500,"type":"development.cleanup_intent","task_id":"t-scope"}));
+        app.composer.area.insert_str("Unsent draft");
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut screen = |app: &mut App| {
+            terminal.draw(|frame| app.render(frame, Duration::ZERO)).unwrap();
+            terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect::<String>()
+        };
+        let working = screen(&mut app);
+        assert!(!app.wants_worker_activity());
+        assert!(working.contains("Worker · Python storage"), "{working}");
+        assert!(working.contains("No input needed"));
+        assert!(!working.contains("Tokens in") && !working.contains("development.cleanup_intent"));
+        assert!(!working.contains("Foreign worker"));
+        app.set_view_mode(true);
+        let details = screen(&mut app);
+        assert!(app.wants_worker_activity());
+        assert!(details.contains("Tokens in") && details.contains("development.cleanup_intent"));
+        app.set_view_mode(false);
+        let dev = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
+        dev["units"][0]["status"] = json!("submitted");
+        dev["workflows"][0]["pending"] = json!({"kind":"coordinate","operation_id":"coord"});
+        assert!(screen(&mut app).contains("Coordinator reviewing progress"));
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][0]["pending"] = json!({"kind":"check","operation_id":"checks"});
+        assert!(screen(&mut app).contains("Running project checks"));
+        app.journal.connection = "reconnecting".into();
+        let stale = screen(&mut app);
+        assert!(stale.contains("Reconnecting to project service") && !stale.contains("Running project checks"));
+        app.journal.connection = "connected".into();
+        let work = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][0];
+        work["status"] = json!("attention");
+        work["pending"] = Value::Null;
+        work["question"] = json!({"prompt":"Which format should the report use?"});
+        let question = screen(&mut app);
+        assert!(question.contains("Which format should the report use?") && question.contains("F9"));
+        assert!(!question.contains("No input needed"));
+        let work = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][0];
+        work["status"] = json!("delivered");
+        work["question"] = Value::Null;
+        work["main_branch"] = json!("main");
+        assert!(screen(&mut app).contains("Delivered to main"));
+        assert_eq!(app.composer.text(), "Unsent draft");
+        assert!(app.take_intent().is_none());
+    }
+
+    #[test]
+    fn everyday_status_uses_service_health_and_preserves_independent_work() {
+        let mut app = continuous_app();
+        let live = app.live.as_ref().unwrap();
+        let mut snapshot = json!({"session":{"phase":"running"},"tasks":live.tasks,"conversation":live.conversation});
+        snapshot["conversation"]["coordination"] = json!({"version":1});
+        snapshot["conversation"]["development"] = json!({
+            "workflows":[{"work_id":"t-scope","status":"running","pending":{"kind":"coordinate","operation_id":"old"},
+                "recovery":{"phase":"blocked","cause":"uncertain_execution","operation_id":"old"}}],
+            "units":[{"work_id":"t-scope","role":"review","status":"running","title":"Check export"}]});
+        snapshot["service_attention"] = json!({"status":"stopped","reason":"Could not open the task database","operator_action":"Inspect the project log"});
+        app.apply_snapshot(&snapshot);
+        let mut terminal = Terminal::new(TestBackend::new(60,24)).unwrap();
+        let mut screen = |app: &mut App| {
+            terminal.draw(|frame|app.render(frame,Duration::ZERO)).unwrap();
+            terminal.backend().buffer().content().iter().map(|cell|cell.symbol()).collect::<String>()
+        };
+        let stopped = screen(&mut app);
+        assert!(stopped.contains("Project scheduling stopped") && stopped.contains("/status"));
+        assert!(app.status_body().1.contains("Could not open the task database"));
+        snapshot["service_attention"] = Value::Null;
+        app.apply_snapshot(&snapshot);
+        let working = screen(&mut app);
+        assert!(working.contains("Waiting to confirm the last run") && working.contains("Reviewer · Check export"));
+        assert!(!working.contains("Coordinator reviewing progress"));
+        snapshot["session"]["phase"] = json!("paused");
+        app.apply_snapshot(&snapshot);
+        let paused = screen(&mut app);
+        assert!(paused.contains("/resume") && !paused.contains("Reviewer · Check export"));
+    }
+
+    #[test]
     fn blocked_workflow_shows_the_actual_question_and_keeps_the_draft() {
         let mut app = continuous_app();
         let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
@@ -5523,6 +5635,8 @@ mod tests {
     #[test]
     fn coordinator_usage_is_visible_and_scoped_without_inventing_account_quota() {
         let mut app = continuous_app();
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["coordination"] = json!({"version":1});
+        app.set_view_mode(true);
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["turns"] = json!([{
             "turn_id":"call-one","subject_id":"discussion","status":"completed",
             "runtime":{"provider":"custom-protocol","model":"model-outside-core","thinking":"high",
@@ -5547,7 +5661,7 @@ mod tests {
                 std::fs::write(std::path::Path::new(&dir).join(format!("coordinator-usage-{width}x{height}.txt")),display).unwrap();
             }
         }
-        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["coordination"] = json!({"version":1});
+        app.set_view_mode(false);
         app.conversation_subject="another-request".into();
         assert!(app.coordinator_activity_lines().is_empty(),"Another subject's usage must not appear in this conversation");
         app.conversation_subject="discussion".into();
@@ -5555,7 +5669,7 @@ mod tests {
         assert!(app.coordinator_activity_lines()[0].to_string().contains("Last observed"));
         app.journal.connection="connected".into();
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["turns"][0]["runtime"]["usage"] = json!({});
-        let text = app.conversation_text(100).lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        let (_, text) = app.status_body();
         assert!(text.contains("unknown") && !text.contains("$0.0000"));
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["turns"].as_array_mut().unwrap().insert(0,json!({
             "turn_id":"call-two","subject_id":"discussion","status":"reserved","runtime":null}));

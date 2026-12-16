@@ -26,10 +26,15 @@ screen. F9 reruns the saved commands after setup. An isolated project exercised
 failure, operator recheck and coordinator continuation on the same revision.
 See [check prerequisites](../ordinary-project-workflow.md#when-a-check-needs-a-system-dependency).
 
-Next, simplify everyday status in Simple view. Make it clear who is working,
-what they are doing, and whether the user needs to act. Keep diagnostics
-available in Advanced and Inspect. Then address coordinator model selection,
-profiles by work role, and the larger application trial.
+Simple view pins the open topic’s activity and required action above the
+composer. Advanced retains the detailed activity stream. Terminal checks cover
+assignment, coordinator, checks, question and delivery, plus reconnecting and
+a stopped scheduler. See [everyday status](../tui-controls.md).
+
+Next, simplify coordinator model selection. Start with the normal model picker
+and verify that the operator can tell which saved model and thinking level are
+active. Preserve explicit provider access decisions. Profiles by work role and
+the larger application trial follow.
 
 ## Workflow recovery checkpoint
 

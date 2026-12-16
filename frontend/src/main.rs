@@ -662,7 +662,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
                 }
             }
         }
-        if (app.modal==Modal::Worker || app.has_active_workers()) && operation_request_id.is_none() &&
+        if (app.modal==Modal::Worker || app.wants_worker_activity()) && operation_request_id.is_none() &&
             last_operation_fetch.elapsed()>=Duration::from_secs(1){
             if let Some(task_id)=app.live.as_ref().and_then(|live|live.tasks.get(app.journal.selected_task))
                 .and_then(|task|task["task_id"].as_str()){

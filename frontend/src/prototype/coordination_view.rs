@@ -39,6 +39,108 @@ impl App {
             .unwrap_or("Discussing")
             .into()
     }
+    fn simple_coordination_view(&self) -> bool {
+        self.coordination_mode() && !self.advanced_view
+    }
+
+    fn running_assignment_summary(&self) -> Option<String> {
+        let mut workers = self.active_workers().into_iter().filter(|unit|
+            !unit["recovery"].is_object() || unit["recovery"]["phase"] == "resolved");
+        workers.next().map(|unit| {
+            let role = if unit["role"] == "review" { "Reviewer" } else { "Worker" };
+            let title = unit["title"].as_str().or_else(|| unit["name"].as_str()).unwrap_or("Assignment in progress");
+            let others = workers.count();
+            if others == 0 { format!("{role} · {title}") }
+            else { format!("{role} + {others} more · {title}") }
+        })
+    }
+
+    /// The pinned summary describes the open topic. A saved call's usage or a
+    /// different topic's workers cannot establish current activity here.
+    fn everyday_status(&self, live: &LiveState) -> (String, String) {
+        let work = self.selected_development_workflow().unwrap_or(&Value::Null);
+        let recovery = &work["recovery"];
+        let no_input = "No input needed".to_owned();
+        match live.phase.as_str() {
+            "paused" => return ("Session paused".into(), "Use /resume when you’re ready to continue".into()),
+            "draining" | "exit-requested" => return ("Pausing the session".into(), "Waiting for work to settle".into()),
+            "running" => {}
+            _ => return ("Waiting for project status".into(), "You can keep drafting".into()),
+        }
+        match live.service_attention["status"].as_str() {
+            Some("stopped") => return ("Project scheduling stopped".into(), "Open /status for the cause and next step".into()),
+            Some("recovering") => return ("Project service recovering".into(), "Open /status for details".into()),
+            _ => {}
+        }
+
+        let foreground = self.foreground_coordinator();
+        let coordinator = if let Some(turn) = foreground {
+            Some(if turn["interrupt_requested"] == true || self.interrupt_pending.as_ref().is_some_and(|(id,_)| turn["turn_id"] == *id) {
+                "Stopping the coordinator"
+            } else { "Coordinator replying" })
+        } else if work["status"] == "running" && !Self::pending_operation_blocked(work) {
+            match work["pending"]["kind"].as_str() {
+                Some("coordinate") => Some("Coordinator reviewing progress"),
+                Some("check") => Some("Running project checks"),
+                _ => None,
+            }
+        } else { None };
+
+        let assignment = match work["status"].as_str() {
+            Some("running" | "attention") => self.running_assignment_summary(),
+            _ => None,
+        };
+        if work["provider_blocked"].is_object() {
+            return ("Provider setup needs attention".into(), "Open F3 to review the provider and request policy".into());
+        }
+        if recovery["decision_needed"] == true && recovery["phase"] != "resolved" {
+            return ("A decision is needed".into(), "Open /inspect to review the blocker".into());
+        }
+        if let Some(label) = coordinator {
+            return (label.into(), assignment.unwrap_or(no_input));
+        }
+        if recovery.is_object() && recovery["phase"] != "resolved" {
+            let headline = match recovery["cause"].as_str() {
+                Some("capacity") => "Waiting for provider capacity",
+                Some("uncertain_execution") => "Waiting to confirm the last run",
+                _ if recovery["scope"] == "assignment" => "An assignment is waiting",
+                _ => "Work is waiting to resume",
+            };
+            let detail = assignment.unwrap_or_else(|| "No decision requested · /inspect for details".into());
+            return (headline.into(), detail);
+        }
+        if let Some(label) = assignment {
+            return (label, "No input needed · F6 all tasks".into());
+        }
+
+        let queue = &live.conversation.as_ref().unwrap_or(&Value::Null)["continuous"]["queue"];
+        let has_message = |status: &str| queue.as_array().into_iter().flatten()
+            .any(|row| row["subject_id"] == self.conversation_subject && row["status"] == status);
+        if has_message("held") {
+            return ("A message is on hold".into(), "Open F7 to review it".into());
+        }
+        if has_message("queued") {
+            return ("Message queued for the coordinator".into(), no_input);
+        }
+        match work["status"].as_str() {
+            Some("delivered") => {
+                let headline = if work["delivery"]["kind"] == "github-pr" { "Pull request merged".into() }
+                    else if let Some(target) = work["delivery"]["target"].as_str().or(work["main_branch"].as_str()) {
+                        format!("Delivered to {target}")
+                    } else { "Work delivered".into() };
+                (headline, "You can start a follow-up in chat".into())
+            }
+            Some("cancelled") => ("Work cancelled".into(), "You can start a new request".into()),
+            Some("cancelling") => ("Stopping work".into(), "Waiting for active assignments to settle".into()),
+            Some("attention") => ("Work needs attention".into(), "Open /inspect for the blocker and next step".into()),
+            Some("initializing") => ("Preparing the project".into(), no_input),
+            Some("running") => ("Waiting for the next task step".into(), no_input),
+            _ if self.model_setup_needed() => ("Set up the coordinator".into(), "Open F3 to choose a model".into()),
+            _ if self.native_dialogue_blocked() => ("Coordinator unavailable".into(), "Open /status for the reason".into()),
+            _ => ("Ready for your message".into(), "Describe the work or ask the coordinator a question".into()),
+        }
+    }
+
     fn coordination_context(&self, source: &str) -> Value {
         serde_json::json!({"version":1,"subject_id":self.conversation_subject,"request_id":self.coordination_request().map(|r|r["request_id"].clone()),"card_id":self.coordination_card().map(|c|c["card_id"].clone()),"reply_to_question":self.pending_conversation_question().map(|q|serde_json::json!({"question_id":q["question_id"],"revision":q["scope"]["question_revision"]})),"candidate":self.development_workflow().filter(|w|w["candidate"]["presented"]==true).map(|w|serde_json::json!({"work_id":w["work_id"],"candidate_id":w["candidate"]["candidate_id"],"commit":w["candidate"]["commit"]})),"development_question":self.development_workflow().filter(|w|!w["question"].is_null()).map(|w|serde_json::json!({"work_id":w["work_id"],"revision":w["revision"],"question_sha256":waywr_backend::codec::canonical_sha256(&w["question"]).unwrap_or_default()})),"provider_card_id":self.coordination_request().map(|r|r["provider_grant"]["card_id"].clone()),"provenance":{"kind":source,"deliberate_submission":true}})
     }
@@ -162,7 +264,7 @@ impl App {
             .journal
             .messages
             .iter()
-            .filter(|m| Self::visible_message(m))
+            .filter(|m| self.visible_message(m))
         {
             let count = Paragraph::new(self.message_text(message, width))
                 .wrap(Wrap { trim: false })
@@ -475,6 +577,7 @@ impl App {
                     simulated: false,
                     source_sha256: String::new(),
                     activity: None,
+                    detail_only: false,
                 });
             }
         }
