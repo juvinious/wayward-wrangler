@@ -7,6 +7,7 @@ use std::{env,fs,io::{self,Write},os::unix::ffi::OsStrExt,path::{Component,Path,
     process::{Command,Stdio},thread,time::{Duration,Instant}};
 use waywr_backend::execution::{FileLock,random_token,read,write,write_bytes};
 
+mod moved;
 #[derive(Clone)]
 struct Ready {project:PathBuf,state:PathBuf,key:String,release:String,ipc:PathBuf,
     herdr:PathBuf,unit:String}
@@ -122,9 +123,15 @@ where F:Fn(&str)->io::Result<()> {
     if let Some(old)=projects.get(key){
         if old!=&entry{return Err(err("Project key has a different registered location; explicit rebind required"));}
     }
-    if !projects.contains_key(key) || !conflicts.is_empty(){
-        for old in conflicts{projects.remove(&old);}
-        projects.insert(key.into(),entry);
+    let entry_changed = !projects.contains_key(key) || !conflicts.is_empty();
+    for old in &conflicts { projects.remove(old); }
+    if entry_changed { projects.insert(key.into(),entry); }
+    let directory = moved::directory_identity(project)?;
+    if entry_changed || document["directory_ids"][key] != directory {
+        if let Some(ids) = document["directory_ids"].as_object_mut() {
+            for old in conflicts { ids.remove(&old); }
+        }
+        document["directory_ids"][key] = directory;
         write(&index,&document,false).map_err(err)?;
     }
     let marker=state.join("project-identity.json");
@@ -316,6 +323,10 @@ fn ensure_service(root:&Path,ready:&mut Ready)->io::Result<()> {
         if request_service(ready,"session.status",json!({})).is_ok(){return Ok(());}
         thread::sleep(Duration::from_millis(100));
     }
+    if let Ok(pending) = read(&ready.state.join("pending-location.json"))
+        && let Some(reason) = pending["error"].as_str() {
+        return Err(err(format!("Could not finish moving this project: {reason}")));
+    }
     Err(io::Error::new(io::ErrorKind::TimedOut,format!("Project service {} did not become ready; inspect its journal",ready.unit)))
 }
 fn prepare(root:&Path,manifest:&Value,args:&[String],setup:bool)->io::Result<Option<Ready>> {
@@ -331,6 +342,7 @@ fn prepare(root:&Path,manifest:&Value,args:&[String],setup:bool)->io::Result<Opt
     // Outside the replaceable state directory so renewal remains serialized
     // across its rename and a crash can resume the journal on the next launch.
     let _startup=FileLock::exclusive(&project.join(".waywr/startup.lock")).map_err(err)?;
+    moved::adopt_if_moved(&project,&state,args)?;
     super::rust_session::prepare(&project,&state,manifest)?;
     check_project_compatibility(root,manifest,&project,args)?;
     let config:toml::Value=toml::from_str(&fs::read_to_string(&configuration)?).map_err(err)?;

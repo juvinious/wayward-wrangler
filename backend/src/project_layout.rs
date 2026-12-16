@@ -168,6 +168,13 @@ pub fn relocate(project: &Path, key: &str) -> Result<Value, String> {
             ));
         }
     }
+    relocate_records(&state, &old, &new, &[old.join("state/history"), previous], &history)?;
+    j["phase"] = json!("references-repaired");
+    write(&journal, &j, false)?;
+    Ok(j)
+}
+
+fn relocate_records(state: &Path, old: &Path, new: &Path, history_sources: &[PathBuf], history: &Path) -> Result<(), String> {
     if state.join("state.sqlite").is_file() {
         let mut c = Connection::open(state.join("state.sqlite")).map_err(err)?;
         let tx = c.transaction().map_err(err)?;
@@ -200,13 +207,13 @@ pub fn relocate(project: &Path, key: &str) -> Result<Value, String> {
                 for field in ["worktree", "integration_worktree"] {
                     if let Some(relative) = v[field]
                         .as_str()
-                        .and_then(|p| Path::new(p).strip_prefix(&old).ok())
+                        .and_then(|p| Path::new(p).strip_prefix(old).ok())
                     {
                         v[field] = json!(new.join(relative));
                     }
                 }
                 tx.execute(
-                    "UPDATE development_records SET record_json=?1 WHERE kind=?2 AND id=?3",
+                    "UPDATE development_records SET record_json=?1 WHERE kind=?2 AND id=?3 AND record_json<>?1",
                     params![v.to_string(), kind, id],
                 )
                 .map_err(err)?;
@@ -227,16 +234,14 @@ pub fn relocate(project: &Path, key: &str) -> Result<Value, String> {
                 for field in ["log_path", "summary_path"] {
                     if let Some(path) = v[field].as_str() {
                         let path = Path::new(path);
-                        if let Ok(relative) = path
-                            .strip_prefix(old.join("state/history"))
-                            .or_else(|_| path.strip_prefix(&previous))
+                        if let Some(relative) = history_sources.iter().find_map(|source| path.strip_prefix(source).ok())
                         {
                             v[field] = json!(history.join(relative));
                         }
                     }
                 }
                 tx.execute(
-                    "UPDATE request_history_requests SET record_json=?1 WHERE request_id=?2",
+                    "UPDATE request_history_requests SET record_json=?1 WHERE request_id=?2 AND record_json<>?1",
                     params![v.to_string(), id],
                 )
                 .map_err(err)?;
@@ -244,10 +249,12 @@ pub fn relocate(project: &Path, key: &str) -> Result<Value, String> {
         }
         tx.commit().map_err(err)?;
     }
-    j["phase"] = json!("references-repaired");
-    write(&journal, &j, false)?;
-    Ok(j)
+    Ok(())
 }
+
+mod moved;
+pub use moved::finish_project_move;
+
 #[cfg(test)]
 mod tests {
     use super::*;

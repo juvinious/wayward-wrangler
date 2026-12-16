@@ -22,7 +22,7 @@ impl Drop for ReadPermit<'_>{fn drop(&mut self){self.0.fetch_sub(1,Ordering::Seq
 pub struct Config {pub project:PathBuf,pub state:PathBuf,pub key:String,pub release:String,
     pub ipc:PathBuf,pub herdr_socket:PathBuf,pub runner:PathBuf,pub frontend:PathBuf}
 pub struct Service {pub session:Session,pub config:Config,pub generation:u64,
-    writer:Arc<DbWriter>,shutting_down:AtomicBool,shutdown_signal:watch::Sender<bool>,
+    state_directory:fs::File,writer:Arc<DbWriter>,shutting_down:AtomicBool,shutdown_signal:watch::Sender<bool>,
     dispatch_gate:Mutex<()>,attach_gate:Mutex<()>,output_reads:AtomicUsize,host:bool,conversation:bool}
 
 fn frame(kind:&str,id:&str,body:Value)->Value{json!({"v":1,"kind":kind,"request_id":id,"body":body})}
@@ -113,6 +113,11 @@ fn compatible_frontend(executable:&Path)->Result<bool,String>{
 }
 
 impl Service {
+    fn state_at_registered_path(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.state_directory.metadata().ok().zip(fs::metadata(&self.config.state).ok())
+            .is_some_and(|(opened, current)| opened.dev() == current.dev() && opened.ino() == current.ino())
+    }
     fn write_dispatch_phase(&self,phase:&Value)->Result<(),String>{
         if !self.host{return Ok(());}
         let path=self.session.workflow.state.join("supervision/fence.lock");
@@ -147,7 +152,8 @@ impl Service {
         let owner=session.workflow.state.join("supervision/owner.json");
         let generation=if owner.exists(){read(&owner)?["generation"].as_u64().ok_or("invalid owner generation")?+1}else{1};
         let (shutdown_signal,_)=watch::channel(false);
-        Ok(Self{session,config,generation,writer,shutting_down:AtomicBool::new(false),
+        let state_directory=fs::File::open(&config.state).map_err(|e|e.to_string())?;
+        Ok(Self{session,config,generation,state_directory,writer,shutting_down:AtomicBool::new(false),
             shutdown_signal,dispatch_gate:Mutex::new(()),attach_gate:Mutex::new(()),
             output_reads:AtomicUsize::new(0),host,conversation})
     }
@@ -174,6 +180,7 @@ impl Service {
         let service=self.clone();
         let (_owner,std_listener)=tokio::task::spawn_blocking(move||->Result<_,String>{
             let owner=FileLock::exclusive(&service.session.workflow.state.join("session/service.lock"))?;
+            crate::project_layout::finish_project_move(&service.session.project,&service.config.state,&service.config.key)?;
             service.publish_owner()?;
             if service.conversation{service.session.conversation_retire_stranded_mock()?;}
             let parent=service.config.ipc.parent().ok_or("IPC socket has no parent")?;
@@ -299,6 +306,14 @@ impl Service {
     }
     fn dispatch(&self,request:&Value,pid:u32)->Result<(String,Value),String>{
         let kind=request["kind"].as_str().ok_or("missing request kind")?;
+        if kind=="session.location" {
+            use std::os::unix::fs::MetadataExt;
+            let state=self.state_directory.metadata().map_err(|e|e.to_string())?;
+            return Ok(("session.location_result".into(),json!({"key":self.session.key,"device":state.dev(),"inode":state.ino()})));
+        }
+        if !self.state_at_registered_path() {
+            return Ok(("error".into(),json!({"code":"project_moved","message":"Project moved. Open Waywr in the new folder."})));
+        }
         let body=&request["body"];
         let result=(||->Result<(&str,Value),String>{match kind{
             "snapshot"=>{
@@ -369,7 +384,7 @@ impl Service {
     }
     fn dispatch_view(&self,request:&Value,grant:&Value)->Result<(String,Value),String>{
         let body=&request["body"];
-        if request["kind"]!="operation.output.read" ||
+        if !self.state_at_registered_path() || request["kind"]!="operation.output.read" ||
             body["task_id"]!=grant["task_id"] || body["stage"]!=grant["stage"] ||
             body["attempt_id"]!=grant["attempt_id"]{
             return Ok(("error".into(),json!({"code":"read_only_scope",
@@ -1847,19 +1862,21 @@ mod tests {
 impl Service {
     async fn project_history_async(self:Arc<Self>){
         let mut projected_revision=None;
-        while !self.shutting_down.load(Ordering::SeqCst){let service=self.clone();let previous=projected_revision.clone();
+        while !self.shutting_down.load(Ordering::SeqCst){if !self.state_at_registered_path(){time::sleep(Duration::from_millis(500)).await;continue;}
+            let service=self.clone();let previous=projected_revision.clone();
             let result=tokio::task::spawn_blocking(move||->Result<Option<u64>,String>{let revision=service.session.current_revision()?;if previous==Some(revision){return Ok(previous)}
                 let pending=crate::request_history::project(&service.session)?;Ok(if pending{None}else{Some(revision)})
             }).await;
-            match result {Ok(Ok(revision))=>projected_revision=revision,other=>{let path=self.session.workflow.state.join("history/projection-attention.json");let body=json!({"status":"attention","reason":format!("{other:?}"),"action":"Committed source events remain saved; preserve and reconcile the history projection"});let _=tokio::task::spawn_blocking(move||{if read(&path).ok().as_ref()!=Some(&body){let _=write(&path,&body,false);}}).await;}}
+            match result {Ok(Ok(revision))=>projected_revision=revision,other if self.state_at_registered_path()=>{let path=self.session.workflow.state.join("history/projection-attention.json");let body=json!({"status":"attention","reason":format!("{other:?}"),"action":"Committed source events remain saved; preserve and reconcile the history projection"});let _=tokio::task::spawn_blocking(move||{if read(&path).ok().as_ref()!=Some(&body){let _=write(&path,&body,false);}}).await;},_=>{}}
             time::sleep(Duration::from_millis(500)).await;
         }
-        let service=self.clone();let _=tokio::task::spawn_blocking(move||crate::request_history::project(&service.session)).await;
+        if self.state_at_registered_path(){let service=self.clone();let _=tokio::task::spawn_blocking(move||crate::request_history::project(&service.session)).await;}
     }
     async fn schedule_async(self:Arc<Self>){
         let mut failures=0u8;
         while !self.shutting_down.load(Ordering::SeqCst){
             let service=self.clone();
+            if !self.state_at_registered_path(){time::sleep(Duration::from_millis(250)).await;continue;}
             let result=tokio::task::spawn_blocking(move||service.tick()).await
                 .unwrap_or_else(|error|Err(format!("Project scheduler task failed: {error}")));
             match result{
@@ -1868,6 +1885,7 @@ impl Service {
                     failures=0;
                 }
                 Err(error)=>{
+                    if !self.state_at_registered_path(){continue;}
                     failures=failures.saturating_add(1).min(3);
                     let service=self.clone();
                     let _=tokio::task::spawn_blocking(move||{

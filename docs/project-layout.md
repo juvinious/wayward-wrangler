@@ -11,6 +11,24 @@ SHA-256 and request ID remain inside the history. Saved legacy paths are unchang
 Explicit external state selections retain their selected history root.
 Init creates no request, task sequence, mock profile or execution approval.
 
+## Moving a project folder
+
+Close the project view when work is idle, move the entire directory including
+`.git` and `.waywr`, and run `waywr` in the new folder. For a same-filesystem
+rename with project-local state, startup checks the registered identity and
+consults the running service. It restarts the verified idle owner at the new
+path. If the service was stopped, a directory identity saved on an earlier open
+lets Waywr recognize the move.
+
+During startup the coordinator service repairs its linked Git worktrees and
+updates the working paths used for request history and development. Dirty files
+and historical approval and receipt contents survive the move. A separate copy,
+external state directory, or unresolved execution requires separate attention.
+A project last opened by an older build can be recognized through its running
+service. For a planned offline move, open it with the current build once first.
+
+## Session compatibility
+
 A canonical project's legacy `.waywr/release.json` is retained metadata. Normal
 opening checks project identity, supported storage/semantic contracts and current
 bundle integrity; it does not require or execute the recorded old build. A
