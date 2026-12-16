@@ -4,6 +4,33 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Use `/roles` to mix coordinator, worker and reviewer profiles and set **Max workers**. The default is two. Simple plan review shows the team and limit, and F6 shows the models used on assignments.
+
+- In Simple view, `/model` switches the coordinator model and thinking level in one review. `/thinking` changes the level alone. The header shows which model is active while a switch waits.
+
+- Simple view shows who is working on the current request, when checks are running, and when you need to act. Open `/status` for call usage or switch to Advanced for detailed activity.
+
+- When a combined check reports a missing tool or build package, Waywr names it on the main screen. After setup, choose **Run checks again** in F9 to continue.
+
+- Local delivery preserves unrelated untracked files. When a local file blocks delivery, the main screen names it and explains what to do. F9 opens the full instructions. Delivery resumes automatically once the checkout is ready.
+
+- Open a renamed project folder directly. Waywr verifies the idle owner, reconnects from the new location and repairs linked worktrees. Coordinators and workers can use prior check output and continue from saved evidence in the new folder.
+
+- Opening a project now waits briefly when background work holds the project lock, then attaches automatically.
+
+- Review a ready plan in Simple view, approve it directly, or ask the coordinator for changes. Choose Advanced with `/mode` for the detailed workflow.
+
+- Coordinators and reviewers can read long request histories, diffs and check output in pages. Repeated attention notices take one entry in model history.
+
+- When a coordinator request ends locally without a usable reply, F9 offers one **Retry coordinator** action. Submitted work and the chat draft are preserved.
+
+- Reopening a project can recover a finished coordinator response whose runner exited before recording its receipt. Waywr verifies the saved response without repeating the model call.
+
+- Finishing a coordinator call now waits for a busy project lock to record its result. The TUI stops the timer for a blocked operation and shows when a coordinator result is unconfirmed.
+
+- Approve a follow-up plan in the same conversation after delivery. Reopening a project also restores approval for follow-ups saved against completed work by earlier builds.
+- F9 opens a selectable inbox for the current topic. Read the details or answer a specific coordinator question while keeping your chat draft.
+
 ## [0.1.0] - 2026-12-15
 
 - Open a project in the terminal, approve a plan, and follow delegated work through review, checks and local delivery.

@@ -1,32 +1,83 @@
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestKind {
+    Retry,
+    Recheck,
+    DeliveryFiles,
+    Reply,
+    Question,
+    Setup,
+    Plan,
+    Provider,
+    Candidate,
+}
+
+#[derive(Clone, PartialEq)]
+struct RequestKey(RequestKind, Value);
+
 struct PendingAction<'a> {
+    key: RequestKey,
     title: &'static str,
     description: &'a str,
     instruction: &'static str,
     reason: Option<&'a str>,
 }
 
-impl App {
-    fn blocking_question(&self) -> Option<&Value> {
-        let work = self.selected_development_workflow()?;
-        let question = &work["question"];
-        (work["status"] == "attention"
-            && question["prompt"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty()))
-        .then_some(question)
+impl PendingAction<'_> {
+    fn shows_attention_banner(&self) -> bool {
+        matches!(
+            self.key.0,
+            RequestKind::DeliveryFiles | RequestKind::Recheck | RequestKind::Retry | RequestKind::Reply
+                | RequestKind::Question
+                | RequestKind::Provider
+                | RequestKind::Candidate
+        )
     }
+}
 
+impl App {
     fn pending_actions(&self) -> Vec<PendingAction<'_>> {
         let mut actions = Vec::new();
         if !self.development_mode() {
             return actions;
         }
-        if let Some(q) = self.blocking_question() {
+        let work = self.selected_development_workflow();
+        if let Some(work) = work
+            && work["status"] == "attention"
+            && let Some(prompt) = work["question"]["prompt"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+        {
+            let (kind, title, instruction, answer) = match work["question"]["kind"].as_str() {
+                Some("coordinator_retry") => (RequestKind::Retry, "Retry coordinator", "Enter requests one fresh decision.", Some("retry")),
+                Some("check_prerequisite") => (RequestKind::Recheck, "Run checks again", "Press Enter after setup to rerun the saved checks.", Some("recheck")),
+                _ => (RequestKind::Reply, "Coordinator asks", "Press Enter to write a reply.", None),
+            };
+            let payload = if let Some(text) = answer {
+                serde_json::json!({"work_id":work["work_id"],"revision":work["revision"],"coordination_version":1,
+                    "question_sha256":waywr_backend::codec::canonical_sha256(&work["question"]).unwrap_or_default(),"text":text})
+            } else {
+                serde_json::json!([work["work_id"], work["revision"]])
+            };
             actions.push(PendingAction {
-                title: "Coordinator asks",
-                description: q["prompt"].as_str().unwrap(),
-                reason: q["reason"].as_str(),
-                instruction: "Press Enter to write a reply.",
+                key: RequestKey(kind, payload),
+                title,
+                description: prompt,
+                reason: work["question"]["reason"].as_str(),
+                instruction,
+            });
+        }
+        if let Some(work) = work
+            && !matches!(work["status"].as_str(), Some("delivered" | "cancelled"))
+            && work["recovery"]["cause"] == "delivery_checkout"
+            && work["recovery"]["phase"] == "waiting"
+            && let Some(detail) = work["recovery"]["detail"].as_str()
+        {
+            actions.push(PendingAction {
+                key: RequestKey(RequestKind::DeliveryFiles, serde_json::json!([work["work_id"], work["recovery"]["recovery_id"]])),
+                title: "Finish local delivery",
+                description: detail,
+                reason: None,
+                instruction: "Waywr rechecks automatically and continues when the checkout is ready.",
             });
         }
         for q in self
@@ -43,23 +94,38 @@ impl App {
             })
         {
             actions.push(PendingAction {
+                key: RequestKey(RequestKind::Question, Self::question_key(q)),
                 title: "Planning question",
                 description: q["prompt"]
                     .as_str()
                     .unwrap_or("The coordinator has a question."),
-                reason: None,
-                instruction: "Use /answer to review and answer.",
+                reason: q["scope"]["rationale"].as_str(),
+                instruction: "Choose an answer or write your own.",
             });
         }
         if self.proposal_needs_setup() {
             actions.push(PendingAction {
+                key: RequestKey(
+                    RequestKind::Setup,
+                    self.coordination_request()
+                        .map(|r| r["request_id"].clone())
+                        .unwrap_or_default(),
+                ),
                 title: "Choose project settings",
                 description: "The plan needs a starting point and branch.",
                 reason: None,
-                instruction: "Press Esc, then F5 for project setup.",
+                instruction: "Review the starting files and target branch in project settings.",
             });
         } else if let Some(card) = self.coordination_card() {
-            actions.push(PendingAction { title: "Review the plan", description: card["proposal"]["title"].as_str().unwrap_or("Your plan is ready."), reason: None, instruction: "Use /plan to read the proposal. Reply in chat to approve or request changes." });
+            actions.push(PendingAction {
+                key: RequestKey(RequestKind::Plan, card["card_id"].clone()),
+                title: "Review the plan",
+                description: card["proposal"]["title"]
+                    .as_str()
+                    .unwrap_or("Your plan is ready."),
+                reason: None,
+                instruction: "Read the plan, then approve it or request changes.",
+            });
         }
         if let Some(grant) = self
             .coordination_request()
@@ -67,7 +133,8 @@ impl App {
             .filter(|g| g.is_object())
         {
             actions.push(PendingAction {
-                title: "Provider access requested",
+                key: RequestKey(RequestKind::Provider, grant["card_id"].clone()),
+                title: "Review provider access",
                 description: grant["explanation"]
                     .as_str()
                     .unwrap_or("A task needs access to a provider."),
@@ -75,17 +142,19 @@ impl App {
                 instruction: "Review the provider and role in the chat request.",
             });
         }
-        if let Some(work) = self.selected_development_workflow()
+        if let Some(work) = work
             && (work["candidate"]["requires_handoff"] == true
                 || work["candidate"]["state"] == "validating")
             && work["candidate"]["validation"]["accepted"] != true
             && !matches!(work["status"].as_str(), Some("delivered" | "cancelled"))
         {
             actions.push(PendingAction {
-                title: "Validate the candidate",
-                description: work["candidate"]["commit"]
-                    .as_str()
-                    .unwrap_or("Candidate ready for review."),
+                key: RequestKey(
+                    RequestKind::Candidate,
+                    work["candidate"]["candidate_id"].clone(),
+                ),
+                title: "Review the finished work",
+                description: "Check the finished work and report the result.",
                 reason: None,
                 instruction: "Follow the candidate instructions in chat and report the result.",
             });
@@ -93,24 +162,246 @@ impl App {
         actions
     }
 
+    fn question_key(q: &Value) -> Value {
+        serde_json::json!({"question_id":q["question_id"], "revision":q["scope"]["question_revision"]})
+    }
+
     fn actions_body(&self) -> (String, String) {
         let actions = self.pending_actions();
-        let title = format!("Pending actions · current request ({})", actions.len());
+        let title = format!("Inbox · current request ({})", actions.len());
         if actions.is_empty() {
             return (title, "No pending actions for this request.".into());
         }
-        let mut sections = Vec::new();
-        for action in actions {
-            let mut section = format!("{}\n{}", action.title, action.description);
-            if let Some(reason) = action
-                .reason
-                .filter(|s| !s.trim().is_empty() && *s != action.description)
-            {
-                section.push_str(&format!("\n\n{reason}"));
+        if self.inbox_details {
+            let Some(a) = actions
+                .iter()
+                .find(|a| Some(&a.key) == self.inbox_selection.as_ref())
+            else {
+                return (
+                    title,
+                    "This request changed. Press Esc to return to the inbox.".into(),
+                );
+            };
+            let mut body = match a.key.0 {
+                RequestKind::Provider => Self::provider_grant_text(
+                    &self.coordination_request().unwrap()["provider_grant"],
+                ),
+                RequestKind::Candidate => self.development_view()["candidates"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|card| card["candidate_id"] == a.key.1)
+                    .map(Self::candidate_text)
+                    .unwrap_or_else(|| "Review the candidate instructions in chat.".into()),
+                RequestKind::Plan => Self::proposal_card_text(self.coordination_card().unwrap()),
+                _ => a.description.into(),
+            };
+            if let Some(reason) = a.reason.filter(|r| !r.is_empty() && *r != a.description) {
+                body.push_str("\n\n");
+                body.push_str(reason);
             }
-            section.push_str(&format!("\n\n{}", action.instruction));
-            sections.push(section);
+            body.push_str("\n\n");
+            body.push_str(a.instruction);
+            return (a.title.into(), body);
         }
-        (title, sections.join("\n\n"))
+        let rows = actions
+            .iter()
+            .map(|a| {
+                let preview = a.description.trim().lines().next().unwrap_or("");
+                format!("{} · {preview}", a.title)
+            })
+            .collect::<Vec<_>>();
+        (title, rows.join("\n"))
+    }
+
+    fn inbox_controls(&self) -> &'static str {
+        let actions = self.pending_actions();
+        if actions.is_empty() {
+            return "Esc close";
+        }
+        let Some(selected) = actions
+            .iter()
+            .find(|a| Some(&a.key) == self.inbox_selection.as_ref())
+        else {
+            return if self.inbox_details {
+                "Request changed · Esc inbox"
+            } else {
+                "Requests updated · ↑/↓ select · Esc close"
+            };
+        };
+        match (selected.key.0, self.inbox_details) {
+            (RequestKind::Recheck, false) => "↑/↓ select · Enter rerun checks · D details · Esc close",
+            (RequestKind::Recheck, true) => "Enter rerun checks · Esc inbox",
+            (RequestKind::Retry, false) => "↑/↓ select · Enter retry · D details · Esc close",
+            (RequestKind::Retry, true) => "Enter retry · Esc inbox",
+            (_, false) => "↑/↓ select · Enter open · D details · Esc close",
+            (RequestKind::DeliveryFiles, true) => "↑/↓ scroll · Esc inbox",
+            (RequestKind::Reply | RequestKind::Question, true) => "↑/↓ scroll · Enter answer · Esc inbox",
+            (RequestKind::Setup, true) => "↑/↓ scroll · Enter settings · Esc inbox",
+            (RequestKind::Plan, true) => "↑/↓ scroll · Enter review plan · Esc inbox",
+            (RequestKind::Candidate | RequestKind::Provider, true) => "↑/↓ scroll · Enter reply in chat · Esc inbox",
+        }
+    }
+
+    fn inbox_question_body(&self) -> (String, String) {
+        let Some(q) = self
+            .pending_conversation_question()
+            .filter(|q| Some(Self::question_key(q)) == self.question_modal_key)
+        else {
+            return (
+                "Question changed".into(),
+                "Return to the inbox to see what still needs an answer.".into(),
+            );
+        };
+        let mut rows = vec![
+            q["prompt"]
+                .as_str()
+                .unwrap_or("Your answer is needed.")
+                .to_owned(),
+            String::new(),
+        ];
+        let options = q["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        for (i, option) in options
+            .chain(std::iter::once("Write an answer"))
+            .enumerate()
+        {
+            rows.push(format!(
+                "{} {}",
+                if self.question_choice == Some(i) {
+                    "›"
+                } else {
+                    " "
+                },
+                option
+            ));
+        }
+        if self.question_choice == Some(q["options"].as_array().map_or(0, Vec::len)) {
+            rows.push(self.question_text.clone());
+        }
+        ("Answer the coordinator".into(), rows.join("\n"))
+    }
+
+    fn scroll_to_inbox_answer(&mut self) {
+        let Some(index) = self.question_choice else {
+            return;
+        };
+        let Some(q) = self.pending_conversation_question() else {
+            return;
+        };
+        let width = self.modal_rect.width.saturating_sub(2).max(1);
+        let height = self.modal_rect.height.saturating_sub(4).max(1);
+        let prompt = q["prompt"].as_str().unwrap_or("");
+        let options = q["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(index)
+            .filter_map(Value::as_str)
+            .map(|s| format!("  {s}"))
+            .collect::<Vec<_>>();
+        let preceding = format!("{prompt}\n\n{}", options.join("\n"));
+        let lines = Paragraph::new(Self::safe(&preceding))
+            .wrap(Wrap { trim: false })
+            .line_count(width);
+        self.modal_scroll = lines
+            .saturating_add(2)
+            .saturating_sub(height as usize)
+            .min(u16::MAX as usize) as u16;
+    }
+
+    fn inbox_key(&mut self, key: KeyEvent) {
+        let actions = self.pending_actions();
+        let selected = actions
+            .iter()
+            .position(|a| Some(&a.key) == self.inbox_selection.as_ref());
+        let last = actions.len().saturating_sub(1);
+        let step = self.modal_rect.height.saturating_sub(4).max(1) as usize;
+        if !self.inbox_details {
+            let next = match key.code {
+                KeyCode::Up | KeyCode::BackTab => Some(selected.unwrap_or(1).saturating_sub(1)),
+                KeyCode::Down | KeyCode::Tab => Some(selected.map_or(0, |i| i + 1).min(last)),
+                KeyCode::PageUp => Some(selected.unwrap_or(0).saturating_sub(step)),
+                KeyCode::PageDown => Some((selected.unwrap_or(0) + step).min(last)),
+                KeyCode::Home => Some(0),
+                KeyCode::End => Some(last),
+                _ => None,
+            };
+            if let Some(i) = next {
+                self.inbox_selection = actions.get(i).map(|a| a.key.clone());
+                self.mark();
+                return;
+            }
+        }
+        match key.code {
+            KeyCode::Esc if self.inbox_details => self.inbox_details = false,
+            KeyCode::Esc => self.modal = Modal::None,
+            KeyCode::Char('d' | 'D') if selected.is_some() => {
+                self.inbox_details = !self.inbox_details
+            }
+            KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                let Some(i) = selected else { return };
+                let key = actions[i].key.clone();
+                match key.0 {
+                    RequestKind::DeliveryFiles => self.inbox_details = true,
+                    RequestKind::Recheck | RequestKind::Retry => {
+                        self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"development.reply","payload":key.1})));
+                        self.modal = Modal::None;
+                    }
+                    RequestKind::Question => {
+                        self.open(Modal::Question);
+                        self.scroll_to_inbox_answer();
+                        return;
+                    }
+                    RequestKind::Reply => {
+                        self.modal = Modal::None;
+                        self.set_target(Target::ReplyFirst);
+                        if self.coordination_mode() && self.composer.text().is_empty() {
+                            self.draft_reply = Some(self.coordination_context("inbox"));
+                        }
+                    }
+                    RequestKind::Setup => {
+                        self.open(Modal::Settings);
+                        self.provider_section = 6;
+                        self.provider_row = 0;
+                    }
+                    RequestKind::Plan => {
+                        if self.simple_plan_ready() { self.open_plan_review(); } else if self.select_conversation_scope() {
+                            self.scope_open();
+                        } else {
+                            self.inbox_details = true;
+                        }
+                    }
+                    RequestKind::Candidate | RequestKind::Provider if !self.inbox_details => {
+                        self.inbox_details = true
+                    }
+                    RequestKind::Candidate | RequestKind::Provider => {
+                        let seq = match key.0 {
+                            RequestKind::Candidate => self.development_view()["candidates"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .find(|c| c["candidate_id"] == key.1)
+                                .and_then(|c| c["event_seq"].as_u64()),
+                            _ => self
+                                .coordination_request()
+                                .and_then(|r| r["provider_grant"]["event_seq"].as_u64()),
+                        };
+                        if let Some(seq) = seq {
+                            self.journal.scroll_anchor_seq = Some(seq);
+                            self.journal.scroll_anchor_line = 0;
+                        }
+                        self.modal = Modal::None;
+                        self.set_target(Target::Coordinator);
+                    }
+                }
+            }
+            _ => return,
+        }
+        self.modal_scroll = 0;
+        self.mark();
     }
 }

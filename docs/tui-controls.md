@@ -16,8 +16,15 @@ and execution approvals. Browsing never grants authority or executes work.
 | Existing task, queue, question and history lists | Up/Down selects a row. Actions remain in their own action row. Page keys scroll displayed content. |
 | Mouse wheel | Over conversation: scroll three lines per notch, keep the reading anchor through new output, and return to following latest at the bottom. Over a popup: scroll its content; provider/model pickers move their highlight without applying. Outside those regions: ignore. Focus, composer text and actions are unchanged. |
 | Main composer | Up/Down moves within multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter inserts a newline; F2 is the fallback. Enter sends idle input or steers an active coordinator; Alt+Enter queues a follow-up. Ctrl-C/Esc clears nonempty input or interrupts with empty input. Tab/Shift-Tab changes focus. |
-| Pending actions | F9 or `/actions` opens the current request’s questions, setup, approvals and required candidate validation. The toolbar shows the pending count. Scroll for full text. When a development question is waiting, Enter opens its reply composer. Esc returns to chat. |
-| Plan decision | For a new project, F5 selects the displayed starting files and branch. Once the plan is ready, type `approve this plan` or describe a change. Tab from the composer focuses the choices. Left/Right selects and Enter applies. Details opens the full plan. |
+| Request inbox | F9 or `/actions` opens pending requests for the current topic. Up/Down, Tab/Shift-Tab or the wheel selects a row. Page keys move a page, Home/End selects the first/last request. Enter opens the selection. D shows its full text and reason. Esc backs out. |
+| Missing check dependency | The main screen names the dependency and blocked command. After setup, press F9, select **Run checks again**, and press Enter. D opens details. |
+| Local delivery | When local edits block delivery, the main screen names the file. Press F9, select **Finish local delivery**, and press Enter to read the instructions. Waywr rechecks the checkout automatically. |
+| Answer from the inbox | For a planning question, Up/Down selects an option or “Write an answer”. Enter submits and Esc returns to the inbox. For **Retry coordinator**, Enter requests one fresh decision. For a free-text workflow question, type in the separate reply composer and press Enter. Opening a request leaves the chat draft in place. |
+| Plan review (Simple, default) | A ready plan opens when the composer is idle. ↑/↓ and page keys scroll. ←/→ or Tab/Shift-Tab selects Approve, Request changes, or Advanced. Enter applies the choice. Typing from the review also starts a change request. In Request changes, Enter sends the note and Ctrl-J inserts a line break. Esc returns one level. Reopen the review from F9 or `/plan`. |
+| Team profiles | `/roles` or F3 → 2 Roles. ↑/↓ selects a role or Max workers. On a role, ←/→ browses profiles, Space toggles availability, and Enter sets the default. On Max workers, ←/→ selects a limit. S saves. |
+| Everyday status (Simple) | Above the composer, follow the current topic’s coordinator, worker or reviewer assignment, checks and delivery. Requests that need an answer appear here with their controls. F6 lists all tasks. Use `/status` for call usage and service errors, or `/inspect` for workflow history. |
+| View mode | `/mode` opens the project’s view picker. ↑/↓ chooses Simple or Advanced and Enter saves it. `/mode simple` and `/mode advanced` select directly. |
+| Plan decision (Advanced) | F5 selects starting files and branch for a new project. Once a plan is ready, type `approve this plan` or describe a change. Tab focuses inline choices. Left/Right selects and Enter applies. Details opens the full scope editor and policy. |
 | Conversation queue | F7 opens pending/applied steering and queued/held follow-ups. Up/Down selects; E withdraws/restores a pending input for editing. Applied/claimed inputs cannot be edited. Restore never sends. |
 | Provider sign-in | /login or F3 G. Up/Down and Enter choose a provider/method or SDK choice. Private single-line editor for keys/codes. Ctrl-B reopens the browser URL; PageUp/PageDown scrolls details. Esc backs out/cancels; Ctrl-Q still leaves. Draft/history never receives credential input. |
 | Leave | Ctrl-Q from any overlay/editor; Ctrl-D with empty input; `/detach`, `/exit`, `/quit`. Save local draft and leave immediately without confirmation or settlement wait, including disconnected state. |
@@ -41,6 +48,11 @@ there, leaving the message unsent until the user presses Enter again.
 
 ## Settings and model selection
 
+In Simple view, `/model` opens the coordinator picker. Choose a model, choose
+a thinking level if offered, then press Enter on **Use model and share project
+context**. `/thinking` starts with the active model’s levels. Esc backs up one
+step. The header shows the active model and level, plus any pending switch.
+
 F3 opens settings. Sections1–7 select Profiles, Roles, Fallback, Switch, Tasks,
 Policy and Project. S saves the current preferences/project draft, L reloads,
 R refreshes the selected profile’s provider catalog in the background. In the picker, Ctrl-R refreshes the provider being browsed and preserves the search. Section changes reset content scrolling.
@@ -54,13 +66,13 @@ Provider results include registered providers with zero catalog models; a zero-r
 
 The Thinking field opens levels supplied by the selected model's runtime
 metadata, using the same picker controls. F3 pins draft and active model/level
-labels; the main header shows the saved coordinator choice first and any different
+labels. In Advanced view the main header shows the saved coordinator choice first and any different
 active binding with its readiness state. Choosing or saving a different
 level does not switch the active coordinator or expand its context grant.
 
 The full filtered catalog is navigable; only the visible viewport is rendered.
 Counters distinguish total matches from the highlighted position. Selecting a
-model changes the draft only. S saves the profile. Press A in Profiles to use the saved model for the
+model from F3 changes the draft only. S saves the profile. Press A in Profiles to use the saved model for the
 coordinator and share the selected project context. In section 4 Switch, Enter
 applies the selected saved model. The switch waits for the current turn by
 default. I changes the timing and C cancels a pending switch. Section 6

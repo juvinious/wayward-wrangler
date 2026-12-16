@@ -653,9 +653,8 @@ impl Session {
         // Read immutable evidence outside the writer transaction; a duplicate
         // completed result reuses the same immutable exchange, never a model call.
         let exchange=if let Some(Action::RetrieveEvidence{requests})=&parsed.action{
-            let file=std::path::Path::new(packet["evidence_index"]["manifest_file"].as_str().ok_or("Missing frozen evidence manifest")?);
+            let file=crate::project_layout::references::evidence_file(self,packet["evidence_index"]["manifest_file"].as_str().ok_or("Missing frozen evidence manifest")?)?;
             let parent=file.parent().ok_or("Invalid evidence manifest")?;
-            if !parent.canonicalize().map_err(|e|e.to_string())?.starts_with(self.workflow.state.canonicalize().map_err(|e|e.to_string())?){return Err("Evidence manifest leaves project state".into())}
             let prior=json!({"delivered":packet["evidence_receipts"],"unresolved_findings":packet["working_summary"]["unresolved_findings"],"scope_base":packet["scope_base"],"requirement_generation":packet["requirement_generation"]});
             Some(crate::development_context::retrieve(self,parent,&packet,requests,&prior,&parsed.assistant_text,&json!([]))?)
         }else{None};
@@ -812,8 +811,9 @@ impl Session {
                         tx.execute("INSERT INTO conversation_turns(turn_id,schema_version,project_key,message_id,binding_generation,status,intent) VALUES(?1,1,?2,?3,?4,'queued','discussion')",params![next,self.key,message,generation]).map_err(|e|e.to_string())?;
                         tx.execute("INSERT INTO dialogue_inputs(turn_id,subject_id,request_revision) VALUES(?1,?2,0)",params![next,subject]).map_err(|e|e.to_string())?;
                         crate::coordination::save_turn_context(&tx,&next,&json!({"version":1,"subject_id":subject,"intent_kind":"evidence_continuation","source_turn":turn}))?;
-                        let file=std::path::Path::new(packet["evidence_index"]["manifest_file"].as_str().unwrap()).parent().unwrap();
-                        let record=json!({"work_id":target,"request_id":packet["request_id"],"subject_id":subject,"evidence_context":crate::development_context::reference(file,exchange)?});
+                        let manifest=crate::project_layout::references::evidence_file(self,packet["evidence_index"]["manifest_file"].as_str().unwrap())?;
+                        let file=manifest.parent().ok_or("Missing manifest directory")?;
+                        let record=json!({"work_id":target,"request_id":packet["request_id"],"subject_id":subject,"evidence_context":crate::development_context::reference(self,file,exchange)?});
                         tx.execute("INSERT INTO development_records(kind,id,work_id,record_json) VALUES('discussion_context',?1,?2,?3) ON CONFLICT(kind,id) DO UPDATE SET record_json=excluded.record_json",params![subject,target,encode(&record)?]).map_err(|e|e.to_string())?;
                         tx.execute("UPDATE conversation_actions SET status='applied' WHERE action_id=?1",[&action_id]).map_err(|e|e.to_string())?;
                     }
@@ -852,9 +852,8 @@ impl Session {
                             .unwrap_or_else(|| format!("t-{}", &sha256(subject.as_bytes())[..24]));
                         let mut deps = context.clone();
                         deps["questions"] = json!(selected);
-                        saved = task_scope::save(
+                        saved = self.save_proposal(
                             &tx,
-                            &self.key,
                             &task,
                             proposal,
                             &deps,
@@ -863,7 +862,7 @@ impl Session {
                         )?;
                         tx.execute(
                             "UPDATE dialogue_subjects SET task_id=?1 WHERE subject_id=?2",
-                            params![task, subject],
+                            params![saved["base"]["task_id"].as_str(), subject],
                         )
                         .map_err(|e| e.to_string())?;
                     }

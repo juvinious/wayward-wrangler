@@ -5,11 +5,12 @@ leave the application, rebuild it and return to the same project.
 
 Waywr uses the shared model runtime on Linux x86_64 with a systemd user
 manager, Node >=22.19 and `flock`. Configure a provider through the SDK's explicit
-login/environment setup, then choose a provider/model in F3. No native Codex/Claude
+login/environment setup, then open `/model` in Simple view. No native Codex/Claude
 CLI is required. Normal startup renews retired settings/bindings automatically;
-valid shared model choices remain. For a model change, /model and /thinking open
-their pickers. S saves and A uses the saved model for the coordinator, sharing
-the selected project context after the current turn. /status shows the active state/usage.
+valid shared model choices remain. Choose a model and its thinking level if offered.
+Confirm **Use model and share project context**. The header shows the active
+model and any pending switch until the current turn finishes. `/thinking`
+changes just the active model’s level. `/status` shows usage.
 Existing request policy amendments remain explicit. See [provider setup](provider-selection.md).
 
 ## Install and use
@@ -72,6 +73,8 @@ artifact ID. No manual bundle IDs, rebinding or project upgrade command is neede
 Conversation, settings, draft/work and intentional pause should remain. Resume
 only when you intend to restart dispatch.
 
+When project work briefly holds the supervision lock, the launcher waits up to ten
+seconds for a terminal claim. A longer wait displays a status message.
 An idle old service is replaced automatically. A compatible busy owner remains
 attachable without replacement; obsolete/stranded sessions use automatic renewal.
 Source and dirty worktrees remain. `/detach` deliberately leaves background work

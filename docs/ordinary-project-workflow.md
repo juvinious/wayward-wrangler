@@ -26,8 +26,14 @@ scope approval of a hashed source manifest. Changes after approval refuse import
 Credential/state/dependency paths and symlinks are excluded. Existing files are never
 implicitly committed. Committed-base development excludes dirty edits and can proceed
 in isolated worktrees without stashing/resetting the primary checkout. Local delivery
-uses the named target, a verified clean target checkout or CAS of an unowned target
-ref. Changed targets and dirty target checkouts remain preserved and block delivery.
+fast-forwards the named target. Unrelated untracked files stay in place. If the
+target checkout has staged or modified tracked files, or an incoming file would
+overwrite a local file, the main screen names the file and gives the next step.
+Press F9, select **Finish local delivery**, and press Enter for the affected
+branch and instructions. Move a conflicting untracked file outside the project
+to keep a copy. For tracked changes, review the edits and stash or commit them.
+Waywr rechecks automatically. A target with no checkout advances by
+compare-and-swap. A changed target commit requires checking the updated candidate.
 
 ## Project knowledge and recipes
 
@@ -44,6 +50,15 @@ unexecuted. Exact approved check/build/inspect recipes can run through supervise
 finite check execution; preview recipes remain instructions and do not start services.
 Existing tracked-script checks remain compatible. No model call occurs at discovery
 or initialization. General project guidance never substitutes for exact receipts.
+
+### When a check needs a system dependency
+
+If a check reports a missing executable or build package, the main screen shows
+the dependency name and the command that needed it. Make the tool or development
+files available on the machine running Waywr. Press **F9**, select **Run checks
+again**, and press **Enter**. Waywr runs the saved check commands on the same
+integration commit. When they pass, the coordinator continues from that result.
+To discuss another way to verify the work, use `/reply` on the request.
 
 ## Candidate and resource lifecycle
 

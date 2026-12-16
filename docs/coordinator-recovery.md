@@ -10,6 +10,23 @@ The existing writer saves transitions alongside scheduling state and durable eve
 Equal observations do not append duplicate events. Original receipts and packets stay
 immutable. Ordinary conversation and unrelated authorized tasks remain available.
 
+If a shared-runtime development coordinator finishes but its runner exits before
+publishing a receipt, the service checks the original attempt. It matches the
+frozen packet, dispatch and permit to the attempt, requires a settled decoder
+record, and compares the original completion event with the saved result and
+runtime metadata. A match allows publication of a receipt marked
+`coordinator-reconciliation` under the cancellation lock. The owner applies its
+usual scope and revision checks. Reopening with a newer client performs the same
+check for a blocked coordinator on a compatible older service. Missing evidence,
+conflicting results and cancellations keep the saved action from being adopted.
+
+A shared-runtime development coordinator can also exit locally with a validated
+failed receipt and no decision while the provider’s final outcome is unknown.
+In that case the service saves one question. Choose **Retry coordinator** in F9
+to request a fresh decision about the current work. Waywr checks the receipt and
+scope again when accepting the answer. Worker operations, missing receipts and
+unsettled local execution still require their own evidence.
+
 Preparation can be retried only after a scheduler-produced pre-ensure refusal and a
 changed preparation signature under the same authority. Host attempts or possible-send
 records cannot be reclassified as preparation proof. A changed release or useful input

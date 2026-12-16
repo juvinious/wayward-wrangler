@@ -10,20 +10,21 @@ is evidence only. The [product direction](execution-adapter-decision.md) owns th
 breadth requirement; no native compatibility route is maintained for this rewrite.
 
 An explicitly connected IPC inspection client can still display retired settings;
-they cannot execute. This is not the normal startup path. For a model change in
-a current session, choose the provider/model and thinking level, S save, then A
-uses the saved model for the coordinator and shares the selected project context. Saving alone
-does not replace the active binding. Existing request policies may require a
+they cannot execute. This is not the normal startup path. In Simple view, `/model` lets you choose the coordinator model and confirm the switch.
+In F3, S saves a profile and A activates it for the coordinator. Existing request policies may require a
 separate amendment in section6 Policy before that request can use a new model;
 they do not veto a new discussion's model choice. Old preference revisions and bindings stay
 as evidence; no prior approval grants a newly selected destination authority.
 
 ## Runtime and model selection
 
-/model opens the complete model picker for the coordinator profile; /thinking
-opens its runtime-advertised thinking choices. Selection remains a draft until
-saved/activated. /status shows the saved/active model, connection, current queue
-and reported usage without executing work. [Live steering](live-input.md) uses
+`/model` searches all providers. Choose a model and, when offered, its thinking
+level. Confirm **Use model and share project context** to apply the choice after
+the current coordinator turn. The header shows the active model and any pending
+switch. Worker and reviewer assignments keep their own profiles. Use `/thinking`
+to change just the active model’s thinking level. Esc goes back one step.
+Advanced view opens the F3 profile draft. `/status` shows the connection, queue
+and reported usage. [Live steering](live-input.md) uses
 the active attempt's frozen selection; it never redirects an existing call to
 a newly saved model or expands its grants.
 
@@ -92,6 +93,29 @@ Catalog inspection reports authentication as not checked. It does not read the
 private credential store. Known catalog models must not be advertised as tested
 or authenticated. Use `waywr models list --search QUERY` outside a project as well.
 
+## Team profiles and max workers
+
+Open `/roles` or **F3 → 2 Roles**. Use ↑/↓ to select **Coordinator**, **Worker**
+or **Reviewer**, then ←/→ to browse saved profiles. Space makes a profile
+available to that role or removes it. Enter makes it the default and S saves.
+One profile can serve several roles. A role can have several available profiles.
+
+For example, assign a coding profile as the Worker default and add a second
+profile for test-writing assignments. Give Reviewer a separate profile. The
+coordinator can choose among the profiles approved for each assignment. The
+plan review shows the defaults and any choices fixed for that request. F6 shows
+the model selected for each reserved assignment. Use `/model` to switch the
+active coordinator.
+
+**Max workers** defaults to **2**. Workers and reviewers each use one slot.
+The coordinator can keep planning while both slots are occupied. Choose **1–16**
+or **No limit**, then press S. No limit lets every independent, ready assignment
+start as capacity permits. Concurrent calls to paid providers can use credits quickly.
+
+Lowering the project limit lets running assignments finish. New assignments wait
+for a slot. Each request also retains the limit shown when you approved its plan,
+so increasing the project limit applies within that request’s approved ceiling.
+
 ## Configuration and authentication
 
 The runtime supplies supported thinking levels and its default through catalog
@@ -156,7 +180,7 @@ For the built-in Anthropic provider, run `waywr models login anthropic --method 
 for its subscription login flow or `waywr models login anthropic --method apiKey`
 for an API key. A missing-credentials reply does not retry
 automatically: sign in, then deliberately send again. Older queued inputs remain
-held. To use another provider, choose it in /model, save and review activation.
+held. To use another provider, choose it with `/model` in Simple view and confirm the destination.
 
 Never place actual keys/tokens in model options or tracked configuration. Runtime
 options cannot override credentials, headers, endpoint, signal or process identity.
@@ -198,8 +222,9 @@ not change that route. Filesystem/tool effects are adopted only through the exis
 host settlement, scope, exact commit/review and receipt checks.
 
 Activity and usage are carried into existing worker views and retained evidence.
-The main conversation also shows its current coordinator conversation call, or
-the most recent call with telemetry for the selected subject. It names that
+In Simple view, open `/status` for the current coordinator conversation call or
+the most recent call with telemetry for this topic. Advanced also shows these
+details in the main conversation. The readout names that
 call's selected provider/model and thinking level, separate from saved preferences.
 Active calls refresh through a small read-only telemetry request once per second;
 missing refreshes and disconnected views are labelled. A disconnected view does

@@ -136,11 +136,18 @@ pub(super) fn host_attempts_quiescent(state:&Path,key:&str)->io::Result<()> {
 }
 /// Stop only a positively quiescent selected service under execution fencing.
 pub(super) fn stop_quiescent_project(project:&Path,state:&Path,key:&str)->io::Result<()> {
+    stop_quiescent_verified(project,state,key,|_| Ok(()))
+}
+pub(super) fn stop_quiescent_verified(project:&Path,state:&Path,key:&str,verify:impl FnOnce(bool)->io::Result<()>)->io::Result<()> {
     let _execution=FileLock::exclusive(&state.join("supervision/fence.lock")).map_err(err)?;
     if state.join("state.sqlite").exists(){Session::open_existing(project,state,key,"upgrade-preflight").map_err(err)?.quiescent_for_release_change().map_err(err)?;host_attempts_quiescent(state,key)?;}
     let unit=format!("waywr-{key}.service");let status=Command::new("systemctl").args(["--user","show","--property=ActiveState","--value",&unit]).output()?;
     if !status.status.success(){return Err(err("Cannot establish selected service state; no stop attempted"))}
-    let active=String::from_utf8_lossy(&status.stdout);if matches!(active.trim(),"active"|"activating"){let stop=Command::new("systemctl").args(["--user","stop",&unit]).output()?;if !stop.status.success(){return Err(err("Quiescent selected service did not stop; binding unchanged"))}}
+    let active=String::from_utf8_lossy(&status.stdout);
+    let running=matches!(active.trim(),"active"|"activating");
+    if !running && !matches!(active.trim(),"inactive"|"failed") {return Err(err("Project service is changing state; reopen after it settles"));}
+    verify(running)?;
+    if running {let stop=Command::new("systemctl").args(["--user","stop",&unit]).output()?;if !stop.status.success(){return Err(err("Quiescent selected service did not stop; binding unchanged"))}}
     unit_inactive(key)
 }
 pub fn change(root:&Path,_manifest:&Value,args:&[String],action:&str)->io::Result<()> {

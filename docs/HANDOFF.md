@@ -1,14 +1,17 @@
 # Waywr handoff
 
-Waywr v0.1.0 is published as the latest normal Linux release. The installation
-and release preparation PRs merged through CI. The tag workflow validated the
-source, built the bundle and passed its security audit. Its final tag lookup
-failed. The verified job artifacts and notes were published from that run, then
-the public latest installer returned `waywr 0.1.0 (v0.1.0)` in an isolated prefix.
+`/roles` sets project worker limits and profile choices for each role. Simple
+plan review shows role models and the approved limit. F6 shows which model took
+each assignment. See [team profiles](provider-selection.md#team-profiles-and-max-workers).
 
-This branch corrects the publish lookup. The regression uses real annotated
-and lightweight Git refs and checks that a mismatch prevents publication.
-The next tag will exercise the corrected publisher on GitHub.
+An isolated project exercised capped and unlimited reservations, mixed provider
+packets and a coordinator-selected worker profile. The limit applies across the
+project’s outstanding assignments; the service allows one active parent workflow.
+Operator feedback and live inference with these changes remain unverified.
 
-[Installation](distribution.md) · [Release guide](releases.md) ·
-[Task-based QA](agents/task-profile-routing.md)
+PR and release builder setup now retries package downloads with refreshed indexes
+after an Ubuntu mirror 404. Local bootstrap checks passed. Hosted validation
+requires the next push.
+
+Next is the [larger application trial](roadmap.md#coordination-through-a-substantial-application).
+Earlier context/history test failures remain outside this checkpoint.

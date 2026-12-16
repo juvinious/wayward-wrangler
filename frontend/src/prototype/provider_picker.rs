@@ -122,7 +122,13 @@ impl App {
             return;
         }
         if key.code == KeyCode::Esc {
-            if self.provider_picker.as_ref().unwrap().back_to_providers {
+            if let Some(choice) = &self.coordinator_choice {
+                if !choice.thinking_only && matches!(self.provider_picker.as_ref().unwrap().scope, CatalogScope::Thinking) {
+                    self.open_catalog(CatalogScope::Models(None));
+                } else {
+                    self.close_coordinator_picker();
+                }
+            } else if self.provider_picker.as_ref().unwrap().back_to_providers {
                 self.open_catalog(CatalogScope::Providers);
             } else {
                 self.provider_picker = None;
@@ -187,6 +193,15 @@ impl App {
                     }
                     p["effort"] = serde_json::json!("provider_default");
                 }
+                if self.coordinator_choice.is_some() {
+                    if !thinking && selected["thinking_levels"].as_array().is_some_and(|levels| !levels.is_empty()) {
+                        self.open_catalog(CatalogScope::Thinking);
+                    } else {
+                        self.provider_field = if thinking {2} else {1};
+                        self.review_coordinator_choice(name);
+                    }
+                    return;
+                }
                 self.provider_picker = None;
                 self.provider_field = if thinking { 2 } else { 1 };
                 self.provider_follow = true;
@@ -227,7 +242,8 @@ impl App {
         }
         let local = match self.provider_section {
             0 => "A use saved model & share project context · ↑/↓ or Tab/Shift-Tab field · Enter choose/edit · Del remove profile · F models",
-            1 => "↑/↓ role · ←/→ profile · Space allowed · Enter default · I inherit · W worker",
+            1 if self.provider_row == waywr_backend::provider_selection::ROLES.len() => "↑/↓ row · ←/→ choose No limit or 1–16 workers",
+            1 => "↑/↓ row · ←/→ profile · Space allowed · Enter default · I inherit · W worker",
             2 => "↑/↓ role · ←/→ profile · Space append/remove fallback",
             3 => "←/→ profile · Enter use model & share project context · I interrupt mode · C cancel switch",
             4 => "↑/↓ task · ←/→ profile · P pin · A allowed set · I inherit",
@@ -259,7 +275,7 @@ impl App {
         );
         self.modal_rect=rect;
         frame.render_widget(Clear, rect);
-        let title = if self.provider_activation.is_some(){"Activate saved model".into()}else if let Some(picker) = &self.provider_picker {
+        let title = if self.provider_activation.is_some(){if self.coordinator_choice.is_some() {"Use coordinator model?"} else {"Activate saved model"}.into()}else if let Some(picker) = &self.provider_picker {
             match &picker.scope {
                 CatalogScope::Providers => "Choose provider".to_owned(),
                 CatalogScope::Models(Some(p)) => format!("Choose model · {p}"),
@@ -448,6 +464,13 @@ impl App {
         let tabs = "1 Profiles · 2 Roles · 3 Fallback · 4 Switch · 5 Tasks · 6 Policy · 7 Project";
         let profile_line = if self.provider_section == 6 {
             "Project setup · draft only".to_owned()
+        } else if self.provider_section == 1 && self.provider_row == waywr_backend::provider_selection::ROLES.len() {
+            "Project worker limit".to_owned()
+        } else if self.provider_section == 1 {
+            let names = self.provider_names();
+            let name = names.get(self.provider_index % names.len().max(1)).map(String::as_str).unwrap_or("");
+            let profile = &self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name];
+            format!("Choose profile: {name} · {}/{}", profile["provider"].as_str().unwrap_or("?"), profile["model"].as_str().unwrap_or("?"))
         } else {
             format!(
                 "Profile: {} · ←/→ chooses profile",
@@ -466,7 +489,7 @@ impl App {
         let draft = names
             .get(self.provider_index % names.len().max(1))
             .map(|name| &self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name]);
-        let draft_line = draft.filter(|_| self.provider_section != 3)
+        let draft_line = draft.filter(|_| !matches!(self.provider_section, 1 | 3))
             .map(|p| {
                 format!(
                     "\nDraft: {} · thinking {}",

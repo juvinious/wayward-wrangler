@@ -415,13 +415,14 @@ fn retire_generated(
     policy: &Value,
     reference: &Value,
 ) -> Result<(), String> {
-    let Some(path) = reference["path"].as_str().map(Path::new) else {
+    let Some(saved) = reference["path"].as_str() else {
         return Ok(());
     };
-    if !path.starts_with(&s.workflow.state) || hash_file(path)? != reference["sha256"] {
+    let path = crate::project_layout::references::evidence_file(s, saved)?;
+    if hash_file(&path)? != reference["sha256"] {
         return Err("Generated manifest identity conflict; preserve worktree".into());
     }
-    let manifest = read(path)?;
+    let manifest = read(&path)?;
     let roots = output_roots(policy);
     if manifest["tree"] != json!(tree)
         || manifest["roots"] != json!(roots)

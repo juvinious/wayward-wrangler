@@ -6,6 +6,7 @@ use crate::{
     execution::{read, write, write_bytes},
     session_store::Session,
 };
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -275,6 +276,25 @@ pub fn policy(s: &Session) -> Result<Option<Value>, String> {
         )
         .ok()
     });
+    // A completed first import is a one-time setup choice. Resolve the next
+    // approval against commits only while both refs still descend from it.
+    if v["baseline_input"] == "initialize-files"
+        && let (Some(head), Some(target_head)) = (&head, &target_head) {
+        let imported: Option<String> = s.workflow.connection()?.query_row(
+            "SELECT json_extract(record_json,'$.base_commit') FROM development_records
+             WHERE kind='workflow' AND json_extract(record_json,'$.status')='delivered'
+               AND json_extract(record_json,'$.policy.project_workflow.baseline_input')='initialize-files'
+               AND json_extract(record_json,'$.policy.project_workflow.revision')=?1
+               AND json_extract(record_json,'$.policy.project_workflow.target')=?2
+               AND json_type(record_json,'$.base_commit')='text' ORDER BY rowid DESC LIMIT 1",
+            rusqlite::params![v["revision"].as_i64(), target.as_deref()], |r| r.get(0))
+            .optional().map_err(|e| e.to_string())?;
+        if let Some(base) = imported
+            && git(&s.project, &["merge-base", "--is-ancestor", &base, head]).is_ok()
+            && (head == target_head || git(&s.project, &["merge-base", "--is-ancestor", &base, target_head]).is_ok()) {
+            v["baseline_input"] = json!("committed");
+        }
+    }
     let mut blockers = vec![];
     if target.is_none() {
         blockers.push("Select a named target branch in F3 → Project");
@@ -537,6 +557,86 @@ pub fn ref_head(project: &Path, branch: &str) -> Result<String, String> {
         ],
     )
 }
+/// Check paths the fast-forward will create, including ignored files. Avoid
+/// walking unrelated untracked directories such as build output and .waywr.
+pub(crate) fn checkout_blocker(
+    owner: &Path,
+    branch: &str,
+    expected: &str,
+    commit: &str,
+) -> Result<Option<String>, String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let tracked = git(owner, &["status", "--porcelain=v1", "--untracked-files=no"])?;
+    if !tracked.is_empty() {
+        // The porcelain status has two status columns and a separating space.
+        let first = tracked.lines().next().and_then(|line| line.get(3..)).unwrap_or(&tracked);
+        return Ok(Some(format!(
+            "Stash or commit your changes to {first} before updating {branch}.\n\nIn the checkout for {branch}, run `git status --short` to review your changes. To set all tracked edits aside temporarily, run `git stash push` in that checkout. If you commit them, Waywr checks the updated revision before delivery.\n\nLocal changes\n{tracked}"
+        )));
+    }
+    let incoming = Command::new("git")
+        .current_dir(owner)
+        .args([
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--diff-filter=AT",
+            expected,
+            commit,
+            "--",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !incoming.status.success() {
+        return Err(String::from_utf8_lossy(&incoming.stderr).into_owned());
+    }
+    for raw in incoming.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path = Path::new(std::ffi::OsStr::from_bytes(raw));
+        let mut prefix = PathBuf::new();
+        for part in path.components() {
+            prefix.push(part);
+            let metadata = match fs::symlink_metadata(owner.join(&prefix)) {
+                Ok(metadata) => metadata,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.to_string()),
+            };
+            if metadata.is_dir() && prefix != path {
+                continue;
+            }
+            // A tracked file/directory may legitimately change type. Ask Git
+            // which local entries would be displaced. No ignore filters here.
+            let local = Command::new("git")
+                .current_dir(owner)
+                .args([
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--others",
+                    "--directory",
+                    "--no-empty-directory",
+                    "--",
+                ])
+                .arg(&prefix)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !local.status.success() {
+                return Err(String::from_utf8_lossy(&local.stderr).into_owned());
+            }
+            if !local.stdout.is_empty() {
+                let files = String::from_utf8_lossy(&local.stdout);
+                let first = files.lines().next().unwrap_or_default();
+                return Ok(Some(format!(
+                    "Move your copy of {first} outside the project folder.\n\nThe update to {branch} needs the same path as your local copy. After delivery, you can compare your saved copy with the new version.\n\nLocal paths to move\n{}",
+                    files.trim_end()
+                )));
+            }
+            break;
+        }
+    }
+    Ok(None)
+}
+
 pub fn advance_target(
     project: &Path,
     target: &str,
@@ -555,21 +655,13 @@ pub fn advance_target(
         return Err("Target branch advanced since approval/candidate; integrate and check its new revision before delivery".into());
     }
     if let Some(owner) = target_checkout(project, target)? {
-        if !git(
-            &owner,
-            &["status", "--porcelain=v1", "--untracked-files=all"],
-        )?
-        .is_empty()
-        {
-            return Err(format!(
-                "Target checkout {} has local changes; preserved. Delivery waits for a clean target checkout or the approved PR policy",
-                owner.display()
-            ));
+        if let Some(blocker) = checkout_blocker(&owner, target, expected, commit)? {
+            return Err(blocker);
         }
         if git(&owner, &["branch", "--show-current"])? != target {
             return Err("Target checkout ownership changed; preserved".into());
         }
-        git(&owner, &["merge", "--ff-only", commit])?;
+        git(&owner, &["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", commit])?;
     } else {
         git(
             project,
@@ -727,6 +819,15 @@ mod tests {
         assert!(!s.project.join(".git").exists());
         fs::write(s.project.join("existing.txt"), "human-owned source").unwrap();
         let (base, target, _) = baseline(&s, &w).unwrap().unwrap();
+        assert_eq!(policy(&s).unwrap().unwrap()["ready"], false, "An unrelated Git head must not silently change initial setup");
+        let mut delivered = w.clone();
+        delivered["status"] = json!("delivered");
+        delivered["base_commit"] = json!(base);
+        s.development_save("workflow", "fixture-source", &delivered, "development.delivered").unwrap();
+        let followup = policy(&s).unwrap().unwrap();
+        assert_eq!(followup["ready"], true, "The next plan should use the committed project");
+        assert_eq!(followup["baseline_input"], "committed");
+        assert_eq!(followup["baseline_commit"], base);
         assert_eq!(target, "release-line");
         assert_eq!(
             git(&s.project, &["show", &format!("{base}:existing.txt")]).unwrap(),

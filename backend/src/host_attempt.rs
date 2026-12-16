@@ -454,7 +454,10 @@ impl Attempt {
         }
         if packet["development"]==true && packet["operation_kind"]!="conversation" {
             let project=packet["policy"]["project"].as_str().or_else(||packet["project"].as_str());
-            if let Some(project)=project {let session=crate::session_store::Session::open_existing(Path::new(project),&self.state,required(&op,"project_key")?,"")?;
+            if let Some(project) = project {
+                let key = required(&op,"project_key")?;
+                let root = crate::project_layout::references::dispatch_project(&self.state,key,Path::new(project))?;
+                let session=crate::session_store::Session::open_existing(&root,&self.state,key,"")?;
                 let current=session.scope_detail(required(&packet,"run_id")?)?.ok_or("Development scope missing")?;
                 let work=session.development_record("workflow",required(&packet,"run_id")?)?.ok_or("Development workflow missing")?;
                 if current["authorized"]!=true || current["base"]!=packet["scope_base"] || work["requirement_generation"]!=packet["requirement_generation"] || work["status"]!="running" || !(if crate::provider_selection::enabled(&session){crate::provider_selection::packet_authorized(&session,&work,&packet)?}else{crate::development::policy(&session)?==packet["policy"]}) {return Err("Development requirements/policy fenced native dispatch".into())}
@@ -462,7 +465,9 @@ impl Attempt {
         }
         if packet["operation_kind"]=="conversation"&&packet["execution"]["profile"]=="development-profiles-v1"{
             let project=packet["project_context"]["project"].as_str().ok_or("Conversation project context missing")?;
-            let session=crate::session_store::Session::open_existing(Path::new(project),&self.state,required(&op,"project_key")?,"")?;
+            let key = required(&op,"project_key")?;
+            let root = crate::project_layout::references::dispatch_project(&self.state,key,Path::new(project))?;
+            let session=crate::session_store::Session::open_existing(&root,&self.state,key,"")?;
             let allowed:bool=session.workflow.connection()?.query_row("SELECT EXISTS(SELECT 1 FROM conversation_turns t JOIN dialogue_inputs d USING(turn_id) JOIN conversation_bindings b ON b.singleton=1 WHERE t.turn_id=?1 AND t.status='reserved' AND t.packet_sha256=?2 AND t.binding_generation=b.generation AND d.interrupt_command_id IS NULL)",rusqlite::params![packet["turn_id"].as_str(),op["packet_sha256"].as_str()],|r|r.get(0)).map_err(|e|e.to_string())?;
             if !allowed{return Err("Conversation binding/interruption fenced native dispatch".into());}
         }
@@ -509,6 +514,103 @@ impl Attempt {
             "reason":reason,"time":execution::now()}),
         )
     }
+    /// Finish only the publication step of a proven, settled shared-runtime call.
+    /// The owning service still decides whether the result can be applied.
+    pub fn reconcile_completed_coordinator(&self, key: &str) -> Result<Option<Value>, String> {
+        if !self.directory.join("result.json").is_file() {
+            return Ok(None);
+        }
+        let claim = read(&self.directory.join("claim.json"))?;
+        if execution::alive(&claim["runner"]) {
+            return Ok(None);
+        }
+        let _runner = FileLock::exclusive(&self.directory.join("runner.lock"))?;
+        if let Some(receipt) = self.validated_receipt()? {
+            return Ok(Some(receipt));
+        }
+        let fenced = || ["cancel.json", "retired.json", "uncertain.json", "adoption-disposition.json",
+            "pre-dispatch-refusal.json", "prelaunch-refusal.json"].iter().any(|m| self.directory.join(m).exists());
+        if fenced() { return Ok(None); }
+
+        let packet = read(&self.operation.join("packet.json"))?;
+        if packet["development"] != true || packet["operation_kind"] != "development-coordinator"
+            || packet["execution"]["profile"] != "development-profiles-v1"
+            || packet["execution"]["runtime"]["protocol"] != 1 { return Ok(None); }
+        let op = read(&self.operation.join("operation.json"))?;
+        let operation = required(&op, "operation_id")?;
+        let run = required(&packet, "run_id")?;
+        let unit = format!("waywr-op-{key}-{}-{}.service", &sha256(operation.as_bytes())[..16], self.id);
+        let packet_hash = crate::codec::canonical_sha256(&packet).map_err(|e| e.to_string())?;
+        let intent = self.intent()?;
+        if self.directory.canonicalize().map_err(|e| e.to_string())? != self.directory
+            || self.operation != self.state.join("session/development").join(run).join(operation)
+            || !hex(key, 32) || unit != self.unit || op["project_key"] != key || intent["project_key"] != key
+            || packet["operation_id"] != operation || intent["operation_id"] != operation
+            || op["packet_sha256"] != packet_hash || intent["packet_sha256"] != packet_hash
+            || execution::hash_file(&self.directory.join("packet.json"))? != packet_hash
+            || self.operation.file_name().and_then(|n|n.to_str()) != Some(operation)
+            || self.operation.parent().and_then(Path::file_name).and_then(|n| n.to_str()) != Some(run) {
+            return Err("Coordinator recovery packet or project identity conflict".into());
+        }
+        let permit = read(&self.directory.join("permit.json"))?;
+        let reservation = read(&self.operation.join("invocation-reservation.json"))?;
+        let observed = read(&self.directory.join("host-observation.json"))?;
+        if claim["attempt_id"] != self.id || claim["unit"] != self.unit
+            || !hex(required(&claim, "invocation_id")?, 32) || !claim["runner"]["pid"].is_u64()
+            || !claim["runner"]["boot"].is_string() || !claim["runner"]["start"].is_string()
+            || observed["unit"] != self.unit || observed["invocation_id"] != claim["invocation_id"]
+            || observed["main_pid"] != claim["runner"]["pid"] || permit["attempt_id"] != self.id
+            || permit["invocation_id"] != claim["invocation_id"] || permit["runner"] != claim["runner"]
+            || reservation["attempt_id"] != self.id || reservation["operation_id"] != operation
+            || reservation["runner"] != claim["runner"]
+            || read(&self.directory.join("spawn-committed.json"))? != reservation
+            || read(&self.directory.join("dispatch.json"))?["runner"] != claim["runner"] {
+            return Err("Coordinator recovery dispatch identity conflict".into());
+        }
+
+        let proof = read(&self.directory.join("completion.json"))?;
+        if proof["schema_version"] != 1 || proof["provider_selection_v1"] != true
+            || proof["category"] != "completed" || proof["settled"] != true
+            || proof["known_completion"] != true || proof["action_valid"] != true
+            || proof["capabilities_valid"] != true || proof["no_model_request_sent"] != false {
+            return Ok(None);
+        }
+        let path = self.directory.join("native-events.jsonl");
+        if fs::metadata(&path).map_err(|e| e.to_string())?.len() > crate::output_capture::TRANSCRIPT_LIMIT as u64 {
+            return Err("Coordinator recovery events exceed the runner limit".into());
+        }
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        let mut terminal = None;
+        for line in bytes.split(|b| *b == b'\n').filter(|line| !line.iter().all(u8::is_ascii_whitespace)) {
+            let event: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
+            crate::model_runtime::inspect(&event)?;
+            if event["type"] == "runtime.completed" && terminal.replace(event).is_some() {
+                return Err("Conflicting coordinator completion events".into());
+            }
+        }
+        // A successful decoder proof and persisted result are written only after
+        // finish accepts child exit 0. Re-decode its original terminal event.
+        let terminal = terminal.ok_or("Missing coordinator completion event")?;
+        let (result, runtime) = crate::model_runtime::finish(&[terminal], &packet, Some(0))?;
+        let result_sha = crate::codec::canonical_sha256(&result).map_err(|e| e.to_string())?;
+        if execution::hash_file(&self.directory.join("result.json"))? != result_sha
+            || read(&self.directory.join("runtime-result.json"))? != runtime {
+            return Err("Saved coordinator result differs from the runtime completion".into());
+        }
+        let receipt = json!({"schema_version":2,"published_by":"coordinator-reconciliation",
+            "operation_id":operation,"attempt_id":self.id,"unit":self.unit,"invocation_id":claim["invocation_id"],
+            "packet_sha256":packet_hash,"runner":claim["runner"],"status":"completed","exit_code":0,
+            "error":null,"completed":execution::now(),"result_sha256":result_sha,
+            "native_events_sha256":sha256(&bytes),"completion_sha256":execution::hash_file(&self.directory.join("completion.json"))?});
+        // The saved output is immutable. Hold the project lock only at publication
+        // and let a concurrent cancellation or change of attempt take precedence.
+        let (_project, _operation) = self.gate()?;
+        self.current()?;
+        if fenced() { return Ok(None); }
+        write(&self.directory.join("receipt.json"), &receipt, true)?;
+        self.validated_receipt()
+    }
+
     /// A receipt is application evidence, not inferred from unit state.
     /// Repeated validation is read-only and can be used after a service crash.
     pub fn validated_receipt(&self) -> Result<Option<Value>, String> {

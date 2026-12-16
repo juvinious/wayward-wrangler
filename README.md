@@ -69,14 +69,21 @@ See the [ordinary-project contract](docs/ordinary-project-workflow.md) for curre
 implementation boundaries.
 
 New projects select a default from runtime configuration/catalog data, not a model
-constant in Rust. Configure authentication explicitly, then choose a provider/model
-in F3 before requesting work:
+constant in Rust. Configure authentication for the provider you want to use:
 
 ```bash
 waywr models refresh PROVIDER
 waywr models list --search MODEL_OR_PROVIDER
 waywr models login PROVIDER --method oauth # or --method apiKey when supported
 ```
+
+In Simple view, type `/model`, choose a model and its thinking level if available,
+then confirm **Use model and share project context**. The header shows when the
+coordinator switches. Use `/thinking` to change the level alone.
+
+Open `/roles` to assign profiles to the coordinator, workers and reviewers.
+Workers and reviewers share two slots by default. Use **Max workers** to
+adjust the limit. [Team profiles and limits](docs/provider-selection.md#team-profiles-and-max-workers)
 
 F3 →1 Profiles supports F search, V provider, C model, manual IDs and options JSON.
 S saves. Press Ctrl-R in the model picker, or R in Profiles, to refresh the
@@ -85,14 +92,28 @@ launch. New models on supported providers and protocols can arrive this way. The
 `.waywr/coordinator.json` (preferences schema3). `/plan` reviews saved scope/policy.
 When a new project needs a first commit, chat offers **F5 Use project files** and
 shows the target branch. F3 → 7 Project lets you choose a different starting
-point or branch. Once **Approve this plan?** appears, type `approve this plan`
-and press Enter, or describe the change you want. Tab focuses the plan options,
-including Details. `/plan` shows the deliverables, acceptance checks and full
-permissions. Approval applies to the displayed revision and its settings.
+point or branch.
 
-When a check needs your help, chat shows the coordinator’s question. Press **F9**
-(or type `/actions`) for the full request and other pending actions on this topic.
-Press Enter there to compose a reply to the blocker.
+**Simple view** opens **Review your plan** when a plan is ready and the composer
+is idle. Read the goal, deliverables, checks and open decisions. Scroll with
+↑/↓. **Enter** on **Approve** starts work on that revision. To revise it, choose
+**Request changes** with → or Tab, type what you want changed, and press Enter.
+The coordinator brings the updated plan back for approval. Your chat draft stays
+in place. Esc sets the plan aside. Reopen it with `/plan` or from F9.
+
+Choose **Advanced** within the review to inspect the full scope and policy or
+edit the proposal directly. To keep the detailed workflow for this project,
+type `/mode` and choose **Advanced**. Choose **Simple** to return to guided
+review. Follow-up plans use the same flow and retain the earlier delivery in
+project history.
+
+When the coordinator needs your help, the question appears above the composer.
+Keep typing or press **F9** to open the inbox for this topic. Use **↑/↓** to
+choose a request, **Enter** to open it, or **D** to read the full explanation.
+For a planning question, choose an option or write your own answer and press
+Enter to send. For a blocked check, Enter opens a separate reply so your
+unfinished chat message is still there when you return. `/actions` also opens
+the inbox.
 
 F6 inspects tasks. `/discuss` switches the conversation to the inspected request.
 

@@ -173,6 +173,29 @@ pub(crate) fn save(
     Ok(json!({"base":{"task_id":task,"revision":rev,"sha256":sha},"unchanged":false}))
 }
 impl Session {
+    pub(crate) fn save_proposal(&self, tx: &Transaction<'_>, task: &str, proposal: &Proposal,
+        context: &Value, mut source: Value, rationale: &str) -> Result<Value, String> {
+        if context["base"].is_object() && crate::coordination::enabled(self) {
+            let terminal: Option<(String, String)> = tx.query_row(
+                "SELECT d.subject_id,json_extract(w.record_json,'$.scope_base') FROM dialogue_subjects d
+                 JOIN development_records w ON w.kind='workflow' AND w.id=d.task_id
+                 WHERE d.task_id=?1 AND json_extract(w.record_json,'$.status') IN ('delivered','cancelled')",
+                [task], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(|e| e.to_string())?;
+            if let Some((subject, base)) = terminal {
+                let record = &context["proposal"]["record"];
+                if record["proposal"] == serde_json::to_value(proposal).map_err(|e| e.to_string())?
+                    && record["context_refs"]["questions"] == context["questions"]
+                    && record["context_refs"]["selected_context_refs"] == context["selected_context_refs"]
+                    && record["decision_revision"] == context["decision_revision"] {
+                    return Ok(json!({"base":context["base"],"unchanged":true}));
+                }
+                source["previous_workflow_base"] = serde_json::from_str(&base).map_err(|e| e.to_string())?;
+                source["proposal_base"] = context["base"].clone();
+                return crate::coordination::save_followup(tx, self, &subject, proposal, context, source, rationale);
+            }
+        }
+        save(tx, &self.key, task, proposal, context, source, rationale)
+    }
     pub fn scope_enabled(&self) -> bool {
         crate::execution::read(&self.workflow.state.join("state-contract.json"))
             .ok()
@@ -261,9 +284,8 @@ impl Session {
                     ));
                 }
                 let context = capture(&tx, &self.key, Some(task))?;
-                save(
+                self.save_proposal(
                     &tx,
-                    &self.key,
                     task,
                     &proposal,
                     &context,

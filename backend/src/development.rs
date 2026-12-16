@@ -235,7 +235,7 @@ pub fn preflight(p:&Value)->Result<(),String>{crate::model_runtime::preflight(p)
 pub fn policy(s: &Session) -> Result<Value, String> {
     let p = profile(s)?;
     let mut result =
-        json!({"schema_version":1,"project":s.project,"commands":"Project-local file edits, formatting, builds, tests, documentation, local commits and service-owned Git worktree/integration operations","dependency_network":p["dependency_network"],"coordinator":{"provider":p["provider"],"model":p["model"],"effort":p["effort"]},"workers":{"provider":p["provider"],"model":p["model"],"effort":p["effort"],"concurrency":p["concurrency"]},"main_policy":p["main_policy"],"fallback":p["fallback"],"capacity_policy":"persist wait and retry with backoff; no silent provider substitution","limits":"No mandatory call, repair or task-time ceilings; usage observed, cost unknown unless reported","retention":"Retain task branches/worktrees, dirty input and immutable evidence","boundary":"Project-scoped trusted model runtime; worktrees are not an OS security boundary. No remote push/publication, unrelated project or shared provider configuration changes."});
+        json!({"schema_version":1,"project":if s.workflow.state == s.project.join(".waywr/state") {Path::new(".")} else {&s.project},"commands":"Project-local file edits, formatting, builds, tests, documentation, local commits and service-owned Git worktree/integration operations","dependency_network":p["dependency_network"],"coordinator":{"provider":p["provider"],"model":p["model"],"effort":p["effort"]},"workers":{"provider":p["provider"],"model":p["model"],"effort":p["effort"],"concurrency":p["concurrency"]},"main_policy":p["main_policy"],"fallback":p["fallback"],"capacity_policy":"persist wait and retry with backoff; no silent provider substitution","limits":"No mandatory call, repair or task-time ceilings; usage observed, cost unknown unless reported","retention":"Retain task branches/worktrees, dirty input and immutable evidence","boundary":"Project-scoped trusted model runtime; worktrees are not an OS security boundary. No remote push/publication, unrelated project or shared provider configuration changes."});
     if crate::provider_selection::enabled(s){
         let (prefs,_)=crate::provider_selection::preferences(s)?;
         result["schema_version"]=json!(2);result["routing"]=prefs.allowed_policy()?;
@@ -251,7 +251,12 @@ pub fn policy(s: &Session) -> Result<Value, String> {
     if result["project_workflow"]["completion"]=="github-pr"{result["boundary"]=json!("Approved exact GitHub repository/remote/base and merge method only; normal checks/reviews, no force/admin bypass. No unrelated destinations or shared provider configuration changes.");}
     Ok(result)
 }
-fn row(tx: &Transaction<'_>, kind: &str, key: &str) -> Result<Option<Value>, String> {
+fn row(
+    project: &Path,
+    tx: &Transaction<'_>,
+    kind: &str,
+    key: &str,
+) -> Result<Option<Value>, String> {
     tx.query_row(
         "SELECT record_json FROM development_records WHERE kind=?1 AND id=?2",
         params![kind, key],
@@ -259,14 +264,30 @@ fn row(tx: &Transaction<'_>, kind: &str, key: &str) -> Result<Option<Value>, Str
     )
     .optional()
     .map_err(|e| e.to_string())?
-    .map(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+    .map(|s| open_record(project, kind, &s))
     .transpose()
 }
-fn save(tx: &Transaction<'_>, kind: &str, key: &str, value: &Value) -> Result<(), String> {
-    tx.execute("INSERT INTO development_records(kind,id,work_id,record_json) VALUES(?1,?2,?3,?4) ON CONFLICT(kind,id) DO UPDATE SET record_json=excluded.record_json",params![kind,key,value["work_id"].as_str(),encode(value)?]).map_err(|e|e.to_string())?;
+fn open_record(project: &Path, kind: &str, raw: &str) -> Result<Value, String> {
+    let mut v =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid development record: {e}"))?;
+    crate::project_layout::references::open_development(project, kind, &mut v)?;
+    Ok(v)
+}
+fn save(
+    project: &Path,
+    tx: &Transaction<'_>,
+    kind: &str,
+    key: &str,
+    value: &Value,
+) -> Result<(), String> {
+    let mut value = value.clone();
+    crate::project_layout::references::store_development(project, kind, &mut value)?;
+    tx.execute("INSERT INTO development_records(kind,id,work_id,record_json) VALUES(?1,?2,?3,?4) ON CONFLICT(kind,id) DO UPDATE SET record_json=excluded.record_json",params![kind,key,value["work_id"].as_str(),encode(&value)?]).map_err(|e|e.to_string())?;
     Ok(())
 }
+
 fn invalidate_units(
+    project:&Path,
     tx: &Transaction<'_>,
     key: &str,
     generation: u64,
@@ -295,7 +316,7 @@ fn invalidate_units(
         };
         unit["steering_generation"] = json!(generation);
         unit["supersession_reason"] = json!(reason);
-        save(tx, "unit", &id, &unit)?;
+        save(project,tx, "unit", &id, &unit)?;
         event(tx, "development.requirement_delta", Some(key), &unit)?;
     }
     Ok(())
@@ -313,7 +334,7 @@ pub fn approve(
     if active > 0 {
         return Err("One approved project workflow is already active".into());
     }
-    if let Some(mut work) = row(tx, "workflow", task)? {
+    if let Some(mut work) = row(&s.project,tx, "workflow", task)? {
         if crate::candidate::writes_held(&work){return Err("End candidate validation or supply candidate feedback before revising approved scope; checkout ownership and original input remain preserved".into())}
         if matches!(work["status"].as_str(), Some("delivered" | "cancelled")) {
             return Err("Start a new request for completed or cancelled work".into());
@@ -338,8 +359,8 @@ pub fn approve(
         });
         work["attention"] = Value::Null;
         bump(&mut work);
-        invalidate_units(tx, task, generation, "new exact scope/policy authorization")?;
-        save(tx, "workflow", task, &work)?;
+        invalidate_units(&s.project,tx, task, generation, "new exact scope/policy authorization")?;
+        save(&s.project,tx, "workflow", task, &work)?;
         event(tx, "development.scope_reauthorized", Some(task), &work)?;
         return Ok(());
     }
@@ -353,7 +374,7 @@ pub fn approve(
         .map_err(|e| e.to_string())?;
     let mut w = json!({"schema_version":1,"work_id":task,"request_id":request,"status":"initializing","scope_base":current["base"],"decision_revision":current["decision_revision"],"authorization":auth,"policy":crate::request_routing::policy(s,task)?,"profile":profile(s)?,"revision":1,"requirement_generation":0,"steering":[],"coordinator_sequence":0,"pending":null,"summary":null,"checks":null,"obligations":[],"accepted":[],"attention":null});
     if w["policy"]["project_workflow"]["human_validation"]==true{w["obligations"]=json!([{"name":"policy:human-validation","status":"open","owner":"human","resolution":null}]);}
-    save(tx, "workflow", task, &w)?;
+    save(&s.project,tx, "workflow", task, &w)?;
     event(tx, "development.authorized", Some(task), &w)?;
     Ok(())
 }
@@ -405,22 +426,46 @@ impl Session {
     fn development_reserve_unit(&self,work:&Value,unit:&Value,event_kind:&str)->Result<bool,String>{
         if let Some(writer)=&self.workflow.writer{let(w,u,e)=(work.clone(),unit.clone(),event_kind.to_owned());return writer.call(move|s|s.development_reserve_unit(&w,&u,&e));}
         let mut c=self.workflow.connection()?;let tx=c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        let id=strv(unit,"unit_id")?;let Some(mut current)=row(&tx,"unit",id)?else{return Ok(false)};
+        let id=strv(unit,"unit_id")?;let Some(mut current)=row(&self.project,&tx,"unit",id)?else{return Ok(false)};
         if current["attempt_revision"]!=unit["attempt_revision"]||!matches!(current["status"].as_str(),Some("planned"|"ready")){return Ok(false);}
-        let actual=row(&tx,"workflow",strv(work,"work_id")?)?.ok_or("Missing parent")?;
-        let (_,revision)=crate::provider_selection::preferences(self)?;
+        let actual=row(&self.project,&tx,"workflow",strv(work,"work_id")?)?.ok_or("Missing parent")?;
+        let (preferences,revision)=crate::provider_selection::preferences(self)?;
         let stale=!matches!(actual["status"].as_str(),Some("running"|"initializing"))||unit["selection"]["preferences_revision"]!=revision||actual["policy"]!=work["policy"]||actual["requirement_generation"]!=work["requirement_generation"]||current["steering_generation"]!=unit["steering_generation"];
         if stale{
             current["attempt_revision"]=json!(current["attempt_revision"].as_u64().unwrap_or(1)+1);
             current["discarded_preparation"]=json!({"operation_id":unit["operation_id"],"reason":"Preferences or authority changed before reservation; no host launched"});
-            save(&tx,"unit",id,&current)?;event(&tx,"providers.reservation_fenced",current["work_id"].as_str(),&current)?;
-        }else{save(&tx,"unit",id,unit)?;event(&tx,event_kind,unit["work_id"].as_str(),unit)?;}
+            save(&self.project,&tx,"unit",id,&current)?;event(&tx,"providers.reservation_fenced",current["work_id"].as_str(),&current)?;
+        }else if available_worker_slots(&tx, preferences.concurrency, &actual)? == 0 {
+            return Ok(false);
+        }else{save(&self.project,&tx,"unit",id,unit)?;event(&tx,event_kind,unit["work_id"].as_str(),unit)?;}
         tx.commit().map_err(|e|e.to_string())?;Ok(!stale)
+    }
+    /// On interactive attachment an older busy service can consume the same
+    /// verified receipt through its normal poll. It remains the sole workflow writer.
+    pub fn reconcile_blocked_coordinators(&self) -> Result<(), String> {
+        if !self.development() { return Ok(()); }
+        for work in self.development_records("workflow")? {
+            let pending = &work["pending"];
+            let recovery = &work["recovery"];
+            if work["status"] != "running" || pending["kind"] != "coordinate"
+                || recovery["cause"] != "uncertain_execution" || recovery["phase"] != "blocked"
+                || recovery["operation_id"] != pending["operation_id"] { continue; }
+            let work_id = strv(&work, "work_id")?;
+            let op = strv(pending, "operation_id")?;
+            if [work_id, op].iter().any(|id| Path::new(id).file_name().and_then(|n| n.to_str()) != Some(*id)) {
+                return Err("Invalid pending coordinator identity".into());
+            }
+            let directory = op_dir(self, work_id, op);
+            if directory.join("active-host-attempt.json").is_file() {
+                Attempt::load(&self.workflow.state, &directory)?.reconcile_completed_coordinator(&self.key)?;
+            }
+        }
+        Ok(())
     }
     pub fn development_record(&self, kind: &str, key: &str) -> Result<Option<Value>, String> {
         let mut c = self.workflow.connection()?;
         let tx = c.transaction().map_err(|e| e.to_string())?;
-        row(&tx, kind, key)
+        row(&self.project,&tx, kind, key)
     }
     pub fn development_records(&self, kind: &str) -> Result<Vec<Value>, String> {
         let c = self.workflow.connection()?;
@@ -428,7 +473,7 @@ impl Session {
         st.query_map([kind], |r| r.get::<_, String>(0))
             .map_err(|e| e.to_string())?
             .map(|r| {
-                serde_json::from_str(&r.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+                open_record(&self.project,kind,&r.map_err(|e| e.to_string())?)
             })
             .collect()
     }
@@ -452,35 +497,55 @@ impl Session {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        if row(&tx, kind, key)?.as_ref() == Some(value) {
+        let previous = row(&self.project, &tx, kind, key)?;
+        if previous.as_ref() == Some(value) {
             return Ok(());
         }
-        if kind == "workflow"
-            && row(&tx, kind, key)?
-                .is_some_and(|v| v["requirement_generation"] != value["requirement_generation"])
+        if event_kind == "development.combined_checks" && previous.as_ref().is_none_or(|old|
+            old["pending"]["operation_id"] != value["checks"]["receipt"]["operation_id"]) {
+            // A reply or a later observation has already consumed this result.
+            return Ok(());
+        }
+        if kind == "workflow" && previous.as_ref().is_some_and(|v|
+            v["requirement_generation"] != value["requirement_generation"])
         {
-            return Err(
-                "Development requirements changed during operation; saved state preserved".into(),
-            );
+            return Err("Development requirements changed during operation; saved state preserved".into());
         }
         if crate::provider_selection::enabled(self){
-            if let Some(previous)=row(&tx,kind,key)?{
+            if let Some(previous)=previous.as_ref(){
+                if event_kind == "development.attention" && value["question"]["kind"] == "coordinator_retry"
+                    && previous["pending"] != value["pending"] { return Ok(()); }
                 if kind=="workflow"&&matches!(previous["status"].as_str(),Some("cancelling"|"cancelled"|"delivered"))&&previous["status"]!=value["status"]&&!(previous["status"]=="cancelling"&&value["status"]=="cancelled"){return Err("Terminal/cancelling request fences stale observation; preserve current state".into());}
                 if kind=="workflow"&&previous["policy"]!=value["policy"]{return Err("Provider policy changed during observation; reload the current request without replay".into());}
                 if kind=="unit"&&previous["attempt_revision"]!=value["attempt_revision"]&&event_kind!="development.capacity_resumed"&&!(event_kind=="development.evidence_retrieved"&&previous["status"]=="running"&&value["status"]=="ready"&&value["receipt"]["status"]=="completed"&&value["evidence_context"]["source_operation"]==previous["operation_id"]&&value["attempt_revision"].as_u64()==previous["attempt_revision"].as_u64().map(|n|n+1)){return Err("Task routing changed before reservation; reload future attempt".into());}
             }
         }
         if kind == "unit"
-            && row(&tx, kind, key)?
+            && row(&self.project,&tx, kind, key)?
                 .is_some_and(|v| v["steering_generation"] != value["steering_generation"])
         {
             return Err("Unit steering changed during result observation; retry observation of the same receipt".into());
         }
-        save(&tx, kind, key, value)?;
+        save(&self.project,&tx, kind, key, value)?;
         if kind == "workflow" && value["status"] == "delivered" {
             tx.execute("UPDATE session_tasks SET status='approved',state_revision=state_revision+1 WHERE task_id=?1 AND status!='approved'",[key]).map_err(|e|e.to_string())?;
         }
-        let mut public=value.clone();if let Some(o)=public.as_object_mut(){if let Some(context)=o.remove("evidence_context"){o.insert("evidence_context".into(),crate::development_context::audit(&context));}}
+        let public = if event_kind == "development.attention" {
+            json!({
+                "work_id": value["work_id"], "status": value["status"], "attention": value["attention"],
+                "pending": {"operation_id": value["pending"]["operation_id"]},
+                "recovery": {"operation_id":value["recovery"]["operation_id"], "cause":value["recovery"]["cause"],
+                             "recovery_id":value["recovery"]["recovery_id"]},
+                "question": value["question"], "head": value["head"],
+                "requirement_generation": value["requirement_generation"]
+            })
+        } else {
+            let mut public = value.clone();
+            if let Some(o) = public.as_object_mut() && let Some(context) = o.remove("evidence_context") {
+                o.insert("evidence_context".into(), crate::development_context::audit(&context));
+            }
+            public
+        };
         let (seq, _) = event(&tx, event_kind, value["work_id"].as_str(), &public)?;
         if let Some(r) = value["request_id"].as_str() {
             request_history::tag(
@@ -599,7 +664,7 @@ impl Session {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         let key = strv(work, "work_id")?;
-        let current = row(&tx, "workflow", key)?.ok_or("Workflow missing")?;
+        let current = row(&self.project,&tx, "workflow", key)?.ok_or("Workflow missing")?;
         if current["pending"]["operation_id"] != operation
             || current["requirement_generation"] != work["requirement_generation"]
         {
@@ -610,23 +675,23 @@ impl Session {
             if crate::provider_selection::switch_pending(self)&&switch["mode"]=="interrupt"{
                 let mut retained=current.clone();retained["pending"]=Value::Null;retained["last_context_sha256"]=Value::Null;
                 retained["interrupted_coordinator"]=json!({"operation_id":operation,"result_adopted":false,"settled_receipt":work["last_coordinator_result"]["receipt"]});
-                save(&tx,"workflow",key,&retained)?;event(&tx,"providers.late_decision_fenced",Some(key),&retained)?;tx.commit().map_err(|e|e.to_string())?;return Ok(());
+                save(&self.project,&tx,"workflow",key,&retained)?;event(&tx,"providers.late_decision_fenced",Some(key),&retained)?;tx.commit().map_err(|e|e.to_string())?;return Ok(());
             }
             if current["policy"]!=work["policy"]{return Err("Provider policy amended while decision settled; preserve receipt and review current state".into());}
         }
         for (kind, id, value, event_kind) in records {
-            if let Some(previous)=row(&tx,kind,id)? {
+            if let Some(previous)=row(&self.project,&tx,kind,id)? {
                 if kind!="unit" || event_kind!="development.assignment_retired" || value["status"]!="superseded"
                     || value["retirement"]["source_operation"]!=operation || value["retirement"]["assignment_sha256"]!=hash(&previous)?
                     || !matches!(previous["status"].as_str(),Some("planned"|"ready")) || previous["work_id"]!=work["work_id"] {
                     return Err("Decision target already exists or changed; preserve and reconcile".into());
                 }
             } else if event_kind=="development.assignment_retired" {return Err("Retirement target disappeared; preserve and reconcile".into());}
-            save(&tx, kind, id, value)?;
+            save(&self.project,&tx, kind, id, value)?;
             let (seq,_)=event(&tx,event_kind,Some(key),value)?;
-            if kind=="candidate"{let mut presented=value.clone();presented["event_seq"]=json!(seq);presented["at"]=json!(now());save(&tx,kind,id,&presented)?;}
+            if kind=="candidate"{let mut presented=value.clone();presented["event_seq"]=json!(seq);presented["at"]=json!(now());save(&self.project,&tx,kind,id,&presented)?;}
         }
-        save(&tx, "workflow", key, work)?;
+        save(&self.project,&tx, "workflow", key, work)?;
         let mut public=work.clone();if let Some(o)=public.as_object_mut(){if let Some(context)=o.remove("evidence_context"){o.insert("evidence_context".into(),crate::development_context::audit(&context));}}
         if work["recovery"]!=current["recovery"]&&work["recovery"]["cause"]=="equivalent_work"{event(&tx,"development.reassessment",Some(key),&json!({"work_id":key,"request_id":work["request_id"],"recovery":work["recovery"],"progress_sha256":work["progress"]["current"]["sha256"]}))?;}
         event(&tx, "development.coordinator_decision", Some(key), &public)?;
@@ -645,7 +710,7 @@ impl Session {
             return Ok(p);
         }
         let key = strv(&body["payload"], "work_id")?;
-        let mut work = row(&tx, "workflow", key)?.ok_or("Workflow not found")?;
+        let mut work = row(&self.project,&tx, "workflow", key)?.ok_or("Workflow not found")?;
         if body["action"]=="development.steer"&&crate::candidate::writes_held(&work){return Err("Use candidate feedback or end validation before changing requirements; the validation checkout is preserved".into())}
         if body["action"] == "development.reply" {
             let stable_question=crate::coordination::enabled(self)&&body["payload"]["coordination_version"]==1&&body["payload"]["question_sha256"]==hash(&work["question"])?;
@@ -654,12 +719,38 @@ impl Session {
             }
             let text=strv(&body["payload"],"text")?;
             if text.trim().is_empty() || text.len()>16000{return Err("Answer is empty or too large".into())}
+            if work["question"]["kind"] == "coordinator_retry" {
+                if !text.trim().eq_ignore_ascii_case("retry") {
+                    return Err("The task is waiting. Reply retry to request a fresh coordinator decision.".into());
+                }
+                let receipt = failed_coordinator_reply(self, &work)?.ok_or("Coordinator failure evidence changed")?;
+                if work["question"]["receipt_sha256"] != hash(&receipt)? || !authority(self,&work)? {
+                    return Err("Coordinator retry no longer matches the recorded attempt or scope".into());
+                }
+                work["pending"] = Value::Null;
+            }
+            if work["question"]["kind"] == "check_prerequisite" && text.trim().eq_ignore_ascii_case("recheck") {
+                let op = strv(&work["question"], "source_operation")?;
+                let packet = read(&op_dir(self, key, op).join("packet.json"))?;
+                if !work["pending"].is_null() || !authority(self, &work)?
+                    || hash(&packet)? != work["checks"]["receipt"]["packet_sha256"]
+                    || packet["operation_kind"] != "development-check" || packet["operation_id"] != op
+                    || packet["run_id"] != key || packet["project_key"] != self.key
+                    || packet["request_id"] != work["request_id"] || packet["checked_commit"] != work["head"]
+                    || packet["scope_base"] != work["scope_base"] || packet["policy"] != work["policy"]
+                    || packet["requirement_generation"] != work["requirement_generation"]
+                {
+                    return Err("The checked revision or its approval changed. Ask the coordinator to reassess the checks.".into());
+                }
+                let checks = serde_json::from_value(packet["checks"].clone()).map_err(|e| e.to_string())?;
+                prepare_development_checks(self, &mut work, checks)?;
+            }
             let answer=json!({"question":work["question"],"text":text,"source_command":body["command_id"],"scope_base":work["scope_base"],"policy_unchanged":true});
             if !work["answers"].is_array(){work["answers"]=json!([])}
             work["answers"].as_array_mut().unwrap().push(answer.clone());
             work["recovery"]=recovery::resolved(&work["recovery"],json!({"saved_answer":answer}));
             work["question"]=Value::Null;work["status"]=json!("running");work["attention"]=Value::Null;work["last_context_sha256"]=Value::Null;
-            bump(&mut work);save(&tx,"workflow",key,&work)?;
+            bump(&mut work);save(&self.project,&tx,"workflow",key,&work)?;
             let (seq,_)=event(&tx,"development.answer",Some(key),&answer)?;
             request_history::tag(&tx,seq,strv(&work,"request_id")?,"user")?;
             let out=json!({"status":"accepted","work_id":key,"task_status":"running","scope_unchanged":true});
@@ -720,10 +811,10 @@ impl Session {
                     u["status"] = json!("superseded");
                 }
                 u["steering_generation"] = json!(generation);
-                save(&tx, "unit", &uid, &u)?;
+                save(&self.project,&tx, "unit", &uid, &u)?;
                 event(&tx, "development.requirement_delta", Some(key), &u)?;
             }
-            save(&tx, "workflow", key, &work)?;
+            save(&self.project,&tx, "workflow", key, &work)?;
             let (seq, _) = event(
                 &tx,
                 "conversation.message",
@@ -762,7 +853,7 @@ impl Session {
             work["summary"] = Value::Null;
             work["checks"] = Value::Null;
             bump(&mut work);
-            save(&tx, "workflow", key, &work)?;
+            save(&self.project,&tx, "workflow", key, &work)?;
             event(&tx, "development.cancel_requested", Some(key), &work)?;
             let out = json!({"status":"accepted","work_id":key,"task_status":"cancelling"});
             commit(&tx, body, &out)?;
@@ -809,7 +900,7 @@ impl Session {
         work["attention"] = Value::Null;
         work["last_context_sha256"] = Value::Null;
         work["revision"] = json!(work["revision"].as_u64().unwrap() + 1);
-        save(&tx, "workflow", key, &work)?;
+        save(&self.project,&tx, "workflow", key, &work)?;
         event(&tx, "development.resumed", Some(key), &work)?;
         let out = json!({"status":"accepted"});
         commit(&tx, body, &out)?;
@@ -1007,13 +1098,13 @@ pub(crate) fn worker_write_roots(packet:&Value)->Result<Vec<PathBuf>,String>{
     }
     Ok(roots)
 }
-const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision for a substantive human question. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. Assign repairs or follow-up work as needed rather than following a fixed sequence. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation or review), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
+const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. Assign repairs or follow-up work as needed rather than following a fixed sequence. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation or review), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
 const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Disclose test doubles/stubs as remaining obligations; production behavior may not silently use them. If assignment.continuation_snapshot is present, this is a fresh revision after a positively settled capacity refusal: inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
 pub fn instruction(packet:&Value)->&'static str {
     if packet["operation_kind"] == "conversation" && packet["selected_context"]["interaction"]["version"]==1 {
         crate::coordination::DISCUSSION
     } else if packet["operation_kind"] == "conversation" {
-        "You are Waywr's conversational coordinator. Use only the supplied packet, no tools. Respond using schema_version 3 with assistant_text, evidence_refs and action. action:null for discussion; upsert_proposal to save the requested scope with exact selected_context.scope.base (null initially); ask_question only for genuinely missing decisions. A proposal contains title, objective, deliverables, in_scope, out_of_scope, constraints, acceptance_criteria, unresolved_decisions. All lists strings. Scope and operating policy approval happen through the TUI; discussion never authorizes work. Approved development will run via Waywr workers automatically. The operating policy is supplied by the application, not your prose. Do not claim that a scope is already saved or that a worker ran. Explain pending application validation. Develop the plan and intended decomposition from this conversation and supplied project context; explain it to the human and refine it before proposing approval. Do not infer an application or task sequence. While development is active, use request_context to answer progress questions; ordinary discussion cannot silently steer or expand scope. Explain explicit /steer for in-scope changes and /reply for an open development question. No arbitrary budget/call limits. Return no hidden reasoning."
+        "You are Waywr's conversational coordinator. Use only the supplied packet, no tools. Respond using schema_version 3 with assistant_text, evidence_refs and action. action:null for discussion; upsert_proposal to save the requested scope with exact selected_context.scope.base (null initially); ask_question only for genuinely missing decisions. A proposal contains title, objective, deliverables, in_scope, out_of_scope, constraints, acceptance_criteria, unresolved_decisions. All lists strings. Scope and operating policy approval happen through the TUI; discussion never authorizes work. Approved development will run via Waywr workers automatically. The operating policy is supplied by the application, not your prose. Do not claim that a scope is already saved or that a worker ran. Explain pending application validation. Develop the plan and intended decomposition from this conversation and supplied project context; explain it to the human and refine it before proposing approval. Do not infer an application or task sequence. While development is active, use request_context to answer progress questions; ordinary discussion cannot silently steer or expand scope. Point people to F9 to review and answer a pending request. Use /steer for in-scope changes. No arbitrary budget/call limits. Return no hidden reasoning."
     } else if packet["operation_kind"]=="development-review" {
         "You are Waywr's independent review worker. No tools or edits. Review the exact frozen target commits, bases, full selected diffs, requirements, policy and check claims. Return schema_version 1, summary, reviewed_commits in supplied order, findings as concrete strings, requires_changes boolean. Identify risks and missing evidence without inventing executed checks. A review is advisory evidence; only the coordinator and service can integrate. No commit field, no empty commits, no hidden reasoning."
     } else if packet["operation_kind"] == "development-worker" {
@@ -1071,12 +1162,64 @@ pub(crate) fn op_dir(s: &Session, work: &str, op: &str) -> PathBuf {
         .join(work)
         .join(op)
 }
+/// A coordinator can only propose an action through its validated result.
+/// A failed receipt plus local settlement allows a new decision by request,
+/// even when the remote provider's final status remains unknown.
+pub(crate) fn failed_coordinator_reply(s: &Session, work: &Value) -> Result<Option<Value>, String> {
+    let pending = &work["pending"];
+    if pending["kind"] != "coordinate" { return Ok(None); }
+    let key = strv(work, "work_id")?;
+    let op = strv(pending, "operation_id")?;
+    if [key, op].iter().any(|id| Path::new(id).file_name().and_then(|n| n.to_str()) != Some(*id)) {
+        return Err("Invalid pending coordinator identity".into());
+    }
+    let directory = op_dir(s, key, op);
+    if !directory.join("active-host-attempt.json").is_file() { return Ok(None); }
+    let attempt = Attempt::load(&s.workflow.state, &directory)?;
+    let Some(done) = attempt.validated_receipt()? else { return Ok(None); };
+    if done["status"] != "failed" || done["exit_code"] != 3 || !done["result_sha256"].is_null()
+        || ["result.json","uncertain.json","cancel.json","retired.json"].iter().any(|m| attempt.directory.join(m).exists()) {
+        return Ok(None);
+    }
+    let packet = read(&directory.join("packet.json"))?;
+    let proof = read(&attempt.directory.join("completion.json"))?;
+    if attempt.intent()?["project_key"] != s.key || done["packet_sha256"] != hash(&packet)?
+        || packet["operation_id"] != op || packet["run_id"] != key || packet["development"] != true
+        || packet["operation_kind"] != "development-coordinator" || packet["execution"]["runtime"]["protocol"] != 1
+        || packet["execution"]["profile"] != "development-profiles-v1" || proof["provider_selection_v1"] != true
+        || proof["category"] != "uncertain" || proof["settled"] != true || proof["known_completion"] != false
+        || proof["capabilities_valid"] != true || proof["action_valid"] != false || proof["no_model_request_sent"] != false {
+        return Ok(None);
+    }
+    Ok(Some(done))
+}
 fn bump(w: &mut Value) {
     w["revision"] = json!(w["revision"].as_u64().unwrap_or(0) + 1)
 }
 fn belongs(v: &Value, work: &Value) -> bool {
     v["work_id"] == work["work_id"]
 }
+/// Count both implementation and review reservations in the same project database.
+fn available_worker_slots(
+    connection: &rusqlite::Connection,
+    project_limit: crate::provider_selection::WorkerLimit,
+    work: &Value,
+) -> Result<u64, String> {
+    use crate::provider_selection::WorkerLimit;
+    let request_limit = match work["policy"]["workers"].get("concurrency") {
+        Some(value) => serde_json::from_value::<WorkerLimit>(value.clone())
+            .map_err(|e| format!("Invalid approved worker limit: {e}"))?,
+        None => WorkerLimit::Limited(1),
+    };
+    let (project_running, request_running): (i64, i64) = connection.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE work_id=?1) FROM development_records
+         WHERE kind='unit' AND json_extract(record_json,'$.status')='running'",
+        [strv(work, "work_id")?],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|e| e.to_string())?;
+    Ok(project_limit.slots(project_running as u64).min(request_limit.slots(request_running as u64)))
+}
+
 fn units(s: &Session, w: &Value) -> Result<Vec<Value>, String> {
     Ok(s.development_records("unit")?
         .into_iter()
@@ -1428,14 +1571,16 @@ impl Service {
         }
         for mut e in s.development_records("effect")?.into_iter().filter(|e|belongs(e,w)&&matches!(e["status"].as_str(),Some("intent"|"applied"))){
             let promote=e["kind"]=="promote";
+            let ordinary_target = promote && w["policy"]["project_workflow"].is_object();
             let tree=if promote{s.project.clone()}else{PathBuf::from(strv(w,"integration_worktree")?)};
-            let head=git(&tree,&["rev-parse","HEAD"])?;
+            let head=if ordinary_target {crate::project_workflow::ref_head(&tree,strv(w,"main_branch")?)?} else {git(&tree,&["rev-parse","HEAD"])?};
             let eid=strv(&e,"effect_id")?.to_owned();
             let applied=if promote{head==e["submitted_commit"]}else{head!=e["expected_head"]&&git(&tree,&["log","-1","--format=%B"])?.contains(&format!("Waywr-Intent: {eid}"))&&git(&tree,&["rev-parse","HEAD^1"])?==e["expected_head"]&&git(&tree,&["rev-parse","HEAD^2"])?==e["submitted_commit"]};
-            let unstarted=w["recovery"]["cause"]=="git_effect"&&head==e["expected_head"]&&!op_dir(s,&key,&eid).join("git-may-have-started.json").exists();
-            if !(applied||unstarted)||clean(&tree).is_err(){return Ok(())}
+            let unstarted=matches!(w["recovery"]["cause"].as_str(),Some("git_effect"|"delivery_checkout"))&&head==e["expected_head"]&&!op_dir(s,&key,&eid).join("git-may-have-started.json").exists();
+            if !(applied||unstarted)||(!ordinary_target && clean(&tree).is_err()){return Ok(())}
             if !w["recovery"].is_object(){w["recovery"]=recovery::observe(w,Cause::GitEffect,&key,&eid,"Reconciling the saved Git effect",json!({"effect":e}))?;}
             self.apply_development_effect(w,&mut e)?;
+            if e["status"] != "recorded" { return Ok(()); }
             w["recovery"]=recovery::resolved(&w["recovery"],json!({"effect_id":eid,"result_commit":e["result_commit"],"already_applied":applied}));
             if w["status"]=="attention"{w["status"]=json!("running");w["attention"]=Value::Null;}
             w["last_context_sha256"]=Value::Null;bump(w);recovery::retain_contract(s)?;
@@ -1472,6 +1617,7 @@ impl Service {
                 }
                 work["status"] = json!("attention");
                 work["attention"] = json!(reason);
+                if self.session.development_record("workflow", &key)?.as_ref() == Some(&work) { continue; }
                 bump(&mut work);
                 self.session
                     .development_save("workflow", &key, &work, "development.attention")?;
@@ -1587,7 +1733,7 @@ impl Service {
                                         let summary=if packet["context_delivery"]["memory_version"]==2{result["context_summary"].as_str().unwrap_or("")}else{result["summary"].as_str().unwrap_or("")};
                                         let releases=result["release_evidence"].as_array().map(|all|all.iter().filter_map(|v|v.as_str().map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
                                         let exchange=crate::development_context::retrieve_with_memory(s,&directory,&packet,&requests,&u["evidence_context"],summary,&result["findings"],&releases)?;
-                                        u["evidence_context"]=crate::development_context::reference(&directory,&exchange)?;
+                                        u["evidence_context"]=crate::development_context::reference(s,&directory,&exchange)?;
                                         u["status"]=json!("ready");u["attempt_revision"]=json!(u["attempt_revision"].as_u64().unwrap_or(1)+1);
                                         s.development_save("unit",strv(u,"unit_id")?,u,"development.evidence_retrieved")?;
                                         bump(w);w["last_context_sha256"]=Value::Null;s.development_save("workflow",&key,w,"development.progress")?;return Ok(());
@@ -1854,7 +2000,7 @@ impl Service {
                 // assignments still use their own exact bases and worktrees.
                 self.start_development_units(w)?;return Ok(());
             }
-            if w["recovery"]["cause"]=="git_effect"{w["recovery"]=recovery::resolved(&w["recovery"],json!({"effect_id":effect["effect_id"],"result_commit":effect["result_commit"]}));w["attention"]=Value::Null;s.development_save("workflow",&key,w,"development.recovery_resolved")?;}
+            if effect["status"]=="recorded" && matches!(w["recovery"]["cause"].as_str(),Some("git_effect"|"delivery_checkout")){w["recovery"]=recovery::resolved(&w["recovery"],json!({"effect_id":effect["effect_id"],"result_commit":effect["result_commit"]}));w["attention"]=Value::Null;s.development_save("workflow",&key,w,"development.recovery_resolved")?;}
             w.as_object_mut().unwrap().remove("recovery_boundary");
             return Ok(());
         }
@@ -1946,7 +2092,15 @@ hash(&json!([
         let key = strv(w, "work_id")?;
         let all = units(s, w)?;
         // Start independent ready units up to configured capacity; one assigned worktree per unit.
-        let mut running = all.iter().filter(|u| u["status"] == "running").count();
+        if !all.iter().any(|u| matches!(u["status"].as_str(),Some("planned"|"ready"|"capacity-waiting"))) {
+            return Ok(());
+        }
+        let project_limit = if crate::provider_selection::enabled(s) {
+            crate::provider_selection::preferences(s)?.0.concurrency
+        } else {
+            crate::provider_selection::WorkerLimit::Unlimited
+        };
+        let mut slots = available_worker_slots(&s.workflow.connection()?, project_limit, w)?;
         for u in &mut all.clone() {
             if u["status"] == "capacity-waiting"
                 && now() >= u["retry_at"].as_f64().unwrap_or(f64::MAX)
@@ -1961,7 +2115,7 @@ hash(&json!([
                     "development.capacity_resumed",
                 )?;
             }
-            if running >= w["policy"]["workers"]["concurrency"].as_u64().unwrap_or(1) as usize {
+            if slots == 0 {
                 break;
             }
             if matches!(u["status"].as_str(), Some("planned" | "ready"))
@@ -2001,7 +2155,7 @@ hash(&json!([
                     crate::development_context::prepare(s,&op_dir(s,key,&op),&mut packet)?;
                     fit_development_packet(&mut packet)?;
                     operation::prepare_host(&s.workflow.state,&op_dir(s,key,&op),&packet,&s.key).map_err(|e|e.detail)?;
-                    if s.development_reserve_unit(w,u,"development.review_started")?{running+=1;}return Ok(());
+                    if s.development_reserve_unit(w,u,"development.review_started")?{slots -= 1;}return Ok(());
                 }
                 preparation_cause=Cause::Workspace;
                 let tree = PathBuf::from(strv(u, "worktree")?);
@@ -2041,8 +2195,8 @@ hash(&json!([
                 operation::prepare_host(&s.workflow.state, &op_dir(s, &key, &op), &packet, &s.key)
                     .map_err(|e| e.detail)?;
                 if crate::provider_selection::enabled(s){
-                    if s.development_reserve_unit(w,u,"development.assignment_started")?{running+=1;}
-                }else{s.development_save("unit",strv(u,"unit_id")?,u,"development.assignment_started")?;running+=1;}
+                    if s.development_reserve_unit(w,u,"development.assignment_started")?{slots -= 1;}
+                }else{s.development_save("unit",strv(u,"unit_id")?,u,"development.assignment_started")?;slots -= 1;}
                 Ok(())})();
                 if let Err(error)=prepared{
                     if !crate::provider_selection::enabled(s){return Err(error)}
@@ -2229,13 +2383,24 @@ hash(&json!([
                 bump(w);
                 return s.development_save("workflow", &key, w, "development.operation_failed");
             }
+            if let Some(receipt) = failed_coordinator_reply(s,w)? {
+                let prompt = "The provider returned no usable coordinator reply. Choose Retry coordinator in F9 or reply retry.";
+                w["question"] = json!({"kind":"coordinator_retry","prompt":prompt,"reason":"The local call ended. The provider’s final status is unknown.",
+                    "source_operation":op,"scope_base":w["scope_base"],"receipt_sha256":hash(&receipt)?});
+                w["attention"] = json!(prompt);
+                w["status"] = json!("attention");
+                w["recovery"] = recovery::observe(w,Cause::ProductDecision,&key,op,prompt,json!({"receipt":receipt}))?;
+                bump(w);
+                return s.development_save("workflow",&key,w,"development.attention");
+            }
             return Err(format!(
                 "Coordinator/check outcome needs reconciliation; immutable evidence {}: {}",
                 dir.display(),
                 done["error"]
             ));
         }
-        let result = read(&operation::result_path(&dir).map_err(|e| e.detail)?)?;
+        let result_path = operation::result_path(&dir).map_err(|e| e.detail)?;
+        let result = read(&result_path)?;
         let frozen_packet = read(&dir.join("packet.json"))?;
         if hash(&frozen_packet)? != done["packet_sha256"] {
             return Err("Coordinator/check packet differs from its immutable receipt".into());
@@ -2264,9 +2429,23 @@ hash(&json!([
                 return Err("Integration revision changed during checks".into());
             }
             clean(Path::new(strv(w, "integration_worktree")?))?;
-            let attempt=Attempt::load(&s.workflow.state,&dir)?;let generated=attempt.directory.join("generated-after.json");
-            w["checks"] = json!({"commit":pending["checked_commit"],"result":result,"evidence":dir,"receipt":done,"generated_resources":if generated.exists(){json!({"path":generated,"sha256":execution::hash_file(&generated)?})}else{Value::Null}});
+            let generated = result_path.with_file_name("generated-after.json");
+            w["checks"] = json!({"commit":pending["checked_commit"],"result":result,"evidence":crate::project_layout::references::stored(&s.project,&dir),"receipt":done,"generated_resources":if generated.exists(){json!({"path":crate::project_layout::references::stored(&s.project,&generated),"sha256":execution::hash_file(&generated)?})}else{Value::Null}});
             w["generated_resources"]=w["checks"]["generated_resources"].clone();
+            if let Some((dependency, command)) = blocked_check(&result, &frozen_packet) {
+                let name = dependency.name;
+                let action = match dependency.kind {
+                    DependencyKind::Executable => format!("Make the {name} command available to the check runner."),
+                    DependencyKind::PkgConfig => format!("Provide the development files that supply {name}.pc for pkg-config."),
+                    DependencyKind::CMake => format!("Provide the {name} development package for CMake."),
+                };
+                let prompt = format!("{action} Blocked check: {command}");
+                w["question"] = json!({"kind":"check_prerequisite","prompt":prompt,
+                    "reason":"After setup, choose Run checks again in F9. Use /reply to discuss another way to verify the work.",
+                    "source_operation":op});
+                w["status"] = json!("attention");
+                w["attention"] = json!(prompt);
+            }
             bump(w);
             w["last_context_sha256"] = Value::Null;
             s.development_save("workflow", &key, w, "development.combined_checks")?;
@@ -2304,7 +2483,7 @@ hash(&json!([
                 "retrieve" => {
                     let summary=if frozen_packet["context_delivery"]["memory_version"]==2{&decision.context_summary}else{&decision.assistant_text};
                     let exchange=crate::development_context::retrieve_with_memory(s,&dir,&frozen_packet,&decision.evidence_requests,&w["evidence_context"],summary,&json!([]),&decision.release_evidence)?;
-                    w["evidence_context"]=crate::development_context::reference(&dir,&exchange)?;
+                    w["evidence_context"]=crate::development_context::reference(s,&dir,&exchange)?;
                     records.push(("context_exchange".into(),format!("{key}-{op}"),json!({"work_id":key,"request_id":w["request_id"],"operation_id":op,"packet_sha256":hash(&frozen_packet)?,"requests":decision.evidence_requests,"response":crate::development_context::audit(&w["evidence_context"]),"evidence":dir.join("context-exchange.json")}),"development.evidence_retrieved".into()));
                     w["last_context_sha256"]=Value::Null;
                     w["evidence_pending"]=json!(true);
@@ -2459,7 +2638,7 @@ hash(&json!([
                     git(&s.project,&["merge-base","--is-ancestor",strv(w,"target_base_commit")?,&target]).map_err(|_|"Target moved non-fast-forward; preserve both histories and obtain a substantive baseline decision before changing integration authority")?;
                     let id=format!("target-{}",&target[..12]);let e=json!({"schema_version":1,"effect_id":id,"work_id":key,"request_id":w["request_id"],"kind":"target-merge","status":"intent","expected_head":w["head"],"submitted_commit":target,"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"owner_generation":self.generation});records.push(("effect".into(),id,e,"development.integration_intent".into()));w["last_context_sha256"]=Value::Null;
                 }
-                "check" => self.prepare_development_checks(w, decision.checks)?,
+                "check" => prepare_development_checks(s, w, decision.checks)?,
                 "complete" => {
                     if w["checks"]["commit"] != w["head"] || w["checks"]["result"]["passed"] != true
                     {
@@ -2560,25 +2739,6 @@ hash(&json!([
         if !crate::provider_selection::enabled(s)||s.development_record("workflow",&key)?.is_some_and(|v|v["interrupted_coordinator"]["operation_id"]!=op){s.development_say(w, &narrative)?;}
         Ok(())
     }
-    fn prepare_development_checks(
-        &self,
-        w: &mut Value,
-        checks: Vec<Vec<String>>,
-    ) -> Result<(), String> {
-        let s = &self.session;
-        let key = strv(w, "work_id")?.to_owned();
-        if checks.is_empty() {
-            return Err("No combined check commands selected".into());
-        }
-        let seq = w["coordinator_sequence"].as_u64().unwrap() + 1;
-        let op = format!("checks-{seq}");
-        let packet = json!({"schema_version":1,"development":true,"operation_kind":"development-check","operation_id":op,"run_id":key,"stage":"checks","role":"checks","provider":"local","model":"local","project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"worktree":w["integration_worktree"],"checked_commit":w["head"],"checks":checks,"generated_resources":w["generated_resources"]});
-        operation::prepare_host(&s.workflow.state, &op_dir(s, &key, &op), &packet, &s.key)
-            .map_err(|e| e.detail)?;
-        w["pending"] = json!({"operation_id":op,"kind":"check","started_at":now(),"checked_commit":w["head"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"]});
-        w["coordinator_sequence"] = json!(seq);
-        Ok(())
-    }
     pub(crate) fn apply_development_effect(
         &self,
         w: &mut Value,
@@ -2616,6 +2776,16 @@ hash(&json!([
             return Err("Git effect branch changed externally; retained for reconciliation".into());
         }
         let marker = op_dir(s, &key, &eid).join("git-may-have-started.json");
+        if (head == submitted || (head == expected && !marker.exists()))
+            && let Some(owner) = &target_owner
+            && let Some(reason) = crate::project_workflow::checkout_blocker(owner,&branch,&head,&submitted)? {
+            w["recovery"] = recovery::observe(w,Cause::DeliveryCheckout,&key,&eid,&reason,
+                json!({"effect_sha256":hash(e)?,"target":branch}))?;
+            w["attention"] = json!(reason);
+            w.as_object_mut().unwrap().remove("recovery_boundary");
+            recovery::retain_contract(s)?;
+            return s.development_save("workflow",&key,w,"development.recovery");
+        }
         if head != expected {
             let applied = if promote {
                 head == submitted
@@ -2627,9 +2797,9 @@ hash(&json!([
             if !applied {
                 return Err("Git head diverged from saved integration intent; no replay".into());
             }
-            if !ordinary_target||target_owner.is_some(){clean(&tree)?;}
+            if !ordinary_target { clean(&tree)?; }
         } else {
-            if !ordinary_target||target_owner.is_some(){clean(&tree)?;}
+            if !ordinary_target { clean(&tree)?; }
             if tree.join(".git/MERGE_HEAD").exists()
                 || git(&tree, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok()
             {
@@ -2805,6 +2975,88 @@ hash(&json!([
     }
 }
 
+fn prepare_development_checks(
+    s: &Session,
+    w: &mut Value,
+    checks: Vec<Vec<String>>,
+) -> Result<(), String> {
+    let key = strv(w, "work_id")?.to_owned();
+    if checks.is_empty() {
+        return Err("No combined check commands selected".into());
+    }
+    let seq = w["coordinator_sequence"].as_u64().unwrap() + 1;
+    let op = format!("checks-{seq}");
+    let operation = op_dir(s, &key, &op);
+    let output_operation = crate::project_layout::references::stored(&s.project, &operation);
+    let packet = json!({"schema_version":1,"development":true,"operation_kind":"development-check","output_operation":output_operation,"operation_id":op,"run_id":key,"stage":"checks","role":"checks","provider":"local","model":"local","project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"worktree":w["integration_worktree"],"checked_commit":w["head"],"checks":checks,"generated_resources":w["generated_resources"]});
+    operation::prepare_host(&s.workflow.state, &operation, &packet, &s.key)
+        .map_err(|e| e.detail)?;
+    w["pending"] = json!({"operation_id":op,"kind":"check","started_at":now(),"checked_commit":w["head"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"]});
+    w["coordinator_sequence"] = json!(seq);
+    Ok(())
+}
+
+fn dependency_name(name: &str) -> bool {
+    name.len() <= 128 && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DependencyKind {
+    Executable,
+    PkgConfig,
+    CMake,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CheckDependency<'a> {
+    kind: DependencyKind,
+    name: &'a str,
+}
+
+fn dependency_diagnostic(stderr: &str, exit_code: Option<i32>) -> Option<CheckDependency<'_>> {
+    stderr.lines().find_map(|line| {
+        let line = line.trim();
+        if let Some(package) = line.strip_prefix("Package '")
+            && let Some((name, source)) = package.split_once("', required by '")
+            && source.ends_with("', not found") && dependency_name(name)
+        {
+            return Some(CheckDependency { kind: DependencyKind::PkgConfig, name });
+        }
+        if let Some(package) = line.strip_prefix("Could not find a package configuration file provided by \"")
+            && let Some((name, _)) = package.split_once("\" with any of")
+            && dependency_name(name)
+        {
+            return Some(CheckDependency { kind: DependencyKind::CMake, name });
+        }
+        if exit_code != Some(127) { return None; }
+        let (location, name) = line.strip_suffix(": command not found")
+            .or_else(|| line.strip_suffix(": not found"))?.rsplit_once(": ")?;
+        let (_, line_number) = location.rsplit_once(": ")?;
+        let number = line_number.strip_prefix("line ").unwrap_or(line_number);
+        (number.parse::<u32>().is_ok() && dependency_name(name))
+            .then_some(CheckDependency { kind: DependencyKind::Executable, name })
+    })
+}
+
+fn blocked_check<'a>(result: &'a Value, packet: &Value) -> Option<(CheckDependency<'a>, String)> {
+    if result["passed"] != false || result["checked_commit"] != packet["checked_commit"] {
+        return None;
+    }
+    let rows = result["checks"].as_array()?;
+    rows.iter().zip(packet["checks"].as_array()?).find_map(|(row, argv)| {
+        if row["success"] != false || row["argv"] != *argv { return None; }
+        let dependency = CheckDependency::deserialize(&row["missing_dependency"]).ok().or_else(|| {
+            // Earlier runners retained the diagnostic tail.
+            dependency_diagnostic(row["tail"].as_str()?, row["exit_code"].as_i64()?.try_into().ok())
+        })?;
+        if !dependency_name(dependency.name) { return None; }
+        let args = argv.as_array()?.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+        Some((dependency, args.join(" ")))
+    })
+}
+
 fn validate_check_argv(tree: &Path, argv: &[String]) -> Result<(), String> {
     let Some(program) = argv.first() else {
         return Err("Empty check command".into());
@@ -2857,6 +3109,12 @@ fn validate_check_argv(tree: &Path, argv: &[String]) -> Result<(), String> {
 }
 /// Executed as a child inside the existing supervised operation group. No model involved.
 pub fn check_child(packet_path: &Path) -> Result<(), String> {
+    let result = execute_checks(packet_path)?;
+    println!("{}", json!({"type":"result","result":result}));
+    Ok(())
+}
+
+fn execute_checks(packet_path: &Path) -> Result<Value, String> {
     use std::io::Write;
     let packet = read(packet_path)?;
     let tree = Path::new(strv(&packet, "worktree")?);
@@ -2864,8 +3122,28 @@ pub fn check_child(packet_path: &Path) -> Result<(), String> {
     if git(tree, &["rev-parse", "HEAD"])? != expected {
         return Err("Checked revision differs before execution".into());
     }
-    let evidence=packet_path.parent().ok_or("Missing check directory")?;
-    crate::project_resources::begin_generated(tree,&packet["policy"],evidence,&packet["generated_resources"])?;
+    let evidence = packet_path.parent().ok_or("Missing check directory")?;
+    crate::project_resources::begin_generated(
+        tree,
+        &packet["policy"],
+        evidence,
+        &packet["generated_resources"],
+    )?;
+    let evidence_dir = evidence.join("checks");
+    let saved_dir = match packet["output_operation"].as_str().map(Path::new) {
+        Some(relative) if relative.is_relative() => {
+            let operation = evidence
+                .ancestors()
+                .find(|p| p.ends_with(relative))
+                .ok_or("Check output directory differs from its prepared operation")?;
+            relative.join(
+                evidence_dir
+                    .strip_prefix(operation)
+                    .map_err(|e| e.to_string())?,
+            )
+        }
+        _ => evidence_dir.clone(),
+    };
     let mut results = vec![];
     let mut passed = true;
     for args in packet["checks"]
@@ -2886,21 +3164,31 @@ pub fn check_child(packet_path: &Path) -> Result<(), String> {
             return Err("Invalid check command".into());
         }
         let started = now();
-        if let Err(reason) = if crate::project_knowledge::recipe_allowed(&packet["policy"],&argv){Ok(())}else{validate_check_argv(tree,&argv)} {
+        if let Err(reason) = if crate::project_knowledge::recipe_allowed(&packet["policy"], &argv) {
+            Ok(())
+        } else {
+            validate_check_argv(tree, &argv)
+        } {
             passed = false;
             results.push(json!({"argv":argv,"success":false,"refused_before_execution":true,"reason":reason}));
             continue;
         }
-        let output = Command::new(&argv[0])
+        let output = match Command::new(&argv[0])
             .args(&argv[1..])
             .current_dir(tree)
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .output()
-            .map_err(|e| e.to_string())?;
-        let evidence_dir = packet_path
-            .parent()
-            .ok_or("Missing check directory")?
-            .join("checks");
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && dependency_name(&argv[0])
+                && tree.is_dir() && !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                    .any(|dir| tree.join(dir).join(&argv[0]).exists()) => {
+                passed = false;
+                results.push(json!({"argv":argv,"success":false,"missing_dependency":CheckDependency { kind: DependencyKind::Executable, name: &argv[0] }}));
+                continue;
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         fs::create_dir_all(&evidence_dir).map_err(|e| e.to_string())?;
         let index = results.len();
         let out = evidence_dir.join(format!("{index}.stdout"));
@@ -2908,17 +3196,18 @@ pub fn check_child(packet_path: &Path) -> Result<(), String> {
         write_bytes(&out, &output.stdout, true)?;
         write_bytes(&err, &output.stderr, true)?;
         passed &= output.status.success();
-        let result = json!({"argv":argv,"success":output.status.success(),"exit_code":output.status.code(),"started":request_history::timestamp(started),"finished":request_history::timestamp(now()),"stdout":out,"stderr":err,"stdout_sha256":sha256(&output.stdout),"stderr_sha256":sha256(&output.stderr),"tail":String::from_utf8_lossy(&output.stderr).chars().rev().take(4000).collect::<String>().chars().rev().collect::<String>()});
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut result = json!({"argv":argv,"success":output.status.success(),"exit_code":output.status.code(),"started":request_history::timestamp(started),"finished":request_history::timestamp(now()),"stdout":saved_dir.join(format!("{index}.stdout")),"stderr":saved_dir.join(format!("{index}.stderr")),"stdout_sha256":sha256(&output.stdout),"stderr_sha256":sha256(&output.stderr),"tail":stderr.chars().rev().take(4000).collect::<String>().chars().rev().collect::<String>()});
+        if !output.status.success()
+            && let Some(dependency) = dependency_diagnostic(&stderr, output.status.code()) {
+            result["missing_dependency"] = json!(dependency);
+        }
         println!("{}", json!({"type":"check.completed","check":result}));
         std::io::stdout().flush().map_err(|e| e.to_string())?;
         results.push(result);
     }
-    crate::project_resources::finish_generated(tree,&packet["policy"],evidence)?;
-    println!(
-        "{}",
-        json!({"type":"result","result":{"schema_version":1,"checked_commit":expected,"checks":results,"passed":passed}})
-    );
-    Ok(())
+    crate::project_resources::finish_generated(tree, &packet["policy"], evidence)?;
+    Ok(json!({"schema_version":1,"checked_commit":expected,"checks":results,"passed":passed}))
 }
 
 #[cfg(test)]
@@ -2927,6 +3216,94 @@ mod tests {
     fn context_packet(s:&Session,w:&Value)->Value {
         json!({"schema_version":1,"development":true,"operation_kind":"development-coordinator","role":"coordinator","operation_id":"context-test","run_id":w["work_id"],"project_key":s.key,"request_id":w["request_id"],"provider":"codex","model":"gpt-6.1-sol","execution":{"profile":"development-profiles-v1","provider":"codex","model":"gpt-6.1-sol","context_bytes":98304},"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"workflow":w,"policy":w["policy"],"requirements":{"objective":"Preserve the actual approved requirements"},"knowledge":[]})
     }
+    #[test]
+    fn moved_project_prepares_followup_with_retained_worker_and_check_evidence() {
+        let (root, service, mut work) = fixture();
+        let s = &service.session;
+        let old = s.project.clone();
+        let work_id = work["work_id"].as_str().unwrap().to_owned();
+        let op = op_dir(s, &work_id, "prior-check");
+        let output = op.join("attempts/recorded/checks/0.stdout");
+        write_bytes(&output, b"passed", true).unwrap();
+        work["checks"] = json!({"commit":work["head"],"evidence":op,
+            "result":{"checks":[{"stdout":output,"stdout_sha256":sha256(b"passed")}]}});
+        let mut packet = context_packet(s, &work);
+        let prior = op_dir(s, &work_id, "prior-decision");
+        let first = json!({"version":1,"scope_base":packet["scope_base"],"source_operation":"prior-decision",
+            "requirement_generation":packet["requirement_generation"],"working_pages":[],"entries":[]});
+        write(&prior.join("context-exchange.json"), &first, true).unwrap();
+        work["evidence_context"] = json!({"version":1,"state_file":prior.join("context-exchange.json"),"sha256":hash(&first).unwrap()});
+        // Seed the durable shape written before project-relative references.
+        let db = s.workflow.connection().unwrap();
+        db.execute(
+            "UPDATE development_records SET record_json=?1 WHERE kind='workflow' AND id=?2",
+            params![work.to_string(), work_id],
+        )
+        .unwrap();
+        let tree = old.join(".waywr/worktrees").join(&work_id).join("worker");
+        let unit = json!({"unit_id":"worker","work_id":work_id,"name":"worker","worktree":tree,
+            "resource_intent":{"path":tree},"evidence":op,"evidence_context":work["evidence_context"]});
+        db.execute("INSERT INTO development_records(kind,id,work_id,record_json) VALUES('unit','worker',?1,?2)",
+            params![work_id, unit.to_string()]).unwrap();
+        drop(db);
+        let key = s.key.clone();
+        drop(service);
+        let project = root.path().join("renamed");
+        fs::rename(&old, &project).unwrap();
+        let state = project.join(".waywr/state");
+        write(
+            &state.join("pending-location.json"),
+            &json!({"project_key":key,"previous":old,"project":project}),
+            true,
+        )
+        .unwrap();
+        crate::project_layout::finish_project_move(&project, &state, &key).unwrap();
+        let moved = Session::open_existing(&project, &state, &key, "fixture").unwrap();
+        let recorded:String = moved.workflow.connection().unwrap().query_row(
+            "SELECT json_extract(record_json,'$.worktree') FROM development_records WHERE kind='unit' AND id='worker'",[],|r|r.get(0)).unwrap();
+        assert_eq!(Path::new(&recorded), tree.strip_prefix(&old).unwrap());
+        let worker = moved.development_record("unit", "worker").unwrap().unwrap();
+        assert_eq!(worker["worktree"], json!(project.join(recorded)));
+        assert_eq!(worker["resource_intent"]["path"], worker["worktree"]);
+        for recorded in [&old, &project, Path::new(".")] {
+            let selected =
+                crate::project_layout::references::dispatch_project(&state, &key, recorded).unwrap();
+            Session::open_existing(&selected, &state, &key, "fixture").unwrap();
+            assert_eq!(selected, project);
+        }
+        let fresh = op_dir(&moved, &work_id, "next-decision");
+        crate::development_context::prepare(&moved, &fresh, &mut packet).unwrap();
+        let request = crate::development_context::Request {
+            evidence_id: "check:0:stdout".into(),
+            path: String::new(),
+            cursor: String::new(),
+        };
+        let page = crate::development_context::page(
+            &moved,
+            &read(&fresh.join("context-evidence.json")).unwrap(),
+            &request,
+        )
+        .unwrap();
+        assert_eq!(page["data"], "passed");
+        assert!(Path::new(packet["evidence_index"]["manifest_file"].as_str().unwrap()).is_relative());
+        fs::write(project.join(output.strip_prefix(&old).unwrap()), b"changed").unwrap();
+        let other = op_dir(&moved, &work_id, "changed-check");
+        assert!(
+            crate::development_context::prepare(&moved, &other, &mut packet)
+                .unwrap_err()
+                .contains("hash changed")
+        );
+        assert_eq!(
+            read(
+                &project
+                    .join(prior.strip_prefix(&old).unwrap())
+                    .join("context-exchange.json")
+            )
+            .unwrap(),
+            first
+        );
+    }
+
     #[test]
     fn context_compaction_preserves_authority_findings_and_accepts_required_input_above_96k() {
         let (_d,service,mut w)=fixture();let s=&service.session;
@@ -3004,15 +3381,179 @@ mod tests {
         let continuation=s.conversation_next_queued().unwrap().unwrap();let mut continued=s.scope_packet(&continuation,&profile,&json!(hash(&profile).unwrap())).unwrap();let next_dir=s.workflow.state.join("session/coordinator").join(continuation["turn_id"].as_str().unwrap()).join("call-v1");crate::development_context::prepare(s,&next_dir,&mut continued).unwrap();assert!(!continued["evidence_pages"].as_array().unwrap().is_empty());assert_eq!(continued["working_summary"]["source_request"]["text"],"Inspect the relevant project evidence");
     }
     #[test]
+    fn attention_journal_records_the_decision_without_copying_the_workflow() {
+        let (_root, service, mut work) = fixture();
+        let s = &service.session;
+        let key = work["work_id"].as_str().unwrap().to_owned();
+        work["attention"] = json!("Review blocked");
+        work["last_coordinator_result"] = json!("archived detail ".repeat(8192));
+        s.development_save("workflow", &key, &work, "development.attention")
+            .unwrap();
+        let raw: String = s.workflow.connection().unwrap().query_row(
+            "SELECT body FROM session_events WHERE type='development.attention' ORDER BY seq DESC LIMIT 1",
+            [], |r| r.get(0)).unwrap();
+        assert!(
+            raw.len() < 4096,
+            "Attention event copied the entire saved workflow"
+        );
+        let notice: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(notice["attention"], work["attention"]);
+        assert_eq!(
+            s.development_record("workflow", &key).unwrap().unwrap(),
+            work
+        );
+    }
+    #[test]
+    fn fresh_preparation_rebuilds_damaged_derived_history_from_the_journal() {
+        let (_root, service, work) = fixture();
+        let s = &service.session;
+        let prepare = |name| {
+            let dir = op_dir(s, work["work_id"].as_str().unwrap(), name);
+            let mut packet = context_packet(s, &work);
+            crate::development_context::prepare(s, &dir, &mut packet).unwrap();
+            packet["evidence_index"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == "history")
+                .unwrap()
+                .clone()
+        };
+        let initial = prepare("first-projection");
+        let hash = initial["sha256"].as_str().unwrap();
+        let file = s
+            .workflow
+            .state
+            .join("session/context-objects")
+            .join(format!("{hash}.blob"));
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, b"incomplete local copy").unwrap();
+        assert_eq!(prepare("rebuilt-projection"), initial);
+        assert_eq!(fs::read(file).unwrap(), original);
+    }
+    #[test]
+    fn ordinary_oversized_request_history_can_be_rebuilt_and_read_in_pages() {
+        let (_root, service, w) = fixture();
+        let s = &service.session;
+        let request = w["request_id"].as_str().unwrap();
+        let record = crate::request_history::requests(s)
+            .unwrap()
+            .into_iter()
+            .find(|r| r["request_id"] == request)
+            .unwrap();
+        let path = PathBuf::from(record["log_path"].as_str().unwrap());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(33 * 1024 * 1024)
+            .unwrap();
+        let mut c = s.workflow.connection().unwrap();
+        let tx = c.transaction().unwrap();
+        for n in 0..5 {
+            let body = if n < 3 {
+                json!({"work_id":w["work_id"],"attention":"Same failed decision","revision":n,
+                "pending":{"operation_id":"failed-call"},"old_state":"Unneeded state dump".repeat(1000)})
+            } else {
+                json!({"text":if n==3 {"界".repeat(360000)}else{"Last useful decision".into()}})
+            };
+            let kind = if n < 3 {
+                "development.attention"
+            } else {
+                "conversation.message"
+            };
+            let (seq, _) = event(&tx, kind, w["work_id"].as_str(), &body).unwrap();
+            crate::request_history::tag(&tx, seq, request, "fixture").unwrap();
+        }
+        tx.commit().unwrap();
+        let dir = op_dir(s, w["work_id"].as_str().unwrap(), "large-history");
+        let mut packet = context_packet(s, &w);
+        crate::development_context::prepare(s, &dir, &mut packet)
+            .expect("History blocked coordinator preparation");
+        let manifest = read(&dir.join("context-evidence.json")).unwrap();
+        let mut cursor = String::new();
+        let mut text = String::new();
+        loop {
+            let request = crate::development_context::Request {
+                evidence_id: "history".into(),
+                path: String::new(),
+                cursor,
+            };
+            let page = crate::development_context::page(s, &manifest, &request).unwrap();
+            assert_eq!(page["offset"], text.len());
+            let data = page["data"].as_str().unwrap();
+            assert!(data.len() <= 16 * 1024);
+            text.push_str(data);
+            if page["complete"] == true {
+                assert_eq!(page["sha256"], sha256(text.as_bytes()));
+                break;
+            }
+            cursor = page["next_cursor"].as_str().unwrap().into();
+        }
+        assert!(text.contains("Last useful decision"));
+        assert_eq!(text.matches("Same failed decision").count(), 1);
+        assert!(!text.contains("Unneeded state dump"));
+    }
+    #[test]
+    fn large_distinct_history_reaches_its_last_decision_in_a_bounded_page() {
+        let (_root, service, work) = fixture();
+        let s = &service.session;
+        let mut c = s.workflow.connection().unwrap();
+        let tx = c.transaction().unwrap();
+        for n in 0..132 {
+            let text = format!("Report {n} on assignment {n}: ").repeat(11_000);
+            let (seq, _) = event(&tx, "conversation.message", None, &json!({"text":text})).unwrap();
+            crate::request_history::tag(&tx, seq, work["request_id"].as_str().unwrap(), "worker")
+                .unwrap();
+        }
+        tx.commit().unwrap();
+        let dir = op_dir(s, work["work_id"].as_str().unwrap(), "distinct-history");
+        let mut packet = context_packet(s, &work);
+        crate::development_context::prepare(s, &dir, &mut packet).unwrap();
+        let manifest = read(&dir.join("context-evidence.json")).unwrap();
+        let history = manifest["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "history")
+            .unwrap();
+        let bytes = history["bytes"].as_u64().unwrap();
+        assert!(bytes > 32 * 1024 * 1024);
+        let cursor = format!("{}:{}", history["sha256"].as_str().unwrap(), bytes - 16384);
+        let request = crate::development_context::Request {
+            evidence_id: "history".into(),
+            path: String::new(),
+            cursor,
+        };
+        let page = crate::development_context::page(s, &manifest, &request).unwrap();
+        assert_eq!(page["complete"], true);
+        assert_eq!(page["data"].as_str().unwrap().len(), 16384);
+        assert!(
+            page["data"]
+                .as_str()
+                .unwrap()
+                .contains("Report 131 on assignment 131")
+        );
+    }
+    #[test]
     fn context_history_cursor_and_compact_delivery_receipts_survive_continuation() {
         let (_d,service,mut w)=fixture();let s=&service.session;
-        let request=crate::request_history::requests(s).unwrap().into_iter().find(|r|r["request_id"]==w["request_id"]).unwrap();let path=PathBuf::from(request["log_path"].as_str().unwrap());fs::create_dir_all(path.parent().unwrap()).unwrap();let original="original public history\n".repeat(2000);fs::write(&path,&original).unwrap();
+        let append = |text: &str| {
+            let mut c = s.workflow.connection().unwrap();
+            let tx = c.transaction().unwrap();
+            let (seq, _) = event(&tx, "conversation.message", None, &json!({"text":text})).unwrap();
+            crate::request_history::tag(&tx,seq,w["request_id"].as_str().unwrap(),"user").unwrap();
+            tx.commit().unwrap();
+        };
+        append(&"original public history\n".repeat(2000));
         let mut packet=context_packet(s,&w);let dir=op_dir(s,w["work_id"].as_str().unwrap(),"history-context-1");crate::development_context::prepare(s,&dir,&mut packet).unwrap();
         let request=crate::development_context::Request{evidence_id:"history".into(),path:String::new(),cursor:String::new()};let first=crate::development_context::retrieve(s,&dir,&packet,&[request],&Value::Null,"Read initial page",&json!(["Unresolved historical finding"])).unwrap();let cursor=first["pages"][0]["next_cursor"].as_str().unwrap().to_owned();assert!(!cursor.is_empty());
-        w["evidence_pending"]=json!(true);w["evidence_context"]=crate::development_context::reference(&dir,&first).unwrap();s.development_save("workflow",w["work_id"].as_str().unwrap(),&w,"fixture").unwrap();fs::write(&path,"new current history\n").unwrap();
+        let next_request = crate::development_context::Request{evidence_id:"history".into(),path:String::new(),cursor:cursor.clone()};
+        let expected = crate::development_context::page(s,&read(&dir.join("context-evidence.json")).unwrap(),&next_request).unwrap();
+        append("new current history");
+        w["evidence_pending"]=json!(true);w["evidence_context"]=crate::development_context::reference(s,&dir,&first).unwrap();s.development_save("workflow",w["work_id"].as_str().unwrap(),&w,"fixture").unwrap();
         let mut second=context_packet(s,&w);let dir2=op_dir(s,w["work_id"].as_str().unwrap(),"history-context-2");crate::development_context::prepare(s,&dir2,&mut second).unwrap();assert_eq!(second["evidence_pages"][0]["sha256"],first["pages"][0]["sha256"]);
         let next=crate::development_context::Request{evidence_id:"history".into(),path:String::new(),cursor};let exchange=crate::development_context::retrieve(s,&dir2,&second,&[next],&w["evidence_context"],"Continue exact snapshot",&json!([])).unwrap();
-        assert_eq!(exchange["pages"][0]["sha256"],first["pages"][0]["sha256"]);assert_eq!(exchange["pages"][0]["data"].as_str().unwrap(),&original[16384..32768]);
+        assert_eq!(exchange["pages"][0]["sha256"],first["pages"][0]["sha256"]);assert_eq!(exchange["pages"][0]["data"],expected["data"]);
         assert_eq!(exchange["delivered"].as_array().unwrap().len(),1);assert_eq!(exchange["delivered"][0]["ranges"],json!([[0,16384]]));assert_eq!(exchange["unresolved_findings"],json!(["Unresolved historical finding"]));
         let forged=crate::development_context::Request{evidence_id:"source:outside-project".into(),path:"secret".into(),cursor:String::new()};let mut third=second.clone();third["operation_id"]=json!("forged-read");let dir3=op_dir(s,w["work_id"].as_str().unwrap(),"history-context-3");write(&dir3.join("context-evidence.json"),&read(&dir2.join("context-evidence.json")).unwrap(),true).unwrap();let denied=crate::development_context::retrieve(s,&dir3,&third,&[forged],&Value::Null,"Read denied",&json!([])).unwrap();assert_eq!(denied["pages"][0]["no_bytes_supplied"],true);
     }
@@ -3047,7 +3588,7 @@ mod tests {
         let old_dir=op_dir(s,w["work_id"].as_str().unwrap(),"retained-old-exchange");write(&old_dir.join("context-exchange.json"),&old1,true).unwrap();
         let mut old2=old1.clone();old2["pages"]=json!([]);old2["previous_exchange"]=json!({"path":old_dir.join("context-exchange.json"),"sha256":hash(&old1).unwrap()});
         let old_dir2=op_dir(s,w["work_id"].as_str().unwrap(),"retained-old-exchange-2");write(&old_dir2.join("context-exchange.json"),&old2,true).unwrap();
-        w["evidence_pending"]=json!(true);w["evidence_context"]=crate::development_context::reference(&old_dir2,&old2).unwrap();
+        w["evidence_pending"]=json!(true);w["evidence_context"]=crate::development_context::reference(s,&old_dir2,&old2).unwrap();
         s.development_save("workflow",w["work_id"].as_str().unwrap(),&w,"fixture").unwrap();
         let mut next=context_packet(s,&w);let nextdir=op_dir(s,w["work_id"].as_str().unwrap(),"memory-v2");crate::development_context::prepare(s,&nextdir,&mut next).unwrap();
         assert_eq!(next["evidence_pages"],first["pages"]);
@@ -3058,7 +3599,7 @@ mod tests {
         assert!(!exchange["working_pages"].as_array().unwrap().iter().any(|p|p["sha256"]==digest));
         assert!(exchange["delivered"].as_array().unwrap().iter().any(|p|p["sha256"]==digest));
         assert_eq!(exchange["unresolved_findings"],json!(["Keep this unresolved finding"]));
-        w["evidence_context"]=crate::development_context::reference(&nextdir,&exchange).unwrap();s.development_save("workflow",w["work_id"].as_str().unwrap(),&w,"fixture").unwrap();
+        w["evidence_context"]=crate::development_context::reference(s,&nextdir,&exchange).unwrap();s.development_save("workflow",w["work_id"].as_str().unwrap(),&w,"fixture").unwrap();
         let mut third=context_packet(s,&w);let third_dir=op_dir(s,w["work_id"].as_str().unwrap(),"memory-v2-next");crate::development_context::prepare(s,&third_dir,&mut third).unwrap();assert_eq!(third["evidence_pages"],exchange["working_pages"]);assert_eq!(third["working_summary"]["prior_turn"],exchange["summary"]);
         // A real decision ends the read set; receipts/findings remain retrievable.
         w["evidence_pending"]=json!(false);w["context_summary"]=json!({"text":"Decision facts"});s.development_save("workflow",w["work_id"].as_str().unwrap(),&w,"fixture").unwrap();
@@ -3263,11 +3804,36 @@ mod tests {
         assert!(require_frozen_review(&json!({"units":[]}), &changed).is_err());
     }
     #[test]
+    fn missing_check_prerequisite_survives_long_logs_and_ignores_ordinary_failures() {
+        let (root, _service, mut work) = fixture();
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        let script = r#"case "$1" in
+package) echo "Package 'Qt6Widgets', required by 'virtual:world', not found" >&2 ;;
+cmake) echo '  Could not find a package configuration file provided by "Qt6" with any of' >&2 ;;
+failure) echo "fixture: result not found" >&2 ;;
+esac
+i=0
+while [ "$i" -lt 500 ]; do echo "build output" >&2; i=$((i+1)); done
+exit 1
+"#;
+        work["head"] = json!(commit_files(&tree, &[("test-build", script)]));
+        for (case, expected) in [("package",Some("Qt6Widgets")), ("cmake",Some("Qt6")), ("failure",None),
+            ("waywr-fixture-missing-command", Some("waywr-fixture-missing-command"))] {
+            let argv = if case.starts_with("waywr-") { json!([case]) } else { json!(["sh", "test-build", case]) };
+            let packet = json!({"checked_commit":work["head"],"worktree":tree,"checks":[argv],
+                "policy":{"project_workflow":{"command_recipes":[{"kind":"check","argv":argv}]}}});
+            let path = root.path().join(case).join("packet.json");
+            write(&path,&packet,true).unwrap();
+            let result = execute_checks(&path).unwrap();
+            assert_eq!(result["passed"], false);
+            assert_eq!(blocked_check(&result,&packet).as_ref().map(|(dependency,_)|dependency.name), expected, "{case}");
+        }
+    }
+    #[test]
     fn combined_check_pending_binds_current_generation_and_exact_commit_before_launch() {
         let (_d, service, mut w) = fixture();
         let checks = vec![vec!["cargo".into(), "test".into(), "--locked".into()]];
-        service
-            .prepare_development_checks(&mut w, checks.clone())
+        prepare_development_checks(&service.session, &mut w, checks.clone())
             .unwrap();
         assert_eq!(
             w["pending"]["requirement_generation"],
@@ -3287,6 +3853,7 @@ mod tests {
         );
         assert_eq!(packet["checked_commit"], w["pending"]["checked_commit"]);
         assert_eq!(packet["checks"], json!(checks));
+        assert_eq!(packet["output_operation"], json!(directory.strip_prefix(&service.session.project).unwrap()));
         assert!(proven_uninvoked(&service.session, &directory).unwrap());
         assert!(!directory.join("active-host-attempt.json").exists());
     }
@@ -3355,7 +3922,8 @@ mod tests {
         fs::write(s.project.join(".waywr/project.toml"),format!("schema_version = 2\nproject_key = \"{}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 5\n",s.key)).unwrap();
         crate::provider_selection::migrate_project(&s.project,&s.workflow.state,&s.key).unwrap();s.development_schema().unwrap();
         let (prefs,rev)=crate::provider_selection::preferences(s).unwrap();let mut config=prefs.value();
-        config["profiles"]["reviewer"]=json!({"provider":"claude","model":"claude-sonnet-5-5","effort":"medium","binary":"/missing/claude","binary_sha256":null,"context_bytes":98304});
+        config["profiles"]["reviewer"] = config["profiles"]["claude"].clone();
+        config["roles"]["implementation"]=json!({"default":"claude","allowed":["claude","codex"]});
         config["roles"]["review"]=json!({"default":"reviewer","allowed":["reviewer"]});
         crate::provider_selection::save(s,&json!({"command_id":"fixture-role-save","action":"providers.save","payload":{"expected_revision":rev,"preferences":config}})).unwrap();
         let (prefs,rev)=crate::provider_selection::preferences(s).unwrap();
@@ -3364,6 +3932,8 @@ mod tests {
         let submitted=submission(s,&work,"submitted",work["head"].as_str().unwrap(),&[("fixture.txt","exact local fixture")],json!([]));
         for (name,role) in [("edit","implementation"),("review","review")]{
             let uid=format!("{}-{name}",work["work_id"].as_str().unwrap());let unit=json!({"unit_id":uid,"work_id":work["work_id"],"request_id":work["request_id"],"name":name,"title":name,"role":role,"instructions":"Fixture only","status":"planned","paths":if role=="review"{vec![]}else{vec!["other.txt"]},"start_after":[],"accept_after":[],"attempt_revision":1,"base_commit":null,"branch":format!("waywr/{}/tasks/{name}/work",work["work_id"].as_str().unwrap()),"worktree":worktree_path(s,work["work_id"].as_str().unwrap(),name).unwrap(),"review_target_names":if role=="review"{vec!["submitted"]}else{vec![]}});
+            let mut unit = unit;
+            if role == "implementation" { unit["requested_profile"] = json!("codex"); }
             s.development_save("unit",&uid,&unit,"fixture").unwrap();
         }
         service.start_development_units(&work).unwrap();let mut frozen=vec![];
@@ -3371,6 +3941,7 @@ mod tests {
             let dir=op_dir(s,work["work_id"].as_str().unwrap(),unit["operation_id"].as_str().unwrap());let packet=read(&dir.join("packet.json")).unwrap();
             assert!(!dir.join("active-host-attempt.json").exists());
             assert_eq!(packet["provider"],if unit["role"]=="review"{"claude"}else{"codex"});
+            if unit["role"]=="implementation"{assert_eq!(packet["execution"]["selection"]["source"],"coordinator choice");}
             if unit["role"]=="review"{assert_eq!(packet["review_targets"][0]["result_commit"],submitted["result_commit"]);assert!(!Path::new(unit["worktree"].as_str().unwrap()).exists());}
             frozen.push((dir.join("packet.json"),fs::read(dir.join("packet.json")).unwrap()));
         }
@@ -3385,13 +3956,16 @@ mod tests {
         let current=s.development_record("unit",&uid).unwrap().unwrap();assert_eq!(current["status"],"planned");assert_eq!(current["attempt_revision"],2);
     }
     pub(super) fn fixture() -> (tempfile::TempDir, Service, Value) {
+        fixture_with_preferences(crate::provider_selection::recovery_tests::prefs())
+    }
+    pub(super) fn fixture_with_preferences(preferences: Value) -> (tempfile::TempDir, Service, Value) {
         let d = tempfile::tempdir().unwrap();
         let project = d.path().join("project");
         let state = project.join(".waywr/state");
         fs::create_dir_all(&state).unwrap();
         let key = "a".repeat(32);
         write(&state.join("state-contract.json"),&json!({"schema_version":1,"state_schema":9,"execution_host":"systemd-user-v1","project_key":key}),true).unwrap();
-        write(&project.join(".waywr/coordinator.json"),&crate::provider_selection::recovery_tests::prefs(),true).unwrap();
+        write(&project.join(".waywr/coordinator.json"),&preferences,true).unwrap();
         let exe = std::env::current_exe().unwrap();
         let service = Service::new(Config {
             project: project.clone(),
@@ -3425,7 +3999,7 @@ mod tests {
         w["pending"] = Value::Null;
         (d, service, w)
     }
-    fn commit_files(tree: &Path, files: &[(&str, &str)]) -> String {
+    pub(super) fn commit_files(tree: &Path, files: &[(&str, &str)]) -> String {
         for (p, t) in files {
             fs::write(tree.join(p), t).unwrap();
         }
@@ -4000,6 +4574,52 @@ mod coordinator_recovery_tests {
         (dir,service,w)
     }
     #[test]
+    fn ordinary_failed_coordinator_requests_one_decision_after_reopen() {
+        let (_root, service, mut work) = fixture();
+        let session = &service.session;
+        let key = work["work_id"].as_str().unwrap().to_owned();
+        let op = "coordinator-failed";
+        let dir = op_dir(session, &key, op);
+        let packet = json!({"operation_id":op,"run_id":key,"development":true,"operation_kind":"development-coordinator",
+            "execution":{"profile":"development-profiles-v1","runtime":{"protocol":1}}});
+        let saved = operation::prepare_host(&session.workflow.state,&dir,&packet,&session.key).unwrap();
+        let attempt = Attempt::create(&session.workflow.state,&dir,&session.key,&std::env::current_exe().unwrap(),&session.release,service.generation).unwrap();
+        for (name,value) in [
+            ("claim.json",json!({"runner":{"fixture":true},"invocation_id":"fixture"})),
+            ("spawn-committed.json",json!({"attempt_id":attempt.id})),
+            ("receipt.json",json!({"schema_version":2,"attempt_id":attempt.id,"operation_id":op,"unit":attempt.unit,
+                "packet_sha256":saved["packet_sha256"],"runner":{"fixture":true},"invocation_id":"fixture","status":"failed","exit_code":3}))
+        ] { write(&attempt.directory.join(name),&value,true).unwrap(); }
+        write(&dir.join("invocation-reservation.json"),&json!({"attempt_id":attempt.id}),true).unwrap();
+        work["pending"]=json!({"kind":"coordinate","operation_id":op,"scope_base":work["scope_base"],"requirement_generation":work["requirement_generation"]});
+        work["status"]=json!("attention");
+        session.development_save("workflow",&key,&work,"fixture.failure").unwrap();
+        assert!(session.quiescent_for_release_change().is_err(),"A receipt alone cannot prove local settlement");
+        write(&attempt.directory.join("completion.json"),&json!({"schema_version":1,"provider_selection_v1":true,"category":"uncertain",
+            "known_completion":false,"settled":true,"capabilities_valid":true,"action_valid":false,"no_model_request_sent":false}),true).unwrap();
+        session.quiescent_for_release_change().expect("A recorded coordinator failure should permit idle service handover");
+        let before = session.snapshot().unwrap()["cursor"].clone();
+        service.tick_development().unwrap();
+        let saved = session.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(saved["question"]["source_operation"],op,"Failed response never reached the operator inbox");
+        let after = session.snapshot().unwrap()["cursor"].clone();
+        assert_ne!(before,after);
+        service.tick_development().unwrap();
+        assert_eq!(session.snapshot().unwrap()["cursor"],after,"Same failed call kept posting attention");
+        let command = |text:&str| json!({"command_id":"retry-from-inbox","action":"development.reply",
+            "payload":{"work_id":key,"revision":saved["revision"],"text":text}});
+        assert!(session.development_command(&command("what happened?")).is_err());
+        assert_eq!(session.development_command(&command("retry")).unwrap()["status"],"accepted");
+        let mut resumed=session.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(resumed["status"],"running");
+        assert!(resumed["pending"].is_null() && resumed["question"].is_null());
+        service.tick_development_work(&mut resumed).unwrap();
+        let next=resumed["pending"]["operation_id"].as_str().expect("fresh decision was not reserved");
+        assert_ne!(next,op);
+        assert!(op_dir(session,&key,next).join("packet.json").is_file());
+        assert_eq!(attempt.validated_receipt().unwrap().unwrap()["status"],"failed");
+    }
+    #[test]
     fn recovery_preparation_waits_for_changed_cause_and_preserves_pause_authority_and_artifacts(){
         let (_dir,service,mut w)=fixture();let s=&service.session;let key=strv(&w,"work_id").unwrap().to_owned();
         let original=s.scope_detail(&key).unwrap().unwrap();let dir=op_dir(s,&key,"refused-preparation");
@@ -4022,6 +4642,77 @@ mod coordinator_recovery_tests {
         let ambiguous=op_dir(s,&key,"possibly-sent");fs::create_dir_all(ambiguous.join("attempts/a")).unwrap();fs::write(ambiguous.join("attempts/a/start-maybe-sent.json"),"{}").unwrap();
         assert!(recovery::preparation_refusal(s,&w,&ambiguous,&signature,"No receipt").is_err());
         w["recovery"]=before["recovery"].clone();w["requirement_generation"]=json!(999);assert!(!recovery::preparation_changed(s,&w,&[]).unwrap());
+    }
+    #[test]
+    fn missing_check_prerequisite_pauses_and_rechecks_the_saved_commands_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, service, mut work) = fixture();
+        let session = &service.session;
+        let key = strv(&work, "work_id").unwrap().to_owned();
+        let bin = root.path().join("tools");
+        fs::create_dir(&bin).unwrap();
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        work["head"] = json!(super::tests::commit_files(&tree, &[("test-gui", "PATH=\"$1\"; Xvfb\n")]));
+        let checks = vec![vec!["sh".to_owned(), "test-gui".into(), bin.to_str().unwrap().into()]];
+
+        // Run the real approved check in its worktree. Only the host claim and
+        // receipt publication are simulated so this fixture needs no user service.
+        let run = |work: &mut Value| {
+            let op = strv(&work["pending"], "operation_id").unwrap();
+            let dir = op_dir(session, &key, op);
+            let packet = read(&dir.join("packet.json")).unwrap();
+            let attempt = Attempt::create(&session.workflow.state, &dir, &session.key,
+                &service.config.runner, &session.release, service.generation).unwrap();
+            let packet_path = attempt.directory.join("packet.json");
+            write(&packet_path, &packet, true).unwrap();
+            let result = execute_checks(&packet_path).unwrap();
+            let result_path = attempt.directory.join("result.json");
+            write(&result_path, &result, true).unwrap();
+            write(&dir.join("invocation-reservation.json"), &json!({"attempt_id":attempt.id}), true).unwrap();
+            write(&attempt.directory.join("claim.json"), &json!({"runner":{"fixture":true},"invocation_id":"fixture"}), true).unwrap();
+            write(&attempt.directory.join("spawn-committed.json"), &json!({"attempt_id":attempt.id}), true).unwrap();
+            write(&attempt.directory.join("receipt.json"), &json!({"schema_version":2,"operation_id":op,
+                "attempt_id":attempt.id,"unit":attempt.unit,"packet_sha256":hash(&packet).unwrap(),
+                "runner":{"fixture":true},"invocation_id":"fixture","status":"completed",
+                "result_sha256":execution::hash_file(&result_path).unwrap()}), true).unwrap();
+            service.tick_development_work(work).unwrap();
+            (packet, result_path)
+        };
+        prepare_development_checks(session, &mut work, checks.clone()).unwrap();
+        session.development_save("workflow", &key, &work, "fixture.pending").unwrap();
+        let mut old_observation = work.clone();
+        let (first, first_result) = run(&mut work);
+        assert_eq!(work["status"], "attention");
+        let question = &work["question"];
+        assert_eq!(question["kind"], "check_prerequisite");
+        let prompt = question["prompt"].as_str().unwrap();
+        assert!(prompt.contains("Xvfb") && prompt.contains("sh test-gui"));
+        let command = json!({"command_id":"check-again","action":"development.reply","payload":{
+            "work_id":key,"revision":work["revision"],"text":"recheck",
+            "coordination_version":1,"question_sha256":hash(question).unwrap()}});
+        service.tick_development_work(&mut work).unwrap();
+        assert!(work["pending"].is_null());
+        let tool = bin.join("Xvfb");
+        fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(session.development_command(&command).unwrap()["status"], "accepted");
+        let mut resumed = session.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(resumed["status"], "running");
+        assert!(resumed["question"].is_null());
+        assert_eq!(resumed["pending"]["kind"], "check");
+        session.development_command(&command).unwrap();
+        assert_eq!(session.development_record("workflow",&key).unwrap().unwrap(), resumed);
+        service.poll_development_coordinator(&mut old_observation).unwrap();
+        assert_eq!(session.development_record("workflow",&key).unwrap().unwrap(), resumed, "Late observation replaced the requested recheck");
+        let (second, _) = run(&mut resumed);
+        assert_ne!(second["operation_id"], first["operation_id"]);
+        assert_eq!(second["checks"], json!(checks));
+        assert_eq!(second["checked_commit"], first["checked_commit"]);
+        assert_eq!(resumed["checks"]["result"]["passed"], true);
+        assert!(resumed["question"].is_null() && resumed["pending"].is_null());
+        assert_eq!(read(&first_result).unwrap()["passed"], false);
+        service.tick_development_work(&mut resumed).unwrap();
+        assert_eq!(resumed["pending"]["kind"], "coordinate");
     }
     #[test]
     fn recovery_completed_check_adopts_through_attention_once_after_restart_without_launch(){
@@ -4073,6 +4764,42 @@ mod recovery_progress_tests{
     }
     fn ready(s:&Session,w:&Value,name:&str,profile:&str)->Value{
         json!({"unit_id":format!("{}-{name}",w["work_id"].as_str().unwrap()),"work_id":w["work_id"],"request_id":w["request_id"],"name":name,"title":name,"instructions":"Existing authorized fixture assignment","role":"implementation","requested_profile":profile,"status":"planned","paths":[format!("{name}.txt")],"start_after":[],"accept_after":[],"attempt_revision":1,"branch":format!("waywr/{}/tasks/{name}/work",w["work_id"].as_str().unwrap()),"worktree":worktree_path(s,w["work_id"].as_str().unwrap(),name).unwrap(),"base_commit":null})
+    }
+    #[test]
+    fn worker_limit_is_shared_across_requests_and_unlimited_requires_explicit_selection() {
+        let (_dir,service,w) = fixture();
+        let s = &service.session;
+        let other = json!({"work_id":"another-request","unit_id":"other-review","role":"review","status":"running"});
+        s.development_save("unit","other-review",&other,"fixture.active").unwrap();
+        for name in ["first","second","third"] {
+            let unit = ready(s,&w,name,"");
+            s.development_save("unit",strv(&unit,"unit_id").unwrap(),&unit,"fixture.ready").unwrap();
+        }
+        service.start_development_units(&w).unwrap();
+        let count = || units(s,&w).unwrap().iter().filter(|u| u["status"]=="running").count();
+        assert_eq!(count(),1,"The running reviewer in the other request occupies one of two project slots");
+        let (prefs,rev) = crate::provider_selection::preferences(s).unwrap();
+        let mut prefs = prefs.value();
+        prefs["concurrency"] = json!(1);
+        let changed = crate::provider_selection::save(s,&json!({"command_id":"lower-project-cap","action":"providers.save",
+            "payload":{"expected_revision":rev,"preferences":prefs}})).unwrap();
+        service.start_development_units(&w).unwrap();
+        assert_eq!(count(),1,"Lowering the cap preserves all running assignments");
+        assert_eq!(s.development_record("unit","other-review").unwrap().unwrap()["status"],"running");
+        prefs["concurrency"] = json!("unlimited");
+        crate::provider_selection::save(s,&json!({"command_id":"unlimit-project","action":"providers.save",
+            "payload":{"expected_revision":changed["preferences_revision"],"preferences":prefs}})).unwrap();
+        service.start_development_units(&w).unwrap();
+        assert_eq!(count(),2,"The request keeps its approved ceiling");
+        let (_new_dir, service, fresh) = super::tests::fixture_with_preferences(prefs);
+        let s = &service.session;
+        assert_eq!(fresh["policy"]["workers"]["concurrency"],"unlimited");
+        for name in ["one","two","three"] {
+            let unit = ready(s,&fresh,name,"");
+            s.development_save("unit",strv(&unit,"unit_id").unwrap(),&unit,"fixture.ready").unwrap();
+        }
+        service.start_development_units(&fresh).unwrap();
+        assert_eq!(units(s,&fresh).unwrap().iter().filter(|u|u["status"]=="running").count(),3);
     }
     #[test]
     fn recovery_scoped_preparation_block_keeps_unaffected_assignment_available_and_no_call_launched(){
@@ -4210,6 +4937,98 @@ mod convergence_tests {
 
 #[cfg(test)] mod ordinary_candidate_tests {
  use super::*;
+    #[test]
+    fn ordinary_delivery_waits_for_a_collision_then_preserves_unrelated_files() {
+        let (_root, service, mut work) = super::coordinator_recovery_tests::fixture();
+        let s = &service.session;
+        let key = work["work_id"].as_str().unwrap().to_owned();
+        let base = git(&s.project, &["rev-parse", "HEAD"]).unwrap();
+        let tree = Path::new(work["integration_worktree"].as_str().unwrap());
+        let submitted = super::tests::commit_files(tree, &[("release-notes.md", "checked notes")]);
+        work["policy"]["project_workflow"] = json!({"completion":"checked-local"});
+        work["pending"] = Value::Null;
+        work["head"] = json!(submitted);
+        work["checks"] = json!({"commit":submitted,"result":{"passed":true}});
+        s.workflow
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE development_records SET record_json=?1 WHERE kind='workflow' AND id=?2",
+                params![work.to_string(), key],
+            )
+            .unwrap();
+        let effect = json!({"effect_id":"delivery","kind":"promote","work_id":key,"status":"intent",
+            "expected_head":base,"submitted_commit":submitted,"scope_base":work["scope_base"],
+            "requirement_generation":work["requirement_generation"]});
+        s.development_save("effect", "delivery", &effect, "fixture")
+            .unwrap();
+        let excludes = git(
+            &s.project,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "info/exclude",
+            ],
+        )
+        .unwrap();
+        use std::io::Write;
+        writeln!(
+            fs::OpenOptions::new().append(true).open(excludes).unwrap(),
+            "release-notes.md"
+        )
+        .unwrap();
+        fs::write(s.project.join("local-build"), b"my build").unwrap();
+        fs::write(s.project.join("release-notes.md"), b"my notes").unwrap();
+
+        service.tick_development_work(&mut work).unwrap();
+        assert_eq!(work["recovery"]["phase"], "waiting");
+        assert!(work["recovery"]["detail"].as_str().unwrap().contains("outside the project folder"));
+        let waiting = work["recovery"].clone();
+        service.tick_development_work(&mut work).unwrap();
+        assert_eq!(work["recovery"], waiting);
+        assert!(
+            work["recovery"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("release-notes.md")
+        );
+        assert_eq!(git(&s.project, &["rev-parse", "HEAD"]).unwrap(), base);
+        assert_eq!(
+            fs::read(s.project.join("release-notes.md")).unwrap(),
+            b"my notes"
+        );
+        assert!(
+            !op_dir(s, &key, "delivery")
+                .join("git-may-have-started.json")
+                .exists()
+        );
+
+        fs::rename(
+            s.project.join("release-notes.md"),
+            s.project.join("my-notes.md"),
+        )
+        .unwrap();
+        git(&s.project,&["add","local-build"]).unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        assert_eq!(work["recovery"]["phase"],"waiting");
+        assert!(work["recovery"]["detail"].as_str().unwrap().contains("git status --short"));
+        assert!(work["recovery"]["detail"].as_str().unwrap().contains("local-build"));
+        assert_eq!(git(&s.project,&["diff","--cached","--name-only"]).unwrap(),"local-build");
+        git(&s.project,&["restore","--staged","local-build"]).unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        assert_eq!(work["status"], "delivered");
+        assert_eq!(git(&s.project, &["rev-parse", "HEAD"]).unwrap(), submitted);
+        assert_eq!(
+            fs::read(s.project.join("local-build")).unwrap(),
+            b"my build"
+        );
+        assert_eq!(
+            fs::read(s.project.join("my-notes.md")).unwrap(),
+            b"my notes"
+        );
+    }
+
  #[test] fn ordinary_candidate_exact_feedback_checkout_and_retirement(){
  let(_d,service,mut w)=super::coordinator_recovery_tests::fixture();let s=&service.session;
  w["policy"]["project_workflow"]=json!({"human_validation":true,"completion":"checked-local","retention":"retire-clean-owned"});w["pending"]=Value::Null;w["checks"]=json!({"commit":w["head"],"result":{"passed":true,"checks":[{"success":true}]}});w["obligations"]=json!([{"name":"policy:human-validation","status":"open"}]);
