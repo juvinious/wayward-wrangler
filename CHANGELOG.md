@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Opening a project now waits briefly when background work holds the project lock, then attaches automatically.
+
 - Review a ready plan in Simple view, approve it directly, or ask the coordinator for changes. Choose Advanced with `/mode` for the detailed workflow.
 
 - Coordinators and reviewers can read long request histories, diffs and check output in pages. Repeated attention notices take one entry in model history.

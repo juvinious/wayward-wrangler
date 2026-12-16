@@ -72,6 +72,8 @@ artifact ID. No manual bundle IDs, rebinding or project upgrade command is neede
 Conversation, settings, draft/work and intentional pause should remain. Resume
 only when you intend to restart dispatch.
 
+When project work briefly holds the supervision lock, the launcher waits up to ten
+seconds for a terminal claim. A longer wait displays a status message.
 An idle old service is replaced automatically. A compatible busy owner remains
 attachable without replacement; obsolete/stranded sessions use automatic renewal.
 Source and dirty worktrees remain. `/detach` deliberately leaves background work

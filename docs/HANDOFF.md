@@ -1,11 +1,13 @@
 # Waywr handoff
 
-Simple view opens a ready plan for reading, direct approval or a written
-change request. The project remembers its view choice. Advanced retains the
-full scope editor. Isolated checks covered requesting changes, saving a revised
-plan and starting work under its exact approval. Ordinary use of this review
-flow is still pending. The operator previously confirmed live task recovery
-and completion with `bbdcf4c`.
+The launcher now waits for transient contention while attaching to a running
+project. An isolated service reproduced the reported startup error. The updated
+launcher obtained one UI claim after the lock cleared, reused it on reconnect,
+and refused a conflicting terminal. The live project was inspected read-only.
+
+Simple plan review (`e47ebda`) is available in the workflow preview. The next
+ordinary check is opening the project and reviewing a plan there. The operator
+previously confirmed live workflow recovery and completion with `bbdcf4c`.
 
 Next slice: show the missing prerequisite in the main view, offer a check
 after the user supplies it, and resume when that check succeeds.

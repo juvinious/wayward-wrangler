@@ -278,7 +278,7 @@ impl Service {
             let wait=if request["kind"]=="events_read"{request["body"]["wait_ms"].as_u64().unwrap_or(0).min(1000)}else{0};
             let permit=match slots.clone().try_acquire_owned(){Ok(permit)=>permit,Err(_)=>{
                 timeout(Duration::from_secs(10),send_async(&mut peer,&frame("error",&id,
-                    json!({"code":"busy","message":"Project service dispatch capacity reached before acceptance"})))).await
+                    json!({"code":"busy","execution_state":"not_accepted","message":"Project service dispatch capacity reached before acceptance"})))).await
                     .map_err(|_|"Busy reply timed out".to_owned())??;continue;
             }};
             let service=self.clone();let view_grant=view.clone();
@@ -818,7 +818,10 @@ impl Service {
     fn attach_direct(&self,pid:u32,payload:&Value)->Result<Value,String>{
         let _guard=self.attach_gate.lock().map_err(|e|e.to_string())?;
         // Serialize new UI claims with the launcher's quiescent service handover.
-        let _execution=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
+        let _execution = FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))
+            .map_err(|error| if error.starts_with("Already owned:") {
+                "busy: Project supervision is updating. Terminal attachment can retry.".to_owned()
+            } else { error })?;
         let executable=fs::read_link(format!("/proc/{pid}/exe")).map_err(|e|e.to_string())?;
         if fs::canonicalize(&self.config.frontend).ok().as_ref()!=Some(&executable) &&
             !(self.host && compatible_frontend(&executable)?){
