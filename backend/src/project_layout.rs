@@ -253,6 +253,7 @@ fn relocate_records(state: &Path, old: &Path, new: &Path, history_sources: &[Pat
 }
 
 mod moved;
+pub(crate) mod references;
 pub use moved::finish_project_move;
 
 #[cfg(test)]

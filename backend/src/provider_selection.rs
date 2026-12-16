@@ -1096,6 +1096,7 @@ pub fn advance_switch(s: &Session) -> Result<(), String> {
 
     // Replacement can recover known configuration/policy blocks, never substantive questions.
     for mut work in works {
+        crate::project_layout::references::store_development(&s.project, "workflow", &mut work)?;
         if !normalized_policy(s,&work["policy"]).is_ok_and(|policy|policy_allows(
             &policy,"coordinator",target["profile_sha256"].as_str().unwrap_or(""),&target["profile"])){
             continue; // An excluded request neither resumes nor changes on a discussion switch.

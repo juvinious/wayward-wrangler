@@ -230,8 +230,7 @@ pub fn unit_preparation_changed(s: &Session,w: &Value,u: &Value,all: &[Value])->
 pub fn preparation_proven(s:&Session,w:&Value,r:&Value)->Result<bool,String>{
     if r["cause"]!="preparation"||!same_authority(w,r)?{return Ok(false)}
     let Some(path)=r["source_evidence"]["path"].as_str() else{return Ok(false)};
-    let path=Path::new(path).canonicalize().map_err(|e|e.to_string())?;
-    if !path.starts_with(s.workflow.state.canonicalize().map_err(|e|e.to_string())?){return Err("Preparation proof leaves project state".into())}
+    let path = crate::project_layout::references::evidence_file(s, path)?;
     let proof=read(&path)?;
     let directory=path.parent().ok_or("Preparation directory missing")?;
     Ok(hash(&proof)?==r["source_evidence"]["sha256"]&&proof==r["source_evidence"]["proof"]
@@ -264,7 +263,7 @@ pub fn preparation_refusal_kind(s:&Session,w:&Value,directory:&Path,signature:&s
     let proof = json!({"version":1,"source":"scheduler preparation before ensure/reservation","signature":signature,"signature_kind":kind,"authority_sha256":authority(w)?,"no_host_attempt_prepared":true,"error":error});
     write(&directory.join("preparation-refusal.json"), &proof, true)?;
     Ok(
-        json!({"path":directory.join("preparation-refusal.json"),"sha256":hash(&proof)?,"proof":proof}),
+        json!({"path":crate::project_layout::references::stored(&s.project,&directory.join("preparation-refusal.json")),"sha256":hash(&proof)?,"proof":proof}),
     )
 }
 pub fn preparation_changed(s: &Session, w: &Value, all: &[Value]) -> Result<bool, String> {
@@ -275,10 +274,7 @@ pub fn preparation_changed(s: &Session, w: &Value, all: &[Value]) -> Result<bool
     let Some(path) = r["source_evidence"]["path"].as_str() else {
         return Ok(false);
     };
-    let path = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
-    if !path.starts_with(s.workflow.state.canonicalize().map_err(|e| e.to_string())?) {
-        return Err("Preparation proof leaves project state".into());
-    }
+    let path = crate::project_layout::references::evidence_file(s, path)?;
     let proof = read(&path)?;
     Ok(hash(&proof)? == r["source_evidence"]["sha256"]
         && proof["no_host_attempt_prepared"] == true

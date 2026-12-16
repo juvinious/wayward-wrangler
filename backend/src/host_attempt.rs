@@ -454,7 +454,10 @@ impl Attempt {
         }
         if packet["development"]==true && packet["operation_kind"]!="conversation" {
             let project=packet["policy"]["project"].as_str().or_else(||packet["project"].as_str());
-            if let Some(project)=project {let session=crate::session_store::Session::open_existing(Path::new(project),&self.state,required(&op,"project_key")?,"")?;
+            if let Some(project) = project {
+                let key = required(&op,"project_key")?;
+                let root = crate::project_layout::references::dispatch_project(&self.state,key,Path::new(project))?;
+                let session=crate::session_store::Session::open_existing(&root,&self.state,key,"")?;
                 let current=session.scope_detail(required(&packet,"run_id")?)?.ok_or("Development scope missing")?;
                 let work=session.development_record("workflow",required(&packet,"run_id")?)?.ok_or("Development workflow missing")?;
                 if current["authorized"]!=true || current["base"]!=packet["scope_base"] || work["requirement_generation"]!=packet["requirement_generation"] || work["status"]!="running" || !(if crate::provider_selection::enabled(&session){crate::provider_selection::packet_authorized(&session,&work,&packet)?}else{crate::development::policy(&session)?==packet["policy"]}) {return Err("Development requirements/policy fenced native dispatch".into())}
@@ -462,7 +465,9 @@ impl Attempt {
         }
         if packet["operation_kind"]=="conversation"&&packet["execution"]["profile"]=="development-profiles-v1"{
             let project=packet["project_context"]["project"].as_str().ok_or("Conversation project context missing")?;
-            let session=crate::session_store::Session::open_existing(Path::new(project),&self.state,required(&op,"project_key")?,"")?;
+            let key = required(&op,"project_key")?;
+            let root = crate::project_layout::references::dispatch_project(&self.state,key,Path::new(project))?;
+            let session=crate::session_store::Session::open_existing(&root,&self.state,key,"")?;
             let allowed:bool=session.workflow.connection()?.query_row("SELECT EXISTS(SELECT 1 FROM conversation_turns t JOIN dialogue_inputs d USING(turn_id) JOIN conversation_bindings b ON b.singleton=1 WHERE t.turn_id=?1 AND t.status='reserved' AND t.packet_sha256=?2 AND t.binding_generation=b.generation AND d.interrupt_command_id IS NULL)",rusqlite::params![packet["turn_id"].as_str(),op["packet_sha256"].as_str()],|r|r.get(0)).map_err(|e|e.to_string())?;
             if !allowed{return Err("Conversation binding/interruption fenced native dispatch".into());}
         }

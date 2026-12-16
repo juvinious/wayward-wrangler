@@ -93,7 +93,7 @@ def exercise(exe, original):
             assert (moved / tree / "draft").read_text() == "keep this work"
             with sqlite3.connect(moved / ".waywr/state/state.sqlite") as db:
                 log, = db.execute("SELECT json_extract(record_json,'$.log_path') FROM request_history_requests WHERE request_id='example'").fetchone()
-                assert Path(log) == moved / history
+                assert Path(log) == history
             deadline = time.monotonic() + 5
             summary = (moved / history).with_suffix(".summary.md")
             while time.monotonic() < deadline and (not summary.exists() or str(moved / history) not in summary.read_text()):
@@ -106,6 +106,9 @@ def exercise(exe, original):
             ok, reason = launch(exe, last, registry, ipc)
             assert ok, reason
             assert git(last / tree, "status", "--porcelain") == "?? draft"
+            with sqlite3.connect(last / ".waywr/state/state.sqlite") as db:
+                log, = db.execute("SELECT json_extract(record_json,'$.log_path') FROM request_history_requests WHERE request_id='example'").fetchone()
+                assert Path(log) == history and (last / log).exists()
             print("Verified live and stopped project moves, copy refusal, dirty worktree and history.")
         finally:
             subprocess.run(["systemctl", "--user", "stop", f"waywr-{key}.service"], capture_output=True)

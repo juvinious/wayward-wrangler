@@ -360,12 +360,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
                     check[stream].as_str(),
                     check[format!("{stream}_sha256")].as_str(),
                 ) {
-                    let path = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
-                    if !path
-                        .starts_with(s.workflow.state.canonicalize().map_err(|e| e.to_string())?)
-                    {
-                        return Err("Check evidence leaves project state".into());
-                    }
+                    let path = crate::project_layout::references::evidence_file(s,path)?;
                     let meta = storage::freeze(s, fs::File::open(path).map_err(|e|e.to_string())?)?;
                     if meta["sha256"] != expected {
                         return Err("Check evidence hash changed".into());
@@ -435,7 +430,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
     }
     let manifest = json!({"version":1,"project_key":s.key,"request_id":packet["request_id"],"scope_base":packet["scope_base"],"requirement_generation":packet["requirement_generation"],"entries":entries});
     write(&directory.join("context-evidence.json"), &manifest, true)?;
-    packet["evidence_index"] = json!({"version":1,"manifest_sha256":hash(&manifest)?,"manifest_file":directory.join("context-evidence.json"),"entries":entries,"page_bytes":PAGE,"retrieval":"Return evidence_requests; application supplies immutable pages in the next turn under the same approval"});
+    packet["evidence_index"] = json!({"version":1,"manifest_sha256":hash(&manifest)?,"manifest_file":crate::project_layout::references::stored(&s.project,&directory.join("context-evidence.json")),"entries":entries,"page_bytes":PAGE,"retrieval":"Return evidence_requests; application supplies immutable pages in the next turn under the same approval"});
     let active = service_continuation
         || packet["operation_kind"] == "development-review"
         || w["evidence_pending"] == true;
@@ -845,8 +840,8 @@ pub fn retrieve_with_memory(
     findings: &Value,
     releases: &[String],
 ) -> Result<Value, String> {
-    let previous_exchange = if prior["state_file"].is_string() {
-        json!({"path":prior["state_file"],"sha256":prior["sha256"]})
+    let previous_exchange = if let Some(path) = prior["state_file"].as_str() {
+        json!({"path":crate::project_layout::references::stored(&s.project,Path::new(path)),"sha256":prior["sha256"]})
     } else {
         Value::Null
     };
@@ -907,10 +902,10 @@ pub fn retrieve_with_memory(
     write(&directory.join("context-exchange.json"), &result, true)?;
     Ok(result)
 }
-pub fn reference(directory: &Path, context: &Value) -> Result<Value, String> {
+pub fn reference(s: &Session, directory: &Path, context: &Value) -> Result<Value, String> {
     let mut value = audit(context);
     value["version"] = json!(1);
-    value["state_file"] = json!(directory.join("context-exchange.json"));
+    value["state_file"] = json!(crate::project_layout::references::stored(&s.project,&directory.join("context-exchange.json")));
     value["sha256"] = json!(hash(context)?);
     Ok(value)
 }
@@ -918,10 +913,7 @@ fn resolve(s: &Session, context: &Value) -> Result<Value, String> {
     let Some(path) = context["state_file"].as_str() else {
         return Ok(context.clone());
     };
-    let path = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
-    if !path.starts_with(s.workflow.state.canonicalize().map_err(|e| e.to_string())?) {
-        return Err("Evidence continuation leaves project state".into());
-    }
+    let path = crate::project_layout::references::evidence_file(s,path)?;
     let full = read(&path)?;
     if hash(&full)? != context["sha256"] {
         return Err("Immutable evidence continuation hash changed".into());

@@ -4,7 +4,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
-- Open a renamed project folder directly. Waywr verifies the idle owner, reconnects from the new location and repairs coordinator worktrees and request-history paths.
+- Open a renamed project folder directly. Waywr verifies the idle owner, reconnects from the new location and repairs linked worktrees. Coordinators and workers can use prior check output and continue from saved evidence in the new folder.
 
 - Opening a project now waits briefly when background work holds the project lock, then attaches automatically.
 

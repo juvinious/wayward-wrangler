@@ -21,8 +21,11 @@ path. If the service was stopped, a directory identity saved on an earlier open
 lets Waywr recognize the move.
 
 During startup the coordinator service repairs its linked Git worktrees and
-updates the working paths used for request history and development. Dirty files
-and historical approval and receipt contents survive the move. A separate copy,
+resolves its worktree, history and evidence references from the current project
+root. New check output and evidence continuations use project-relative paths.
+When a project has already moved with an older build, the service uses its saved
+location history to find earlier evidence in the current folder and verifies
+its original hash. Dirty files, approvals and execution receipts survive the move. A separate copy,
 external state directory, or unresolved execution requires separate attention.
 A project last opened by an older build can be recognized through its running
 service. For a planned offline move, open it with the current build once first.

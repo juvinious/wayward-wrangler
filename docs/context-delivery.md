@@ -9,6 +9,9 @@ current requirements, one approved policy, frozen execution selection, unresolve
 findings and relevant execution state remain mandatory. Repeated policy/routing,
 completed reports and resolved obligation rationale become concise outcomes and
 exact evidence references. Existing approvals and provider pins are unchanged.
+Check output, manifest and continuation references for project-local state are
+saved relative to the project root. Older absolute evidence references resolve
+inside the moved project's state and retain their original integrity checks.
 Relevant submitted/review-target diff pages are supplied initially when they fit
 the soft working target; explicit retrieval supplies the remaining or other details.
 

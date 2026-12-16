@@ -50,6 +50,7 @@ pub fn schema(s: &Session) -> Result<(), String> {
 fn reserve_history_path(
     tx: &Transaction<'_>,
     root: &Path,
+    project: &Path,
     at: f64,
     request: &str,
     prompt_hash: &str,
@@ -59,7 +60,7 @@ fn reserve_history_path(
     let digest = sha256(format!("{prompt_hash}:{request}").as_bytes());
     for width in [12, 16, 24, 64] {
         let path = root.join(format!("{stamp}-{}.log", &digest[..width]));
-        let reserved:bool=tx.query_row("SELECT exists(SELECT 1 FROM request_history_requests WHERE json_extract(record_json,'$.log_path')=?1)",[path.to_str().ok_or("Non-UTF8 history path")?],|r|r.get(0)).map_err(|e|e.to_string())?;
+        let reserved:bool=tx.query_row("SELECT exists(SELECT 1 FROM request_history_requests WHERE json_extract(record_json,'$.log_path') IN (?1,?2))",params![path.to_str(),crate::project_layout::references::stored(project,&path).to_str()],|r|r.get(0)).map_err(|e|e.to_string())?;
         let occupied = [
             path.clone(),
             path.with_extension("summary.md"),
@@ -109,12 +110,12 @@ pub fn begin(
     let path = reserve_history_path(
         tx,
         &crate::project_layout::history_root(&s.project, &s.workflow.state),
-        at,
+        &s.project, at,
         &id,
         &prompt_hash,
     )?;
     let start = starting_commit;
-    let record = json!({"schema_version":1,"request_id":id,"initial_name":name,"initial_goal":text,"initial_prompt_sha256":prompt_hash,"history_filename_version":2,"project":s.project,"starting_commit":start,"starting_repository":if start.is_none(){"new repository, no starting commit"}else{"existing repository"},"started":timestamp(at),"log_path":path,"summary_path":path.with_extension("summary.md"),"narrative_pending":true});
+    let record = json!({"schema_version":1,"request_id":id,"initial_name":name,"initial_goal":text,"initial_prompt_sha256":prompt_hash,"history_filename_version":2,"project":".","starting_commit":start,"starting_repository":if start.is_none(){"new repository, no starting commit"}else{"existing repository"},"started":timestamp(at),"log_path":crate::project_layout::references::stored(&s.project,&path),"summary_path":crate::project_layout::references::stored(&s.project,&path.with_extension("summary.md")),"narrative_pending":true});
     tx.execute(
         "INSERT INTO request_history_requests VALUES(?1,?2,NULL,?3)",
         params![id, subject, encode(&record)?],
@@ -343,6 +344,11 @@ pub fn requests(s: &Session) -> Result<Vec<Value>, String> {
     rows.into_iter()
         .map(|(task, raw)| {
             let mut v: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            for field in ["log_path","summary_path"] {
+                if let Some(raw)=v[field].as_str() {
+                    v[field]=json!(crate::project_layout::references::anchored(&s.project,Path::new(raw))?);
+                }
+            }
             let path = Path::new(v["log_path"].as_str().ok_or("Missing history path")?);
             v["projection"] = crate::execution::read(&path.with_extension("projection.json"))
                 .unwrap_or(json!({"through_event":0,"attention":"projection pending"}));
@@ -566,8 +572,8 @@ mod tests {
         let tx = c.transaction().unwrap();
         let text = "A long Unicode request 日本語 🦀 ".repeat(1000);
         let prompt_hash = sha256(text.as_bytes());
-        let first = reserve_history_path(&tx, d.path(), 0.0, "req-first", &prompt_hash).unwrap();
-        let other = reserve_history_path(&tx, d.path(), 0.0, "req-second", &prompt_hash).unwrap();
+        let first = reserve_history_path(&tx, d.path(), d.path(), 0.0, "req-first", &prompt_hash).unwrap();
+        let other = reserve_history_path(&tx, d.path(), d.path(), 0.0, "req-second", &prompt_hash).unwrap();
         assert_ne!(first, other);
         let name = first.file_name().unwrap().to_str().unwrap();
         assert_eq!(name.len(), 33);
@@ -575,7 +581,7 @@ mod tests {
         assert!(name.ends_with(".log"));
         assert!(!name.contains("Unicode"));
         fs::write(&first, "Existing history must stay intact").unwrap();
-        let extended = reserve_history_path(&tx, d.path(), 0.0, "req-first", &prompt_hash).unwrap();
+        let extended = reserve_history_path(&tx, d.path(), d.path(), 0.0, "req-first", &prompt_hash).unwrap();
         assert_ne!(first, extended);
         assert_eq!(extended.file_name().unwrap().len(), 37);
         assert_eq!(
@@ -587,7 +593,7 @@ mod tests {
             [json!({"log_path":extended}).to_string()],
         )
         .unwrap();
-        let longer = reserve_history_path(&tx, d.path(), 0.0, "req-first", &prompt_hash).unwrap();
+        let longer = reserve_history_path(&tx, d.path(), d.path(), 0.0, "req-first", &prompt_hash).unwrap();
         assert_ne!(longer, extended);
         assert_eq!(longer.file_name().unwrap().len(), 45);
     }

@@ -1,5 +1,5 @@
 //! Finish an accepted project move under the coordinator service's ownership lock.
-use super::{err, relocate_records};
+use super::err;
 use crate::execution::{read, write};
 use serde_json::json;
 use std::{
@@ -11,7 +11,7 @@ use std::{
 pub fn finish_project_move(project: &Path, state: &Path, key: &str) -> Result<(), String> {
     let journal = state.join("pending-location.json");
     if !journal.try_exists().map_err(err)? {
-        return Ok(());
+        return super::references::normalize(project, state, key, None);
     }
     let mut entry = read(&journal)?;
     let old = Path::new(
@@ -28,15 +28,8 @@ pub fn finish_project_move(project: &Path, state: &Path, key: &str) -> Result<()
     {
         return Err("Pending move does not match this project".into());
     }
-    let repair = repair_worktrees(old, project).and_then(|()| {
-        relocate_records(
-            state,
-            old,
-            project,
-            &[old.join(".waywr/history")],
-            &project.join(".waywr/history"),
-        )
-    });
+    let repair = repair_worktrees(old, project)
+        .and_then(|()| super::references::normalize(project, state, key, Some(old)));
     if let Err(reason) = repair {
         entry["error"] = json!(reason);
         write(&journal, &entry, false)?;

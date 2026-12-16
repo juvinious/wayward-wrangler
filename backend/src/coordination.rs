@@ -1861,7 +1861,7 @@ mod recovery_and_control_tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        let path = std::path::PathBuf::from(decode(raw).unwrap()["log_path"].as_str().unwrap());
+        let path = s.project.join(decode(raw).unwrap()["log_path"].as_str().unwrap());
         crate::request_history::project(&s).unwrap();
         let old = std::fs::read(&path).unwrap();
         let source: String = c
