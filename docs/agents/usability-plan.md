@@ -21,10 +21,15 @@ Simple view opens a readable approval decision and accepts natural-language
 revision requests. Advanced retains the detailed scope editor. Isolated
 acceptance covers revising a plan and approving the updated revision.
 
-Next, make a missing prerequisite actionable from the main screen. Show what is
-missing and which check it blocks. Let the user supply it, rerun the check and
-continue the task. Then address everyday status, coordinator model selection,
-profiles by work role, and finally the larger application trial.
+Combined checks now surface recognizable missing tools and packages on the main
+screen. F9 reruns the saved commands after setup. An isolated project exercised
+failure, operator recheck and coordinator continuation on the same revision.
+See [check prerequisites](../ordinary-project-workflow.md#when-a-check-needs-a-system-dependency).
+
+Next, simplify everyday status in Simple view. Make it clear who is working,
+what they are doing, and whether the user needs to act. Keep diagnostics
+available in Advanced and Inspect. Then address coordinator model selection,
+profiles by work role, and the larger application trial.
 
 ## Workflow recovery checkpoint
 

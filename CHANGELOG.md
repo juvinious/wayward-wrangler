@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- When a combined check reports a missing tool or build package, Waywr names it on the main screen. After setup, choose **Run checks again** in F9 to continue.
+
 - Local delivery preserves unrelated untracked files. When a local file blocks delivery, the main screen names it and explains what to do. F9 opens the full instructions. Delivery resumes automatically once the checkout is ready.
 
 - Open a renamed project folder directly. Waywr verifies the idle owner, reconnects from the new location and repairs linked worktrees. Coordinators and workers can use prior check output and continue from saved evidence in the new folder.

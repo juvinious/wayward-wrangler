@@ -495,19 +495,22 @@ impl Session {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        if row(&self.project,&tx, kind, key)?.as_ref() == Some(value) {
+        let previous = row(&self.project, &tx, kind, key)?;
+        if previous.as_ref() == Some(value) {
             return Ok(());
         }
-        if kind == "workflow"
-            && row(&self.project,&tx, kind, key)?
-                .is_some_and(|v| v["requirement_generation"] != value["requirement_generation"])
+        if event_kind == "development.combined_checks" && previous.as_ref().is_none_or(|old|
+            old["pending"]["operation_id"] != value["checks"]["receipt"]["operation_id"]) {
+            // A reply or a later observation has already consumed this result.
+            return Ok(());
+        }
+        if kind == "workflow" && previous.as_ref().is_some_and(|v|
+            v["requirement_generation"] != value["requirement_generation"])
         {
-            return Err(
-                "Development requirements changed during operation; saved state preserved".into(),
-            );
+            return Err("Development requirements changed during operation; saved state preserved".into());
         }
         if crate::provider_selection::enabled(self){
-            if let Some(previous)=row(&self.project,&tx,kind,key)?{
+            if let Some(previous)=previous.as_ref(){
                 if event_kind == "development.attention" && value["question"]["kind"] == "coordinator_retry"
                     && previous["pending"] != value["pending"] { return Ok(()); }
                 if kind=="workflow"&&matches!(previous["status"].as_str(),Some("cancelling"|"cancelled"|"delivered"))&&previous["status"]!=value["status"]&&!(previous["status"]=="cancelling"&&value["status"]=="cancelled"){return Err("Terminal/cancelling request fences stale observation; preserve current state".into());}
@@ -723,6 +726,22 @@ impl Session {
                     return Err("Coordinator retry no longer matches the recorded attempt or scope".into());
                 }
                 work["pending"] = Value::Null;
+            }
+            if work["question"]["kind"] == "check_prerequisite" && text.trim().eq_ignore_ascii_case("recheck") {
+                let op = strv(&work["question"], "source_operation")?;
+                let packet = read(&op_dir(self, key, op).join("packet.json"))?;
+                if !work["pending"].is_null() || !authority(self, &work)?
+                    || hash(&packet)? != work["checks"]["receipt"]["packet_sha256"]
+                    || packet["operation_kind"] != "development-check" || packet["operation_id"] != op
+                    || packet["run_id"] != key || packet["project_key"] != self.key
+                    || packet["request_id"] != work["request_id"] || packet["checked_commit"] != work["head"]
+                    || packet["scope_base"] != work["scope_base"] || packet["policy"] != work["policy"]
+                    || packet["requirement_generation"] != work["requirement_generation"]
+                {
+                    return Err("The checked revision or its approval changed. Ask the coordinator to reassess the checks.".into());
+                }
+                let checks = serde_json::from_value(packet["checks"].clone()).map_err(|e| e.to_string())?;
+                prepare_development_checks(self, &mut work, checks)?;
             }
             let answer=json!({"question":work["question"],"text":text,"source_command":body["command_id"],"scope_base":work["scope_base"],"policy_unchanged":true});
             if !work["answers"].is_array(){work["answers"]=json!([])}
@@ -2382,6 +2401,20 @@ hash(&json!([
             let generated = result_path.with_file_name("generated-after.json");
             w["checks"] = json!({"commit":pending["checked_commit"],"result":result,"evidence":crate::project_layout::references::stored(&s.project,&dir),"receipt":done,"generated_resources":if generated.exists(){json!({"path":crate::project_layout::references::stored(&s.project,&generated),"sha256":execution::hash_file(&generated)?})}else{Value::Null}});
             w["generated_resources"]=w["checks"]["generated_resources"].clone();
+            if let Some((dependency, command)) = blocked_check(&result, &frozen_packet) {
+                let name = dependency.name;
+                let action = match dependency.kind {
+                    DependencyKind::Executable => format!("Make the {name} command available to the check runner."),
+                    DependencyKind::PkgConfig => format!("Provide the development files that supply {name}.pc for pkg-config."),
+                    DependencyKind::CMake => format!("Provide the {name} development package for CMake."),
+                };
+                let prompt = format!("{action} Blocked check: {command}");
+                w["question"] = json!({"kind":"check_prerequisite","prompt":prompt,
+                    "reason":"After setup, choose Run checks again in F9. Use /reply to discuss another way to verify the work.",
+                    "source_operation":op});
+                w["status"] = json!("attention");
+                w["attention"] = json!(prompt);
+            }
             bump(w);
             w["last_context_sha256"] = Value::Null;
             s.development_save("workflow", &key, w, "development.combined_checks")?;
@@ -2574,7 +2607,7 @@ hash(&json!([
                     git(&s.project,&["merge-base","--is-ancestor",strv(w,"target_base_commit")?,&target]).map_err(|_|"Target moved non-fast-forward; preserve both histories and obtain a substantive baseline decision before changing integration authority")?;
                     let id=format!("target-{}",&target[..12]);let e=json!({"schema_version":1,"effect_id":id,"work_id":key,"request_id":w["request_id"],"kind":"target-merge","status":"intent","expected_head":w["head"],"submitted_commit":target,"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"owner_generation":self.generation});records.push(("effect".into(),id,e,"development.integration_intent".into()));w["last_context_sha256"]=Value::Null;
                 }
-                "check" => self.prepare_development_checks(w, decision.checks)?,
+                "check" => prepare_development_checks(s, w, decision.checks)?,
                 "complete" => {
                     if w["checks"]["commit"] != w["head"] || w["checks"]["result"]["passed"] != true
                     {
@@ -2673,27 +2706,6 @@ hash(&json!([
         bump(w);
         s.development_commit_decision(w, &records, op)?;
         if !crate::provider_selection::enabled(s)||s.development_record("workflow",&key)?.is_some_and(|v|v["interrupted_coordinator"]["operation_id"]!=op){s.development_say(w, &narrative)?;}
-        Ok(())
-    }
-    fn prepare_development_checks(
-        &self,
-        w: &mut Value,
-        checks: Vec<Vec<String>>,
-    ) -> Result<(), String> {
-        let s = &self.session;
-        let key = strv(w, "work_id")?.to_owned();
-        if checks.is_empty() {
-            return Err("No combined check commands selected".into());
-        }
-        let seq = w["coordinator_sequence"].as_u64().unwrap() + 1;
-        let op = format!("checks-{seq}");
-        let operation = op_dir(s, &key, &op);
-        let output_operation = crate::project_layout::references::stored(&s.project, &operation);
-        let packet = json!({"schema_version":1,"development":true,"operation_kind":"development-check","output_operation":output_operation,"operation_id":op,"run_id":key,"stage":"checks","role":"checks","provider":"local","model":"local","project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"worktree":w["integration_worktree"],"checked_commit":w["head"],"checks":checks,"generated_resources":w["generated_resources"]});
-        operation::prepare_host(&s.workflow.state, &operation, &packet, &s.key)
-            .map_err(|e| e.detail)?;
-        w["pending"] = json!({"operation_id":op,"kind":"check","started_at":now(),"checked_commit":w["head"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"]});
-        w["coordinator_sequence"] = json!(seq);
         Ok(())
     }
     pub(crate) fn apply_development_effect(
@@ -2932,6 +2944,88 @@ hash(&json!([
     }
 }
 
+fn prepare_development_checks(
+    s: &Session,
+    w: &mut Value,
+    checks: Vec<Vec<String>>,
+) -> Result<(), String> {
+    let key = strv(w, "work_id")?.to_owned();
+    if checks.is_empty() {
+        return Err("No combined check commands selected".into());
+    }
+    let seq = w["coordinator_sequence"].as_u64().unwrap() + 1;
+    let op = format!("checks-{seq}");
+    let operation = op_dir(s, &key, &op);
+    let output_operation = crate::project_layout::references::stored(&s.project, &operation);
+    let packet = json!({"schema_version":1,"development":true,"operation_kind":"development-check","output_operation":output_operation,"operation_id":op,"run_id":key,"stage":"checks","role":"checks","provider":"local","model":"local","project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"worktree":w["integration_worktree"],"checked_commit":w["head"],"checks":checks,"generated_resources":w["generated_resources"]});
+    operation::prepare_host(&s.workflow.state, &operation, &packet, &s.key)
+        .map_err(|e| e.detail)?;
+    w["pending"] = json!({"operation_id":op,"kind":"check","started_at":now(),"checked_commit":w["head"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"]});
+    w["coordinator_sequence"] = json!(seq);
+    Ok(())
+}
+
+fn dependency_name(name: &str) -> bool {
+    name.len() <= 128 && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DependencyKind {
+    Executable,
+    PkgConfig,
+    CMake,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CheckDependency<'a> {
+    kind: DependencyKind,
+    name: &'a str,
+}
+
+fn dependency_diagnostic(stderr: &str, exit_code: Option<i32>) -> Option<CheckDependency<'_>> {
+    stderr.lines().find_map(|line| {
+        let line = line.trim();
+        if let Some(package) = line.strip_prefix("Package '")
+            && let Some((name, source)) = package.split_once("', required by '")
+            && source.ends_with("', not found") && dependency_name(name)
+        {
+            return Some(CheckDependency { kind: DependencyKind::PkgConfig, name });
+        }
+        if let Some(package) = line.strip_prefix("Could not find a package configuration file provided by \"")
+            && let Some((name, _)) = package.split_once("\" with any of")
+            && dependency_name(name)
+        {
+            return Some(CheckDependency { kind: DependencyKind::CMake, name });
+        }
+        if exit_code != Some(127) { return None; }
+        let (location, name) = line.strip_suffix(": command not found")
+            .or_else(|| line.strip_suffix(": not found"))?.rsplit_once(": ")?;
+        let (_, line_number) = location.rsplit_once(": ")?;
+        let number = line_number.strip_prefix("line ").unwrap_or(line_number);
+        (number.parse::<u32>().is_ok() && dependency_name(name))
+            .then_some(CheckDependency { kind: DependencyKind::Executable, name })
+    })
+}
+
+fn blocked_check<'a>(result: &'a Value, packet: &Value) -> Option<(CheckDependency<'a>, String)> {
+    if result["passed"] != false || result["checked_commit"] != packet["checked_commit"] {
+        return None;
+    }
+    let rows = result["checks"].as_array()?;
+    rows.iter().zip(packet["checks"].as_array()?).find_map(|(row, argv)| {
+        if row["success"] != false || row["argv"] != *argv { return None; }
+        let dependency = CheckDependency::deserialize(&row["missing_dependency"]).ok().or_else(|| {
+            // Earlier runners retained the diagnostic tail.
+            dependency_diagnostic(row["tail"].as_str()?, row["exit_code"].as_i64()?.try_into().ok())
+        })?;
+        if !dependency_name(dependency.name) { return None; }
+        let args = argv.as_array()?.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+        Some((dependency, args.join(" ")))
+    })
+}
+
 fn validate_check_argv(tree: &Path, argv: &[String]) -> Result<(), String> {
     let Some(program) = argv.first() else {
         return Err("Empty check command".into());
@@ -2984,6 +3078,12 @@ fn validate_check_argv(tree: &Path, argv: &[String]) -> Result<(), String> {
 }
 /// Executed as a child inside the existing supervised operation group. No model involved.
 pub fn check_child(packet_path: &Path) -> Result<(), String> {
+    let result = execute_checks(packet_path)?;
+    println!("{}", json!({"type":"result","result":result}));
+    Ok(())
+}
+
+fn execute_checks(packet_path: &Path) -> Result<Value, String> {
     use std::io::Write;
     let packet = read(packet_path)?;
     let tree = Path::new(strv(&packet, "worktree")?);
@@ -3042,12 +3142,22 @@ pub fn check_child(packet_path: &Path) -> Result<(), String> {
             results.push(json!({"argv":argv,"success":false,"refused_before_execution":true,"reason":reason}));
             continue;
         }
-        let output = Command::new(&argv[0])
+        let output = match Command::new(&argv[0])
             .args(&argv[1..])
             .current_dir(tree)
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .output()
-            .map_err(|e| e.to_string())?;
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && dependency_name(&argv[0])
+                && tree.is_dir() && !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                    .any(|dir| tree.join(dir).join(&argv[0]).exists()) => {
+                passed = false;
+                results.push(json!({"argv":argv,"success":false,"missing_dependency":CheckDependency { kind: DependencyKind::Executable, name: &argv[0] }}));
+                continue;
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         fs::create_dir_all(&evidence_dir).map_err(|e| e.to_string())?;
         let index = results.len();
         let out = evidence_dir.join(format!("{index}.stdout"));
@@ -3055,17 +3165,18 @@ pub fn check_child(packet_path: &Path) -> Result<(), String> {
         write_bytes(&out, &output.stdout, true)?;
         write_bytes(&err, &output.stderr, true)?;
         passed &= output.status.success();
-        let result = json!({"argv":argv,"success":output.status.success(),"exit_code":output.status.code(),"started":request_history::timestamp(started),"finished":request_history::timestamp(now()),"stdout":saved_dir.join(format!("{index}.stdout")),"stderr":saved_dir.join(format!("{index}.stderr")),"stdout_sha256":sha256(&output.stdout),"stderr_sha256":sha256(&output.stderr),"tail":String::from_utf8_lossy(&output.stderr).chars().rev().take(4000).collect::<String>().chars().rev().collect::<String>()});
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut result = json!({"argv":argv,"success":output.status.success(),"exit_code":output.status.code(),"started":request_history::timestamp(started),"finished":request_history::timestamp(now()),"stdout":saved_dir.join(format!("{index}.stdout")),"stderr":saved_dir.join(format!("{index}.stderr")),"stdout_sha256":sha256(&output.stdout),"stderr_sha256":sha256(&output.stderr),"tail":stderr.chars().rev().take(4000).collect::<String>().chars().rev().collect::<String>()});
+        if !output.status.success()
+            && let Some(dependency) = dependency_diagnostic(&stderr, output.status.code()) {
+            result["missing_dependency"] = json!(dependency);
+        }
         println!("{}", json!({"type":"check.completed","check":result}));
         std::io::stdout().flush().map_err(|e| e.to_string())?;
         results.push(result);
     }
     crate::project_resources::finish_generated(tree, &packet["policy"], evidence)?;
-    println!(
-        "{}",
-        json!({"type":"result","result":{"schema_version":1,"checked_commit":expected,"checks":results,"passed":passed}})
-    );
-    Ok(())
+    Ok(json!({"schema_version":1,"checked_commit":expected,"checks":results,"passed":passed}))
 }
 
 #[cfg(test)]
@@ -3662,11 +3773,36 @@ mod tests {
         assert!(require_frozen_review(&json!({"units":[]}), &changed).is_err());
     }
     #[test]
+    fn missing_check_prerequisite_survives_long_logs_and_ignores_ordinary_failures() {
+        let (root, _service, mut work) = fixture();
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        let script = r#"case "$1" in
+package) echo "Package 'Qt6Widgets', required by 'virtual:world', not found" >&2 ;;
+cmake) echo '  Could not find a package configuration file provided by "Qt6" with any of' >&2 ;;
+failure) echo "fixture: result not found" >&2 ;;
+esac
+i=0
+while [ "$i" -lt 500 ]; do echo "build output" >&2; i=$((i+1)); done
+exit 1
+"#;
+        work["head"] = json!(commit_files(&tree, &[("test-build", script)]));
+        for (case, expected) in [("package",Some("Qt6Widgets")), ("cmake",Some("Qt6")), ("failure",None),
+            ("waywr-fixture-missing-command", Some("waywr-fixture-missing-command"))] {
+            let argv = if case.starts_with("waywr-") { json!([case]) } else { json!(["sh", "test-build", case]) };
+            let packet = json!({"checked_commit":work["head"],"worktree":tree,"checks":[argv],
+                "policy":{"project_workflow":{"command_recipes":[{"kind":"check","argv":argv}]}}});
+            let path = root.path().join(case).join("packet.json");
+            write(&path,&packet,true).unwrap();
+            let result = execute_checks(&path).unwrap();
+            assert_eq!(result["passed"], false);
+            assert_eq!(blocked_check(&result,&packet).as_ref().map(|(dependency,_)|dependency.name), expected, "{case}");
+        }
+    }
+    #[test]
     fn combined_check_pending_binds_current_generation_and_exact_commit_before_launch() {
         let (_d, service, mut w) = fixture();
         let checks = vec![vec!["cargo".into(), "test".into(), "--locked".into()]];
-        service
-            .prepare_development_checks(&mut w, checks.clone())
+        prepare_development_checks(&service.session, &mut w, checks.clone())
             .unwrap();
         assert_eq!(
             w["pending"]["requirement_generation"],
@@ -4468,6 +4604,77 @@ mod coordinator_recovery_tests {
         let ambiguous=op_dir(s,&key,"possibly-sent");fs::create_dir_all(ambiguous.join("attempts/a")).unwrap();fs::write(ambiguous.join("attempts/a/start-maybe-sent.json"),"{}").unwrap();
         assert!(recovery::preparation_refusal(s,&w,&ambiguous,&signature,"No receipt").is_err());
         w["recovery"]=before["recovery"].clone();w["requirement_generation"]=json!(999);assert!(!recovery::preparation_changed(s,&w,&[]).unwrap());
+    }
+    #[test]
+    fn missing_check_prerequisite_pauses_and_rechecks_the_saved_commands_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, service, mut work) = fixture();
+        let session = &service.session;
+        let key = strv(&work, "work_id").unwrap().to_owned();
+        let bin = root.path().join("tools");
+        fs::create_dir(&bin).unwrap();
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        work["head"] = json!(super::tests::commit_files(&tree, &[("test-gui", "PATH=\"$1\"; Xvfb\n")]));
+        let checks = vec![vec!["sh".to_owned(), "test-gui".into(), bin.to_str().unwrap().into()]];
+
+        // Run the real approved check in its worktree. Only the host claim and
+        // receipt publication are simulated so this fixture needs no user service.
+        let run = |work: &mut Value| {
+            let op = strv(&work["pending"], "operation_id").unwrap();
+            let dir = op_dir(session, &key, op);
+            let packet = read(&dir.join("packet.json")).unwrap();
+            let attempt = Attempt::create(&session.workflow.state, &dir, &session.key,
+                &service.config.runner, &session.release, service.generation).unwrap();
+            let packet_path = attempt.directory.join("packet.json");
+            write(&packet_path, &packet, true).unwrap();
+            let result = execute_checks(&packet_path).unwrap();
+            let result_path = attempt.directory.join("result.json");
+            write(&result_path, &result, true).unwrap();
+            write(&dir.join("invocation-reservation.json"), &json!({"attempt_id":attempt.id}), true).unwrap();
+            write(&attempt.directory.join("claim.json"), &json!({"runner":{"fixture":true},"invocation_id":"fixture"}), true).unwrap();
+            write(&attempt.directory.join("spawn-committed.json"), &json!({"attempt_id":attempt.id}), true).unwrap();
+            write(&attempt.directory.join("receipt.json"), &json!({"schema_version":2,"operation_id":op,
+                "attempt_id":attempt.id,"unit":attempt.unit,"packet_sha256":hash(&packet).unwrap(),
+                "runner":{"fixture":true},"invocation_id":"fixture","status":"completed",
+                "result_sha256":execution::hash_file(&result_path).unwrap()}), true).unwrap();
+            service.tick_development_work(work).unwrap();
+            (packet, result_path)
+        };
+        prepare_development_checks(session, &mut work, checks.clone()).unwrap();
+        session.development_save("workflow", &key, &work, "fixture.pending").unwrap();
+        let mut old_observation = work.clone();
+        let (first, first_result) = run(&mut work);
+        assert_eq!(work["status"], "attention");
+        let question = &work["question"];
+        assert_eq!(question["kind"], "check_prerequisite");
+        let prompt = question["prompt"].as_str().unwrap();
+        assert!(prompt.contains("Xvfb") && prompt.contains("sh test-gui"));
+        let command = json!({"command_id":"check-again","action":"development.reply","payload":{
+            "work_id":key,"revision":work["revision"],"text":"recheck",
+            "coordination_version":1,"question_sha256":hash(question).unwrap()}});
+        service.tick_development_work(&mut work).unwrap();
+        assert!(work["pending"].is_null());
+        let tool = bin.join("Xvfb");
+        fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(session.development_command(&command).unwrap()["status"], "accepted");
+        let mut resumed = session.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(resumed["status"], "running");
+        assert!(resumed["question"].is_null());
+        assert_eq!(resumed["pending"]["kind"], "check");
+        session.development_command(&command).unwrap();
+        assert_eq!(session.development_record("workflow",&key).unwrap().unwrap(), resumed);
+        service.poll_development_coordinator(&mut old_observation).unwrap();
+        assert_eq!(session.development_record("workflow",&key).unwrap().unwrap(), resumed, "Late observation replaced the requested recheck");
+        let (second, _) = run(&mut resumed);
+        assert_ne!(second["operation_id"], first["operation_id"]);
+        assert_eq!(second["checks"], json!(checks));
+        assert_eq!(second["checked_commit"], first["checked_commit"]);
+        assert_eq!(resumed["checks"]["result"]["passed"], true);
+        assert!(resumed["question"].is_null() && resumed["pending"].is_null());
+        assert_eq!(read(&first_result).unwrap()["passed"], false);
+        service.tick_development_work(&mut resumed).unwrap();
+        assert_eq!(resumed["pending"]["kind"], "coordinate");
     }
     #[test]
     fn recovery_completed_check_adopts_through_attention_once_after_restart_without_launch(){

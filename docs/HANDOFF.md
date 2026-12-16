@@ -1,15 +1,14 @@
 # Waywr handoff
 
-Local delivery preserves unrelated files. A checkout conflict now appears as
-an action on the main screen and in F9. The notice names the affected path,
-gives instructions for tracked edits or an incoming file collision, and clears
-when the service resolves delivery. See [local delivery](ordinary-project-workflow.md).
+A missing tool or build package in combined checks now appears on the main
+screen with the command it blocked. After supplying it, the operator can use
+**F9 → Run checks again**. See the [workflow guide](ordinary-project-workflow.md#when-a-check-needs-a-system-dependency).
 
-A scheduler regression covers collisions, staged edits and automatic delivery.
-The 80-column terminal regression opens the instructions with F9 and Enter,
-checks refresh after resolution and preserves the chat draft. Verification used
-isolated fixtures. Reopen the workflow preview to try it.
+An isolated shell check failed, passed after setup and returned control to the
+coordinator. The service test used fixture host receipts. TUI coverage verifies
+the F9 action in an 80-column terminal with a draft. Recognition covers missing
+executables and selected shell, pkg-config and CMake diagnostics. Ordinary
+failed checks still go to the coordinator. Operator use of this flow is pending.
 
-Next slice: show a missing prerequisite on the main screen, offer its check and
-resume after success. See the [current plan](agents/usability-plan.md). Earlier
-context/history test failures remain outside this checkpoint.
+Next slice is [everyday status in Simple view](agents/usability-plan.md#plan-review-checkpoint-and-next-slice).
+Earlier context/history test failures remain outside this checkpoint.

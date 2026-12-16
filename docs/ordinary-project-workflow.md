@@ -51,6 +51,15 @@ finite check execution; preview recipes remain instructions and do not start ser
 Existing tracked-script checks remain compatible. No model call occurs at discovery
 or initialization. General project guidance never substitutes for exact receipts.
 
+### When a check needs a system dependency
+
+If a check reports a missing executable or build package, the main screen shows
+the dependency name and the command that needed it. Make the tool or development
+files available on the machine running Waywr. Press **F9**, select **Run checks
+again**, and press **Enter**. Waywr runs the saved check commands on the same
+integration commit. When they pass, the coordinator continues from that result.
+To discuss another way to verify the work, use `/reply` on the request.
+
 ## Candidate and resource lifecycle
 
 New requests use their one readable governing `/integration` branch. Legacy aliases

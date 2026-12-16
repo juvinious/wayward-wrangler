@@ -488,6 +488,7 @@ impl App {
         use super::scenario::ActivityStatus::*;
         Some(match kind{
             "development.review_outcome"=>if body["review_stale"]==true{Attention}else if body["status"]=="reviewed"{match body["review"]["requires_changes"].as_bool(){Some(false)=>Success,Some(true)=>Attention,None=>Activity}}else if body["status"]=="failed"{Failure}else{Activity},
+            "development.combined_checks" if body["question"]["kind"] == "check_prerequisite" => Attention,
             "development.combined_checks"=>match body["checks"]["result"]["passed"].as_bool(){Some(true)=>Success,Some(false)=>Failure,None=>Attention},
             "development.unit_outcome"=>match body["status"].as_str(){Some("failed"|"output-invalid")=>Failure,Some("blocked")=>Attention,Some("uncertain")=>Uncertain,Some("cancelled")=>Cancelled,_=>Activity},
             "development.operation_failed"|"development.worker_report_retained"=>Failure,
@@ -593,6 +594,8 @@ impl App {
             "development.unit_integrated"=>("Waywr",format!("Task integrated · {}",body["title"].as_str().or_else(||body["name"].as_str()).unwrap_or("Reviewed submission"))),
             "development.unit_accepted"=>("Waywr",format!("Task accepted · {}",body["title"].as_str().or_else(||body["name"].as_str()).unwrap_or("task"))),
             "development.integration_intent"=>("Waywr","Integration queued · The coordinator reviewed the exact submitted commit.".into()),
+            "development.combined_checks" if body["question"]["kind"] == "check_prerequisite" =>
+                ("Waywr", format!("Check needs setup · {}", body["question"]["prompt"].as_str().unwrap_or("Open F9 for details."))),
             "development.combined_checks"=>("Waywr",format!("Combined checks {} · Inspect the command results and exact integration commit.",if body["checks"]["result"]["passed"]==true{"passed"}else{"failed"})),
             "development.delivered"=>("Waywr",if body["delivery"]["kind"]=="github-pr"{format!("Delivery complete · PR merged: {} · local target {}. Inspect the exact merged/candidate commits and history.",body["delivery"]["url"],body["delivery"]["local_target"])}else{format!("Delivery complete · Combined checks passed and target {} advanced. Inspect the exact commit and request history.",body["main_branch"].as_str().unwrap_or("main"))}),
             "development.promotion_intent"=>("Waywr",format!("Final checks accepted · {} completion queued.",body["kind"].as_str().unwrap_or("selected"))),
@@ -613,6 +616,8 @@ impl App {
             "development.attention" if body["question"]["kind"] == "coordinator_retry" =>
                 ("Waywr", "Coordinator reply unavailable · Open F9 to request a fresh decision.".into()),
             "development.attention"=>("Waywr",format!("Development needs attention · {} · Use /reply for a saved coordinator question; /steer records an in-scope change.",body["attention"].as_str().unwrap_or("Inspect retained evidence"))),
+            "development.answer" if body["question"]["kind"] == "check_prerequisite" && body["text"].as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("recheck")) =>
+                ("Waywr", "Check run requested".into()),
             "development.answer"=>("You",format!("Answer to development question · {}",body["text"].as_str().unwrap_or("Answer saved"))),
             "scope.authorized"=>("Waywr",body["label"].as_str().unwrap_or("Scope authorized · execution unavailable").into()),
             "scope.authorization_superseded"=>("Waywr","Scope revision changed. Review the latest revision before authorizing; saved decisions, if any, remain in history.".into()),
@@ -2993,6 +2998,7 @@ impl App {
         let pending = self.pending_actions();
         let pending_count = pending.len();
         let delivery_banner = pending.first().is_some_and(|a| a.key.0 == RequestKind::DeliveryFiles);
+        let recheck_banner = pending.first().is_some_and(|a| a.key.0 == RequestKind::Recheck);
         let question_preview = pending.first().filter(|a| a.shows_attention_banner())
             .and_then(|a| a.description.trim().lines().next().map(|p| (a.title, Self::safe(p))));
         let empty_session = empty_session && !needs_setup && !approve_plan && pending_count == 0;
@@ -3129,7 +3135,9 @@ impl App {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Needs your attention · {label}"), base.fg(attention).add_modifier(Modifier::BOLD));
             frame.render_widget(Paragraph::new(question.as_str()).wrap(Wrap {trim:false}).style(base),
                 Rect::new(0,activity_y+1,screen.width,question_rows));
-            let hint = if delivery_banner {
+            let hint = if recheck_banner {
+                "Make it available, then press F9 → Run checks again"
+            } else if delivery_banner {
                 "F9  File instructions · Waywr rechecks automatically"
             } else if self.focus == Focus::Activity { "Enter  Open inbox" } else { "F9  Open inbox" };
             Self::draw_line(frame, Rect::new(0,activity_y+1+question_rows,screen.width,1), hint, base.fg(accent));
@@ -5589,6 +5597,25 @@ mod tests {
         let mut app=continuous_app();rows(&mut app,json!([{"turn_id":"old-call","subject_id":"discussion","status":"reserved","started_at":100.}]));
         assert!(app.active_work_line(280.).is_some());app.journal.connection="reconnecting".into();
         assert!(app.active_work_line(280.).is_none(),"Disconnected UI keeps timing a call that may already have completed");
+    }
+    #[test]
+    fn missing_check_prerequisite_shows_blocked_check_and_one_inbox_action() {
+        let mut app = continuous_app();
+        let question = json!({"kind":"check_prerequisite","prompt":"Xvfb is missing for ./test-gui."});
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"] = json!({
+            "workflows":[{"work_id":"t-scope","revision":12,"status":"attention","question":question}]});
+        app.input(Event::Paste("My draft".into()));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| app.render(frame, Duration::ZERO)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect();
+        assert!(screen.contains("Xvfb is missing for ./test-gui."));
+        app.input(key(KeyCode::F(9)));
+        assert!(app.inbox_controls().contains("Enter rerun checks"));
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(command)) = app.take_intent() else { panic!("No recheck submitted") };
+        assert_eq!(command["payload"]["text"], "recheck");
+        assert_eq!(command["payload"]["question_sha256"], waywr_backend::codec::canonical_sha256(&question).unwrap());
+        assert_eq!(app.composer.text(), "My draft");
     }
     #[test]
     fn inbox_retries_failed_coordinator_without_sending_the_chat_draft() {
