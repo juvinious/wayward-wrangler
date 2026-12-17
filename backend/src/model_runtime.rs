@@ -116,7 +116,7 @@ pub fn preferences_from_catalog(catalog:&Value)->Result<Value,String>{
     Ok(json!({"schema_version":3,"profile":"development-profiles-v1","profiles":{"default":profile},
         "coordinator":"default","worker_default":"default","roles":{
             "coordinator":{"default":"default","allowed":["default"]},"implementation":{"default":"default","allowed":["default"]},
-            "review":{"default":"default","allowed":["default"]}},"fallback":{"coordinator":[],"implementation":[],"review":[]},
+            "review":{"default":"default","allowed":["default"]},"qa":{"default":"default","allowed":["default"]}},"fallback":{"coordinator":[],"implementation":[],"review":[],"qa":[]},
         "concurrency":2,"dependency_network":true,"main_policy":"checked-fast-forward","quality_preference":""}))
 }
 pub fn prepare(directory:&Path,packet:&Value,instruction:&str)->Result<(Vec<String>,BTreeMap<String,String>),String>{

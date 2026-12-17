@@ -47,7 +47,7 @@ impl App {
         let mut workers = self.active_workers().into_iter().filter(|unit|
             !unit["recovery"].is_object() || unit["recovery"]["phase"] == "resolved");
         workers.next().map(|unit| {
-            let role = if unit["role"] == "review" { "Reviewer" } else { "Worker" };
+            let role = Self::role_label(unit["role"].as_str().unwrap_or("implementation"));
             let title = unit["title"].as_str().or_else(|| unit["name"].as_str()).unwrap_or("Assignment in progress");
             let others = workers.count();
             if others == 0 { format!("{role} · {title}") }
@@ -175,6 +175,7 @@ impl App {
             "coordinator" => "Coordinator",
             "implementation" => "Worker",
             "review" => "Reviewer",
+            "qa" => "QA / Tester",
             other => other,
         }
     }
@@ -248,7 +249,8 @@ impl App {
             short(&p["objective"], 240)
         );
         text.push_str(&Self::delivery_terms(policy));
-        for role in ["coordinator", "implementation", "review"] {
+        for role in waywr_backend::provider_selection::ROLES {
+            if role == "qa" && policy["routing"]["roles"][role].as_array().is_none_or(Vec::is_empty) { continue; }
             text.push_str(&Self::role_summary(policy, role));
             text.push('\n');
         }
@@ -655,7 +657,7 @@ mod proposal_presentation_tests {
         let profile = |model| serde_json::json!({"profile":{"provider":"local","model":model}});
         let chat = live.conversation.as_mut().unwrap();
         let policy = serde_json::json!({"workers":{"concurrency":"unlimited"},
-            "routing":{"defaults":{"implementation":profile("builder"),"review":profile("general"),
+            "routing":{"roles":{"qa":["qa-hash"]},"defaults":{"qa":profile("tester"),"implementation":profile("builder"),"review":profile("general"),
                 "coordinator":profile("draft-model")},"profiles":{"bound":{"source":"current coordinator binding",
                     "profile":{"provider":"local","model":"planner"}}}},
             "request_roles":{"review":profile("auditor")}});
@@ -663,14 +665,20 @@ mod proposal_presentation_tests {
             "card":{"card_id":"team","ready":true,"proposal":{"title":"Add search"},"policy":policy}}]});
         live.tasks = vec![serde_json::json!({"task_id":"search","title":"Add search"})];
         chat["development"]["units"] = serde_json::json!([{"work_id":"search","title":"Review filtering",
-            "role":"review","status":"running","selection":profile("auditor")}]);
+            "role":"review","status":"running","selection":profile("auditor")},
+            {"work_id":"search","title":"Verify filtering","role":"qa","status":"failed","selection":profile("tester"),
+                "qa_result":{"checked_commit":"0123456789abcdef","status":"failed","checks":[
+                    {"criterion":"No matches","argv":["python3","test_filter.py"],"success":false}]}}]);
         app.open_plan_review();
         let (_, body) = app.plan_body();
-        for text in ["Worker: local/builder", "Reviewer: local/auditor","Coordinator: local/planner","Max workers · No limit"] {
+        for text in ["Worker: local/builder", "Reviewer: local/auditor","QA / Tester: local/tester","Coordinator: local/planner","Max workers · No limit"] {
             assert!(body.contains(text),"{body}");
         }
         let tasks = app.tasks_text();
         assert!(tasks.contains("Reviewer · Review filtering · running · local/auditor"));
+        for text in ["QA / Tester · Verify filtering · failed · local/tester","QA failed · 0123456789ab","Failed · No matches","test_filter.py"] {
+            assert!(tasks.contains(text),"{tasks}");
+        }
     }
     #[test]
     fn guided_plan_revision_uses_a_separate_editor_and_advanced_view_survives_reopening() {

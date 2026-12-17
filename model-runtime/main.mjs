@@ -80,7 +80,7 @@ async function describe(input) {
   const list=groups.flat().map(m=>({provider:m.provider,model:m.id,name:m.name,
     context_window:m.contextWindow||null,reasoning:m.reasoning,
     thinking_levels:getSupportedThinkingLevels(m),thinking_default:clampThinkingLevel(m,'off'),source:'runtime catalog/configuration',
-    authentication:'not checked',capabilities:['conversation','coordinator','implementation','review']}));
+    authentication:'not checked',capabilities:['conversation','coordinator','implementation','review','qa']}));
   const first=config.defaults||{provider:list[0]?.provider,model:list[0]?.model};
   emit({protocol:1,catalog_version:3,providers:models.getProviders().map(p=>({id:p.id,name:p.name,authentication:'not checked',
     methods:Object.entries(p.auth).filter(([,v])=>v).map(([k])=>k),

@@ -95,8 +95,8 @@ or authenticated. Use `waywr models list --search QUERY` outside a project as we
 
 ## Team profiles and max workers
 
-Open `/roles` or **F3 → 2 Roles**. Use ↑/↓ to select **Coordinator**, **Worker**
-or **Reviewer**, then ←/→ to browse saved profiles. Space makes a profile
+Open `/roles` or **F3 → 2 Roles**. Use ↑/↓ to select **Coordinator**, **Worker**,
+**Reviewer** or **QA / Tester**, then ←/→ to browse saved profiles. Space makes a profile
 available to that role or removes it. Enter makes it the default and S saves.
 One profile can serve several roles. A role can have several available profiles.
 
@@ -107,14 +107,21 @@ plan review shows the defaults and any choices fixed for that request. F6 shows
 the model selected for each reserved assignment. Use `/model` to switch the
 active coordinator.
 
-Saving a Worker or Reviewer default affects the next eligible assignment.
+A Reviewer inspects submitted changes and reports findings. A QA / Tester selects
+commands to exercise a behavior on a specific commit. Waywr runs those commands
+in a separate checkout and shows the tested commit and outcomes in F6. A tester
+can also identify a missing prerequisite or a check that needs a person. For
+example, ask the coordinator to delegate verification of division by zero to QA.
+You can give QA the same profile as Reviewer or choose another.
+
+Saving a Worker, Reviewer or QA default affects the next eligible assignment.
 An assignment already running finishes with its reserved profile. A request
 can pin a role or require approval for a changed profile. The highlighted role
 in **F3 → 2 Roles** shows the pin or points to **6 Policy** for an additional
 grant. A coordinator change takes effect after its current call settles. Workers
 can continue during the handover.
 
-**Max workers** defaults to **2**. Workers and reviewers each use one slot.
+**Max workers** defaults to **2**. Each worker, reviewer or tester uses one slot.
 The coordinator can keep planning while both slots are occupied. Choose **1–16**
 or **No limit**, then press S. No limit lets every independent, ready assignment
 start as capacity permits. Concurrent calls to paid providers can use credits quickly.

@@ -93,6 +93,7 @@ pub fn prepare(
         .into_iter()
         .filter(|u| u["work_id"] == w["work_id"])
         .collect::<Vec<_>>();
+    crate::request_routing::require_pinned_qa(w, &all)?;
     for unit in all
         .iter()
         .filter(|u| matches!(u["status"].as_str(), Some("integrated" | "accepted")))

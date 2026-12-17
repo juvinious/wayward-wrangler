@@ -42,6 +42,7 @@ fn choices(s: &Session, text: &str) -> Result<Value, String> {
         }
         let role = match word {
             "review" | "reviewer" | "reviewing" => "review",
+            "qa" | "tester" | "testing" => "qa",
             "coordinator" | "coordinating" | "coordination" => "coordinator",
             "implementation" | "implementer" | "implementing" => "implementation",
             _ => continue,
@@ -180,6 +181,20 @@ pub fn requires_contract(s: &Session) -> Result<bool, String> {
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())
+}
+
+pub fn require_pinned_qa(work: &Value, units: &[Value]) -> Result<(), String> {
+    let pin = &work["policy"]["request_roles"]["qa"];
+    if pin.is_null() || units.iter().any(|u|
+        u["role"] == "qa" && u["status"] == "verified" &&
+        u["qa_result"]["checked_commit"] == work["head"] &&
+        u["requirement_generation"] == work["requirement_generation"] &&
+        u["selection"]["profile_sha256"] == pin["profile_sha256"] &&
+        u["selection"]["profile_id"] == pin["profile_id"])
+    {
+        return Ok(());
+    }
+    Err("This request pins a QA profile. Delegate verification on the current integration head before delivery.".into())
 }
 
 pub fn require_review(policy: &Value, unit: &Value, all: &[Value]) -> Result<(), String> {

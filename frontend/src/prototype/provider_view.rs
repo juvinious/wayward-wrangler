@@ -332,7 +332,7 @@ impl App {
             KeyCode::Char('v') if self.provider_section==0=>self.open_catalog(CatalogScope::Providers),
             KeyCode::Char('e') if self.provider_section==0=>self.provider_edit_field(&name),
             KeyCode::Char('i') if self.provider_section == 1 && !limit_row && self.provider_row > 0 => {
-                let role = waywr_backend::provider_selection::ROLES[self.provider_row % 3];
+                let role = roles[self.provider_row];
                 self.provider_edit.as_mut().unwrap()["preferences"]["roles"]
                     .as_object_mut()
                     .unwrap()
@@ -343,7 +343,7 @@ impl App {
                     serde_json::json!(name);
             }
             KeyCode::Char(' ') if (self.provider_section == 1 && !limit_row) || self.provider_section == 2 => {
-                let role = waywr_backend::provider_selection::ROLES[self.provider_row % 3];
+                let role = roles[self.provider_row];
                 let edit = self.provider_edit.as_mut().unwrap();
                 if self.provider_section == 1 && !edit["preferences"]["roles"][role].is_object() {
                     let inherited = &edit["preferences"][if role == "coordinator" {"coordinator"} else {"worker_default"}];
@@ -539,7 +539,7 @@ impl App {
                 if p["concurrency"] == "unlimited" {
                     text.push_str("Concurrent calls can quickly use credits. Best for local models or a large budget.\n");
                 }
-                text.push_str("Workers and reviewers share the limit across this project.");
+                text.push_str("Workers, reviewers and testers share the limit across this project.");
                 text.push_str("\nSaved roles apply to the next eligible assignment. /model switches the coordinator after the current turn.");
                 if let Some(work) = self.selected_development_workflow().filter(|w|matches!(w["status"].as_str(),Some("initializing"|"running"|"attention"))) {
                     if let Some(role) = waywr_backend::provider_selection::ROLES.get(self.provider_row) {
@@ -695,6 +695,10 @@ mod provider_ui_tests {
         app.command("roles");
         for code in [KeyCode::Down, KeyCode::Char(' '),
             KeyCode::Down, KeyCode::Enter, KeyCode::Down] { app.input(key(code)); }
+        let screen = capture(&mut app,80,24,"role-qa-tester");
+        assert!(screen.contains("QA / Tester"), "QA needs its own selectable role");
+        app.input(key(KeyCode::Enter));
+        app.input(key(KeyCode::Down));
         let screen = capture(&mut app,80,24,"role-worker-limit");
         assert!(screen.contains("Max workers") && screen.contains("2"), "Roles has no worker limit control");
         app.input(key(KeyCode::Left));
@@ -706,6 +710,7 @@ mod provider_ui_tests {
         let p = &command["payload"]["preferences"];
         assert_eq!(p["concurrency"],"unlimited");
         assert_eq!(p["roles"]["review"]["default"],"profile_1");
+        assert_eq!(p["roles"]["qa"]["default"],"profile_1");
         assert_eq!(p["roles"]["implementation"]["allowed"],serde_json::json!(["default","profile_1"]));
         assert_eq!(p["coordinator"],"default");
     }

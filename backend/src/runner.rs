@@ -493,6 +493,10 @@ fn execute(
       return match decoded {Ok((result,runtime))=>{evidence(directory,"runtime-result.json",&runtime)?;evidence(directory,"result.json",&result)?;Ok(("completed".into(),status.code(),Some(result),None))},Err(reason)=>Ok((if capacity{"capacity-waiting"}else{"failed"}.into(),status.code(),None,Some(reason)))};
     }
     if local && !group_settled(&identity)?{return Ok(("failed".into(),status.code(),None,Some("Combined check descendants are not quiescent; acceptance refused".into())))}
+    if local && packet["qa_plan_operation"].is_string() {
+        evidence(directory,"completion.json",&json!({"schema_version":1,"category":"local_check",
+            "known_completion":status.code().is_some(),"settled":true,"exit_code":status.code()}))?;
+    }
     if continuous {
       let mut proof=crate::continuous_adapter::completion(&events,packet["model"].as_str().unwrap_or(""),status.code());
       proof["settled"]=json!(group_settled(&identity)?);

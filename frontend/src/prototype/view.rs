@@ -491,6 +491,7 @@ impl App {
     fn event_activity(kind:&str,body:&Value)->Option<super::scenario::ActivityStatus>{
         use super::scenario::ActivityStatus::*;
         Some(match kind{
+            "development.qa_outcome"=>match body["qa_result"]["status"].as_str(){Some("passed")=>Success,Some("failed")=>Failure,_=>Attention},
             "development.review_outcome"=>if body["review_stale"]==true{Attention}else if body["status"]=="reviewed"{match body["review"]["requires_changes"].as_bool(){Some(false)=>Success,Some(true)=>Attention,None=>Activity}}else if body["status"]=="failed"{Failure}else{Activity},
             "development.combined_checks" if body["question"]["kind"] == "check_prerequisite" => Attention,
             "development.combined_checks"=>match body["checks"]["result"]["passed"].as_bool(){Some(true)=>Success,Some(false)=>Failure,None=>Attention},
@@ -590,6 +591,9 @@ impl App {
             "development.candidate_ready"=>("Waywr",Self::candidate_text(body)),
             "development.candidate_feedback"=>("Waywr",format!("Candidate {} · {}\n{}",body["action"],body["commit"],body["text"])),
             "development.recovery"|"development.recovery_resolved"|"development.reassessment"=>("Waywr",waywr_backend::development_recovery::presentation(&body["recovery"])),
+            "development.qa_started"=>("Waywr",format!("Tester selecting checks · {}",body["title"].as_str().unwrap_or("Verification"))),
+            "development.qa_checks_queued"=>("Waywr",format!("Running tester checks · {}",body["title"].as_str().unwrap_or("Verification"))),
+            "development.qa_outcome"=>("Waywr",Self::qa_result_text(body)),
             "development.review_started"=>("Waywr",format!("Review queued · {} · Exact frozen commits; no editing.",body["title"].as_str().unwrap_or("review"))),
             "development.review_outcome"=>("Waywr",Self::review_outcome_text(body)),
             "development.coordinator_reserved"=>("Waywr","Coordinator reviewing progress; independent workers continue.".into()),
@@ -3469,6 +3473,26 @@ impl App {
             self.effect = None;
         }
     }
+    fn qa_result_text(unit: &Value) -> String {
+        let result = &unit["qa_result"];
+        let Some(commit) = result["checked_commit"].as_str() else { return String::new() };
+        let profile = unit["selection"]["profile_id"].as_str().map(|p|format!(" · {}",Self::safe(p))).unwrap_or_default();
+        let mut text = format!("QA {} · {}{profile}\n", result["status"].as_str().unwrap_or("pending"),commit.chars().take(12).collect::<String>());
+        if let Some(needs) = result["needs"].as_str() { text.push_str(&format!("  Needs {}\n", Self::safe(needs))); }
+        for check in result["checks"].as_array().into_iter().flatten() {
+            let passed = check["success"] == true;
+            let criterion = check["criterion"].as_str().unwrap_or("Check");
+            let outcome = if passed {"Passed"} else if check["refused_before_execution"] == true || check["missing_dependency"].is_object() {"Blocked"} else {"Failed"};
+            text.push_str(&format!("  {outcome} · {}\n",Self::safe(criterion)));
+            if !passed {
+                text.push_str(&format!("    argv {}\n", check["argv"]));
+                if let Some(reason) = check["reason"].as_str().or(check["missing_dependency"]["name"].as_str()) {
+                    text.push_str(&format!("    {}\n", Self::safe(reason)));
+                }
+            }
+        }
+        text
+    }
     fn tasks_text(&self) -> String {
         if let Some(live)=&self.live {
             let mut text="Tasks [F6 hide] · selected project only\n".to_owned();
@@ -3493,12 +3517,13 @@ impl App {
                         text.push_str(&format!("\n{role} · {} · {}{model}\n",
                             unit["title"].as_str().or(unit["name"].as_str()).unwrap_or("Assignment"),
                             unit["status"].as_str().unwrap_or("planned")));
+                        text.push_str(&Self::qa_result_text(unit));
                     }
                 }
                 text.push_str("\n/roles sets team profiles and max workers.");
                 return text;
             }
-            if self.development_mode(){if let Some(workflows)=dev["workflows"].as_array(){for w in workflows{let unresolved=w["obligations"].as_array().map_or(0,|all|all.iter().filter(|o|o["status"]!="resolved").count());text.push_str(&format!("\nDevelopment: {} · {} unresolved obligations\nIntegration: {}\nHead: {}\nAttention: {}\n",w["status"].as_str().unwrap_or("unknown"),unresolved,w["result_branch"].as_str().or(w["integration_branch"].as_str()).unwrap_or("pending"),w["head"],w["attention"]));if let Some(path)=w["integration_checkout"]["directory"].as_str(){text.push_str(&format!("Combined checkout: {}\nUse this directory for preview; main advances only after delivery.\n",Self::safe(path)));}}}if let Some(units)=dev["units"].as_array(){for u in units{text.push_str(&format!("\n  {} · {}\n  {}/{} · {}\n  Dependencies: {}\n  Commit: {} · reported obligations: {}\n",u["title"].as_str().unwrap_or("Task"),u["status"].as_str().unwrap_or("planned"),u["provider"].as_str().unwrap_or("codex"),u["model"].as_str().unwrap_or(""),u["effort"].as_str().unwrap_or(""),u["start_after"],u["result_commit"],u["obligations"]));}}}
+            if self.development_mode(){if let Some(workflows)=dev["workflows"].as_array(){for w in workflows{let unresolved=w["obligations"].as_array().map_or(0,|all|all.iter().filter(|o|o["status"]!="resolved").count());text.push_str(&format!("\nDevelopment: {} · {} unresolved obligations\nIntegration: {}\nHead: {}\nAttention: {}\n",w["status"].as_str().unwrap_or("unknown"),unresolved,w["result_branch"].as_str().or(w["integration_branch"].as_str()).unwrap_or("pending"),w["head"],w["attention"]));if let Some(path)=w["integration_checkout"]["directory"].as_str(){text.push_str(&format!("Combined checkout: {}\nUse this directory for preview; main advances only after delivery.\n",Self::safe(path)));}}}if let Some(units)=dev["units"].as_array(){for u in units{text.push_str(&format!("\n  {} · {}\n  {}/{} · {}\n  Dependencies: {}\n  Commit: {} · reported obligations: {}\n",u["title"].as_str().unwrap_or("Task"),u["status"].as_str().unwrap_or("planned"),u["provider"].as_str().unwrap_or("codex"),u["model"].as_str().unwrap_or(""),u["effort"].as_str().unwrap_or(""),u["start_after"],u["result_commit"],u["obligations"]));text.push_str(&Self::qa_result_text(u));}}}
             text.push_str("\nF3 → 5 Tasks changes profiles for unreserved attempts; frozen selections remain in Inspect.\nOpen /output for live or retained worker streams. Herdr views are optional and explicit.");
             return text;
         }

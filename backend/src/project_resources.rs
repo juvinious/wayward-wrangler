@@ -36,7 +36,7 @@ pub fn retire(s: &Session, w: &Value) -> Result<(), String> {
             || u["resource_owner"] == "human"
             || !matches!(
                 u["status"].as_str(),
-                Some("integrated" | "accepted" | "superseded" | "cancelled" | "failed")
+                Some("integrated" | "accepted" | "verified" | "superseded" | "cancelled" | "failed")
             )
         {
             continue;
@@ -48,7 +48,7 @@ pub fn retire(s: &Session, w: &Value) -> Result<(), String> {
             !matches!(
                 other["status"].as_str(),
                 Some(
-                    "integrated" | "accepted" | "reviewed" | "superseded" | "cancelled" | "failed"
+                    "integrated" | "accepted" | "verified" | "reviewed" | "superseded" | "cancelled" | "failed"
                 )
             ) && ["start_after", "accept_after", "review_target_names"]
                 .iter()

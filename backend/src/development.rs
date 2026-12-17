@@ -66,7 +66,7 @@ fn development_display_record(kind: &str, record: &Value) -> Result<Value, Strin
     let mut omitted = vec![];
     for name in ["last_coordinator_result", "last_obsolete_result", "interrupted_coordinator",
         "workspace_recoveries", "recoveries", "checks", "review_diff", "review", "worker_report",
-        "retained_input_snapshot", "continuation_snapshot", "receipt", "runtime_usage", "evidence",
+        "retained_input_snapshot", "continuation_snapshot", "receipt", "runtime_usage", "qa_plan_usage", "evidence",
         "instructions", "submission", "diff", "result", "evidence_context", "native_review", "progress", "recovery_boundary"] {
         if fields.remove(name).is_some() { omitted.push(name); }
     }
@@ -310,7 +310,7 @@ fn invalidate_units(
             unit["supersede_pending"] = json!(true)
         } else if !matches!(
             unit["status"].as_str(),
-            Some("integrated" | "accepted" | "reviewed" | "failed" | "cancelled")
+            Some("integrated" | "accepted" | "verified" | "reviewed" | "failed" | "cancelled")
         ) {
             unit["status"] = json!("superseded")
         };
@@ -806,7 +806,7 @@ impl Session {
                     u["supersede_pending"] = json!(true);
                 } else if !matches!(
                     u["status"].as_str(),
-                    Some("integrated" | "accepted" | "reviewed" | "failed" | "cancelled")
+                    Some("integrated" | "accepted" | "verified" | "reviewed" | "failed" | "cancelled")
                 ) {
                     u["status"] = json!("superseded");
                 }
@@ -952,6 +952,8 @@ struct Decision {
     #[serde(default)] release_evidence: Vec<String>,
     #[serde(default)] delivery:Value,
 }
+mod qa;
+
 pub fn result_schema(packet: &Value) -> Value {
     if packet["operation_kind"] == "conversation" {
         let mut schema=if packet["selected_context"]["interaction"]["version"]==1{crate::coordination::result_schema()}else{crate::continuous_adapter::schema()};
@@ -960,6 +962,7 @@ pub fn result_schema(packet: &Value) -> Value {
         }
         if packet["evidence_index"]["version"]==1{schema["properties"]["action"]["anyOf"].as_array_mut().unwrap().push(json!({"type":"object","properties":{"kind":{"type":"string","const":"retrieve_evidence"},"payload":{"type":"object","properties":{"requests":crate::development_context::request_schema()},"required":["requests"],"additionalProperties":false}},"required":["kind","payload"],"additionalProperties":false}));}return schema;
     }
+    if packet["operation_kind"]=="development-qa" { return qa::schema(); }
     if packet["operation_kind"]=="development-review"{
         let mut schema=obj(json!({"schema_version":{"type":"integer","enum":[1]},"summary":string(),"reviewed_commits":strings(),"findings":strings(),"requires_changes":{"type":"boolean"}}));
         if packet["evidence_index"]["version"]==1{schema["properties"]["evidence_requests"]=crate::development_context::request_schema();schema["required"].as_array_mut().unwrap().push(json!("evidence_requests"));}
@@ -977,6 +980,9 @@ pub fn result_schema(packet: &Value) -> Value {
     if packet["execution"]["profile"]=="development-profiles-v1"{
         let props=&mut schema["properties"]["tasks"]["items"]["properties"];
         props["role"]=json!({"type":"string","enum":["implementation","review"]});
+        if packet["policy"]["routing"]["roles"]["qa"].as_array().is_some_and(|a| !a.is_empty()) {
+            props["role"]["enum"].as_array_mut().unwrap().push(json!("qa"));
+        }
         props["profile"]=string();props["routing_reason"]=string();props["review_targets"]=strings();
         for field in ["role","profile","routing_reason","review_targets"]{schema["properties"]["tasks"]["items"]["required"].as_array_mut().unwrap().push(json!(field));}
     }
@@ -994,6 +1000,7 @@ pub fn validate_result(v: &Value, p: &Value) -> Result<(), String> {
     if serde_json::to_vec(v).map_err(|e| e.to_string())?.len() > 65536 {
         return Err("Development result exceeds 64KiB".into());
     }
+    if p["operation_kind"]=="development-qa" { return qa::validate_plan(v,p); }
     if p["operation_kind"]=="development-review"{
         let expected=p["review_targets"].as_array().ok_or("Review lacks frozen targets")?.iter().map(|t|t["result_commit"].clone()).collect::<Vec<_>>();
         let retrieval=p["evidence_index"]["version"]==1;
@@ -1098,13 +1105,15 @@ pub(crate) fn worker_write_roots(packet:&Value)->Result<Vec<PathBuf>,String>{
     }
     Ok(roots)
 }
-const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. Assign repairs or follow-up work as needed rather than following a fixed sequence. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation or review), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
+const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. Assign repairs or follow-up work as needed rather than following a fixed sequence. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
 const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Disclose test doubles/stubs as remaining obligations; production behavior may not silently use them. If assignment.continuation_snapshot is present, this is a fresh revision after a positively settled capacity refusal: inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
 pub fn instruction(packet:&Value)->&'static str {
     if packet["operation_kind"] == "conversation" && packet["selected_context"]["interaction"]["version"]==1 {
         crate::coordination::DISCUSSION
     } else if packet["operation_kind"] == "conversation" {
         "You are Waywr's conversational coordinator. Use only the supplied packet, no tools. Respond using schema_version 3 with assistant_text, evidence_refs and action. action:null for discussion; upsert_proposal to save the requested scope with exact selected_context.scope.base (null initially); ask_question only for genuinely missing decisions. A proposal contains title, objective, deliverables, in_scope, out_of_scope, constraints, acceptance_criteria, unresolved_decisions. All lists strings. Scope and operating policy approval happen through the TUI; discussion never authorizes work. Approved development will run via Waywr workers automatically. The operating policy is supplied by the application, not your prose. Do not claim that a scope is already saved or that a worker ran. Explain pending application validation. Develop the plan and intended decomposition from this conversation and supplied project context; explain it to the human and refine it before proposing approval. Do not infer an application or task sequence. While development is active, use request_context to answer progress questions; ordinary discussion cannot silently steer or expand scope. Point people to F9 to review and answer a pending request. Use /steer for in-scope changes. No arbitrary budget/call limits. Return no hidden reasoning."
+    } else if packet["operation_kind"]=="development-qa" {
+        qa::INSTRUCTION
     } else if packet["operation_kind"]=="development-review" {
         "You are Waywr's independent review worker. No tools or edits. Review the exact frozen target commits, bases, full selected diffs, requirements, policy and check claims. Return schema_version 1, summary, reviewed_commits in supplied order, findings as concrete strings, requires_changes boolean. Identify risks and missing evidence without inventing executed checks. A review is advisory evidence; only the coordinator and service can integrate. No commit field, no empty commits, no hidden reasoning."
     } else if packet["operation_kind"] == "development-worker" {
@@ -1119,6 +1128,9 @@ pub fn prepare_native(
 ) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     let instruction=format!("{}\n{}\n{}\n{}\n{}",instruction(packet),if packet["context_delivery"]["version"]==1&&packet["operation_kind"]!="development-worker"{crate::development_context::INSTRUCTION}else{""},if packet["context_delivery"]["version"]==1&&packet["operation_kind"]=="conversation"{crate::development_context::DISCUSSION_INSTRUCTION}else{""},if packet["context_delivery"]["memory_version"]==2&&matches!(packet["operation_kind"].as_str(),Some("development-coordinator"|"development-review")){crate::development_context::MEMORY_INSTRUCTION}else{""},if packet["finding_contract"]==1{crate::review_findings::INSTRUCTION}else if packet["recovery_contract"]==1&&packet["operation_kind"]=="development-coordinator"{recovery::INSTRUCTION}else{""});
     let instruction=if packet["ordinary_project_contract"]==1{format!("{instruction}\n{}",crate::candidate::context_instruction(packet))}else{instruction};
+    let instruction = if packet["operation_kind"] == "development-coordinator" && packet["policy"]["routing"]["roles"]["qa"].as_array().is_some_and(|a| !a.is_empty()) {
+        format!("{instruction}\n{}", qa::COORDINATION)
+    } else { instruction };
     crate::model_runtime::prepare(directory,packet,&instruction)
 }
 pub fn inspect_native(v:&Value,_p:&Value)->Result<(),String>{crate::model_runtime::inspect(v)}
@@ -1199,7 +1211,7 @@ fn bump(w: &mut Value) {
 fn belongs(v: &Value, work: &Value) -> bool {
     v["work_id"] == work["work_id"]
 }
-/// Count both implementation and review reservations in the same project database.
+/// Count all delegated assignments in the same project database.
 fn available_worker_slots(
     connection: &rusqlite::Connection,
     project_limit: crate::provider_selection::WorkerLimit,
@@ -1230,13 +1242,13 @@ fn available(all: &[Value], deps: &Value) -> bool {
     deps.as_array().is_some_and(|ds| {
         ds.iter().all(|d| {
             all.iter().any(|u| {
-                u["name"] == *d && matches!(u["status"].as_str(), Some("integrated" | "accepted" | "reviewed"))
+                u["name"] == *d && matches!(u["status"].as_str(), Some("integrated" | "accepted" | "verified" | "reviewed"))
             })
         })
     })
 }
 fn start_dependencies_ready(u:&Value,all:&[Value])->bool{
-    available(all,&u["start_after"]) || u["role"]=="review"&&u["start_after"].as_array().is_some_and(|deps|deps.iter().all(|name|all.iter().any(|t|t["name"]==*name&&matches!(t["status"].as_str(),Some("submitted"|"reviewed"|"integrated")))))
+    available(all,&u["start_after"]) || matches!(u["role"].as_str(),Some("review"|"qa"))&&u["start_after"].as_array().is_some_and(|deps|deps.iter().all(|name|all.iter().any(|t|t["name"]==*name&&matches!(t["status"].as_str(),Some("submitted"|"verified"|"reviewed"|"integrated")))))
 }
 fn retirement_proof(s:&Session,w:&Value,u:&Value)->Result<Value,String>{
     if !belongs(u,w)||u["requirement_generation"]!=w["requirement_generation"]
@@ -1263,7 +1275,7 @@ fn retire_assignments(s:&Session,w:&Value,all:&[Value],names:&[String],op:&str,r
         let mut u=all.iter().find(|u|u["name"]==*name).ok_or("Unknown retirement target")?.clone();
         let proof=retirement_proof(s,w,&u)?;
         if all.iter().any(|other|!names.iter().any(|n|other["name"]==*n)
-            &&!matches!(other["status"].as_str(),Some("superseded"|"cancelled"|"failed"|"reviewed"|"integrated"|"accepted"))
+            &&!matches!(other["status"].as_str(),Some("superseded"|"cancelled"|"failed"|"verified"|"reviewed"|"integrated"|"accepted"))
             &&["start_after","accept_after","review_target_names","resolution_target_names"].iter().any(|key|other[key].as_array().is_some_and(|a|a.contains(&json!(name))))) {
             return Err("Retirement would strand an outstanding assignment dependency; adapt it first".into());
         }
@@ -1379,7 +1391,7 @@ fn allowed(path: &str, paths: &Value) -> bool {
 // attempts remain "running" with supersede_pending until positively settled.
 fn validate_write_ownership(paths: &[String], start_after: &[String], existing: &[Value]) -> Result<(), String> {
     for other in existing.iter().filter(|u| !matches!(u["status"].as_str(),
-        Some("integrated"|"accepted"|"reviewed"|"failed"|"cancelled"|"superseded"))) {
+        Some("integrated"|"accepted"|"verified"|"reviewed"|"failed"|"cancelled"|"superseded"))) {
         if paths.iter().any(|p| allowed(p,&other["paths"]) || other["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|q|q.starts_with(&format!("{}/",p.trim_end_matches('/')))))
             && !start_after.iter().any(|name|other["name"]==*name) {
             return Err(format!("Concurrent task paths overlap with {} ({}); save a dependency or separate ownership", other["name"].as_str().unwrap_or("unknown"), other["status"].as_str().unwrap_or("unknown")));
@@ -1660,7 +1672,7 @@ impl Service {
         for u in &mut all {
             let before_unit=u.clone();
             let observed=(||->Result<(),String>{
-            if u["status"] == "failed" && u["worker_report"].is_null() {
+            if u["status"] == "failed" && u["role"] != "qa" && u["worker_report"].is_null() {
                 let directory = op_dir(s, &key, strv(u, "operation_id")?);
                 if let Ok(attempt) = Attempt::load(&s.workflow.state, &directory) {
                     let path = attempt.directory.join("native-final.json");
@@ -1717,6 +1729,14 @@ impl Service {
                         if done["status"] == "completed" {
                             let result =
                                 read(&operation::result_path(&directory).map_err(|e| e.detail)?)?;
+                            if u["role"] == "qa" {
+                                let event = qa::adopt(s, w, u, &directory, &result)?;
+                                s.development_save("unit", strv(u, "unit_id")?, u, event)?;
+                                bump(w);
+                                w["last_context_sha256"] = Value::Null;
+                                s.development_save("workflow",&key,w,"development.progress")?;
+                                return Ok(());
+                            }
                             if u["role"]=="review"{
                                 let packet=read(&directory.join("packet.json"))?;
                                 validate_result(&result,&packet)?;
@@ -2139,7 +2159,7 @@ hash(&json!([
                 let before_unit=u.clone();let mut preparation_cause=Cause::Preparation;
                 let prepared=(||->Result<(),String>{
                 let role=u["role"].as_str().unwrap_or("implementation").to_owned();
-                if role=="review"&&u["review_target_names"].as_array().is_none_or(|targets|targets.iter().any(|name|!all.iter().any(|t|t["name"]==*name&&matches!(t["status"].as_str(),Some("submitted"|"integrated"))))){return Ok(());}
+                if matches!(role.as_str(),"qa"|"review")&&u["review_target_names"].as_array().is_none_or(|targets|targets.iter().any(|name|!all.iter().any(|t|t["name"]==*name&&matches!(t["status"].as_str(),Some("submitted"|"integrated"))))){return Ok(());}
 
                 preparation_cause=Cause::ProviderGrant;
                 let execution=if crate::provider_selection::enabled(s){
@@ -2168,7 +2188,9 @@ hash(&json!([
                 let tree = PathBuf::from(strv(u, "worktree")?);
                 let _gate = FileLock::exclusive(&s.workflow.state.join("development-git.lock"))?;
                 if u["base_commit"].is_null() {
-                    u["base_commit"] = w["head"].clone();
+                    u["base_commit"] = if role=="qa" && u["review_target_names"][0].is_string() {
+                        all.iter().find(|t| t["name"] == u["review_target_names"][0]).ok_or("Missing QA target")?["result_commit"].clone()
+                    } else { w["head"].clone() };
                     s.development_save("unit", strv(u, "unit_id")?, u, "development.unit_base")?;
                 }
                 if w["policy"]["project_workflow"].is_object()&&u["resource_intent"].is_null()&&!tree.exists()&&crate::project_workflow::ref_head(&s.project,strv(u,"branch")?).is_err(){
@@ -2184,6 +2206,12 @@ hash(&json!([
                     }
                 } else {
                     clean(&tree)?;
+                }
+                if role == "qa" {
+                    preparation_cause = Cause::Preparation;
+                    qa::prepare(s, w, u, &execution, &tree)?;
+                    if s.development_reserve_unit(w,u,"development.qa_started")? { slots -= 1; }
+                    return Ok(());
                 }
                 let mut op = format!(
                     "worker-{}-r{}",
@@ -2279,7 +2307,7 @@ hash(&json!([
             for mut unit in units(s, w)?.into_iter().filter(|u| {
                 !matches!(
                     u["status"].as_str(),
-                    Some("integrated" | "accepted" | "reviewed" | "failed" | "cancelled")
+                    Some("integrated" | "accepted" | "verified" | "reviewed" | "failed" | "cancelled")
                 )
             }) {
                 unit["status"] = json!("cancelled");
@@ -2509,22 +2537,23 @@ hash(&json!([
                     let mut existing = units(s, w)?;
                     for spec in decision.tasks {
                         if !id(&spec.id)
-                            || spec.role!="review"&&!valid_paths(&spec.paths)
+                            || spec.role=="implementation"&&!valid_paths(&spec.paths)
                             || spec.instructions.trim().is_empty()
                             || spec.instructions.len() > 16000
                         {
                             return Err("Invalid assignment identity, paths or instructions".into());
                         }
-                        if !matches!(spec.role.as_str(),"implementation"|"review"){return Err("Unknown task role".into());}
+                        if !matches!(spec.role.as_str(),"implementation"|"review"|"qa"){return Err("Unknown task role".into());}
                         if !crate::provider_selection::enabled(s)&&(spec.role!="implementation"||!spec.profile.is_empty()){return Err("Role routing requires state9".into());}
+                        if spec.role=="qa" && (!spec.paths.is_empty() || spec.review_targets.len()>1 || frozen_packet["policy"]["routing"]["roles"]["qa"].as_array().is_none_or(Vec::is_empty)) {return Err("QA needs an approved tester role, no write paths and at most one implementation target".into());}
                         if spec.role=="review"&&(spec.review_targets.is_empty()||!spec.paths.is_empty()){return Err("Review tasks require targets and no write paths".into());}
                         if !spec.resolution_targets.is_empty()&&(frozen_packet["recovery_contract"]!=1||spec.role!="review"||spec.resolution_targets.iter().any(|name|!existing.iter().any(|u|u["name"]==*name&&u["role"]=="review"&&u["status"]=="reviewed"&&u["requirement_generation"]==w["requirement_generation"]))){return Err("Finding clarification must link settled current-generation reviews".into());}
                         if crate::provider_selection::enabled(s){
                             let (prefs,rev)=crate::provider_selection::preferences(s)?;
                             prefs.resolve(&spec.role,&Value::Null,(!spec.profile.is_empty()).then_some(spec.profile.as_str()),&crate::provider_selection::normalized_policy(s,&w["policy"])?,rev,&spec.routing_reason)?;
-                            for target in &spec.review_targets{if !existing.iter().any(|u|u["name"]==*target&&u["role"]!="review"){return Err("Unknown review target".into());}}
+                            for target in &spec.review_targets{if !existing.iter().any(|u|u["name"]==*target&&matches!(u["role"].as_str(),None|Some("implementation"))){return Err("Unknown review target".into());}}
                         }
-                        let input_fingerprint = hash(&json!([
+                        let mut fingerprint_fields = json!([
                             w["scope_base"],
                             w["requirement_generation"],
                             w["recoveries"],
@@ -2533,7 +2562,11 @@ hash(&json!([
                             spec.paths,
                             spec.start_after,
                             spec.accept_after
-                        ]))?;
+                        ]);
+                        if spec.role == "qa" {
+                            fingerprint_fields.as_array_mut().unwrap().extend([json!("qa"), json!(spec.review_targets)]);
+                        }
+                        let input_fingerprint = hash(&fingerprint_fields)?;
                         if existing
                             .iter()
                             .any(|u| u["input_fingerprint"] == input_fingerprint)
@@ -2665,6 +2698,7 @@ hash(&json!([
                         return Err("Completion requires nonempty successful project-appropriate combined check receipts".into());
                     }
                     let all = units(s, w)?;
+                    crate::request_routing::require_pinned_qa(w, &all)?;
                     for unit in all.iter().filter(|u|matches!(u["status"].as_str(),Some("integrated"|"accepted"))){crate::request_routing::require_review(&w["policy"],unit,&all)?;}
                     if all.iter().any(|u| {
                         matches!(
@@ -3176,6 +3210,12 @@ fn execute_checks(packet_path: &Path) -> Result<Value, String> {
             .collect::<Result<Vec<_>, _>>()?;
         if argv.is_empty() || argv.len() > 100 || argv.iter().any(|a| a.len() > 8192) {
             return Err("Invalid check command".into());
+        }
+        if packet["qa_plan_operation"].is_string()
+            && (git(tree, &["rev-parse", "HEAD"])? != expected
+                || !git(tree, &["status", "--porcelain", "--untracked-files=no"])?.is_empty())
+        {
+            return Err("Tester checkout differs from the selected revision before running the check".into());
         }
         let started = now();
         if let Err(reason) = if crate::project_knowledge::recipe_allowed(&packet["policy"], &argv) {

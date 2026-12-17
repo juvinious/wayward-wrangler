@@ -47,7 +47,7 @@ delivery on a live follow-up, and checked Simple, Advanced and `/status`.
 The [larger application trial](../roadmap.md#coordination-through-a-substantial-application)
 follows separately. Its live provider run needs operator authorization.
 
-## Next coordination work before delegated QA
+## Coordinator continuity and delegated QA
 
 The [provider guide](../provider-selection.md#when-the-coordinator-hits-a-provider-limit)
 describes the implemented call boundaries and recovery actions. Coverage includes
@@ -55,7 +55,7 @@ the shared bridge, two HTTP protocols through the runner, and a service handover
 with a previously reserved worker and a reopened project. The scheduler test
 uses saved receipts and a fixture worker result. Live account exhaustion remains
 unverified. Keep discussion grants, request policy and task pins distinct when
-extending routing. Delegated QA is the next separate design item.
+extending routing. See [delegated verification](task-profile-routing.md#delegated-verification) for tester routing, observed results and verification limits.
 
 ## Workflow recovery checkpoint
 
@@ -69,7 +69,7 @@ Delivered follow-ups now get a fresh approvable workflow. F9 opens the current
 topic's requests and accepts answers to individual questions while preserving
 the draft. Both preceded this slice. QuickCalc completed the
 [ordinary workflow trial](release-acceptance.md#quickcalc-live-result).
-Task-based QA and desktop notifications remain separate work.
+The operator also confirmed the terminal delivery bell.
 
 The [installer report](../reports/public-installer-2026-11-11.md) records the
 earlier local acceptance. The [release guide](../releases.md) covers publication.

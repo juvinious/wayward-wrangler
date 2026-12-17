@@ -59,11 +59,11 @@ fn event(
     }
     Ok(out)
 }
-pub const ROLES: [&str; 3] = ["coordinator", "implementation", "review"];
+pub const ROLES: [&str; 4] = ["coordinator", "implementation", "review", "qa"];
 pub fn narrow_routing(prefs:&Preferences,role:&str,name:&str)->Result<Value,String>{
     if !ROLES.contains(&role)||!prefs.role_allowed(role).contains(&name.to_owned()){return Err("Profile is outside this configured role".into())}
     let profile=prefs.profile_value(name)?;let hash=digest(&profile)?;
-    let mut routing=json!({"profiles":{},"roles":{"coordinator":[],"implementation":[],"review":[]}});
+    let mut routing=json!({"profiles":{},"roles":{"coordinator":[],"implementation":[],"review":[],"qa":[]}});
     routing["profiles"][&hash]=json!({"name":name,"profile":profile});routing["roles"][role]=json!([hash]);Ok(routing)
 }
 pub fn digest(v: &Value) -> Result<String, String> {
@@ -2049,7 +2049,7 @@ mod migration_tests {
         assert_eq!(read(&profile_path).unwrap(), supported);
         for role in ROLES {
             assert_eq!(p.role_allowed(role), vec!["codex"]);
-            assert!(p.fallback[role].is_empty());
+            assert!(p.fallback.get(role).is_none_or(Vec::is_empty));
         }
         assert_eq!(
             read(&state.join("state-contract.json")).unwrap()["state_schema"],
@@ -2090,6 +2090,7 @@ pub fn discussion_policy(s: &Session) -> Result<Value, String> {
     routing["roles"]["coordinator"] = json!(allowed);
     routing["roles"]["implementation"] = json!([]);
     routing["roles"]["review"] = json!([]);
+    routing["roles"]["qa"] = json!([]);
     Ok(
         json!({"routing":routing,"fallback":{"coordinator":p.fallback.get("coordinator").cloned().unwrap_or_default()},"authority":"selected discussion context only; no worker execution"}),
     )
@@ -2176,6 +2177,7 @@ pub fn packet_authorized(s: &Session, work: &Value, packet: &Value) -> Result<bo
     let role = match packet["operation_kind"].as_str() {
         Some("development-worker") => "implementation",
         Some("development-review") => "review",
+        Some("development-qa") => "qa",
         Some("development-coordinator") => "coordinator",
         Some("development-check") => return Ok(true),
         _ => return Ok(false),

@@ -101,6 +101,7 @@ fn compact_unit(u: &Value) -> Result<Value, String> {
         "diff",
         "receipt",
         "runtime_usage",
+        "qa_plan_usage",
         "retained_input_snapshot",
         "continuation_snapshot",
         "worker_report",
