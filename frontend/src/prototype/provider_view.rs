@@ -1,5 +1,6 @@
 // Production F3 forms. No discovery or inference occurs merely by opening Settings.
-const PROVIDER_FIELDS:[&str;7]=["provider","model","thinking","options","binary","transport","context_bytes"];
+use waywr_backend::provider_selection::profile_label;
+const PROVIDER_FIELDS:[&str;8]=["provider","model","thinking","options","binary","transport","context_bytes","name"];
 impl App {
     fn model_metadata(&self,profile:&Value)->Value {
         self.live.as_ref().and_then(|live|live.conversation.as_ref()).and_then(|c|c["development"]["providers"]["discovery"]["models"].as_array()).into_iter().flatten()
@@ -76,9 +77,33 @@ impl App {
             .unwrap_or_default()
     }
     fn role_default<'a>(prefs: &'a Value, role: &str) -> Option<&'a str> {
-        prefs["roles"][role]["default"].as_str().or_else(|| {
+        if prefs["roles"][role].is_object() {
+            prefs["roles"][role]["default"].as_str().filter(|id| !id.is_empty())
+        } else {
             prefs[if role == "coordinator" { "coordinator" } else { "worker_default" }].as_str()
-        })
+        }
+    }
+
+    fn edit_role_membership(&mut self, role: &str, selected: &str, clear: bool) {
+        let prefs = &mut self.provider_edit.as_mut().unwrap()["preferences"];
+        let default = Self::role_default(prefs, role).map(Value::from);
+        let mut allowed = prefs["roles"][role]["allowed"].as_array().cloned()
+            .unwrap_or_else(|| default.clone().into_iter().collect());
+        if clear {
+            allowed.clear();
+        } else if allowed.iter().any(|id| id == selected) {
+            allowed.retain(|id| id != selected);
+        } else {
+            allowed.push(Value::from(selected));
+        }
+        let next = default.filter(|id| allowed.contains(id)).or_else(|| allowed.first().cloned());
+        if role == "coordinator" && !allowed.contains(&prefs["coordinator"]) {
+            if let Some(id) = &next { prefs["coordinator"] = id.clone(); }
+        }
+        if let Some(fallback) = prefs["fallback"].get_mut(role).and_then(Value::as_array_mut) {
+            fallback.retain(|id| allowed.contains(id));
+        }
+        prefs["roles"][role] = serde_json::json!({"allowed":allowed,"default":next});
     }
     fn remove_profile(&mut self, name: &str) {
         let mut remaining = self.provider_names();
@@ -115,7 +140,7 @@ impl App {
             }
             let allowed = role["allowed"].as_array_mut().unwrap();
             allowed.retain(|profile| profile != name);
-            if (default_removed || (id == "coordinator" && coordinator_removed))
+            if (default_removed || (id == "coordinator" && coordinator_removed && !allowed.is_empty()))
                 && !allowed.iter().any(|p| p == replacement) {
                 allowed.push(Value::from(replacement));
             }
@@ -125,10 +150,13 @@ impl App {
                 alternatives.retain(|profile| profile != name);
             }
         }
+        let removed_label = profile_label(prefs, name).to_owned();
+        let replacement_label = profile_label(prefs, replacement).to_owned();
         prefs["profiles"].as_object_mut().unwrap().remove(name);
+        if let Some(labels) = prefs.get_mut("profile_labels").and_then(Value::as_object_mut) { labels.remove(name); }
         self.provider_index = self.provider_names().iter().position(|id| id == replacement).unwrap_or(0);
-        let defaults = if reassigned { format!(" Defaults moved to {replacement}.") } else { String::new() };
-        self.notice = format!("Removed {name} from draft.{defaults} S save · L undo edits");
+        let defaults = if reassigned { format!(" Defaults moved to {replacement_label}.") } else { String::new() };
+        self.notice = format!("Removed {removed_label} from draft.{defaults} S save · L undo edits");
     }
     fn provider_command(&mut self, action: &str, mut payload: Value) {
         payload["subject_id"] = serde_json::json!(self.conversation_subject);
@@ -235,7 +263,23 @@ impl App {
                     let levels=self.model_metadata(profile)["thinking_levels"].clone();
                     if levels.as_array().is_some_and(|levels|!levels.contains(&Value::String(text.clone()))){self.notice="Choose a runtime-advertised thinking level for this model".into();self.mark();return;}
                 }
-                if let Some(edit) = &mut self.provider_edit {
+                if field == "name" {
+                    let prefs = &mut self.provider_edit.as_mut().unwrap()["preferences"];
+                    let label = text.trim();
+                    if let Err(reason) = waywr_backend::provider_selection::validate_profile_label(prefs, &name, label) {
+                        self.notice = reason;
+                        self.mark();
+                        return;
+                    }
+                    if label == name {
+                        if let Some(labels) = prefs.get_mut("profile_labels").and_then(Value::as_object_mut) {
+                            labels.remove(&name);
+                        }
+                    } else {
+                        prefs["profile_labels"][&name] = Value::from(label);
+                    }
+                    self.notice = "Profile name updated in draft. S saves.".into();
+                } else if let Some(edit) = &mut self.provider_edit {
                     let value = if matches!(field,"transport"|"options"){match serde_json::from_str(&text){Ok(v)=>v,Err(_)=>{self.notice="Enter valid JSON before accepting this field".into();return;}}}else if field == "context_bytes" {
                         text.parse::<u64>().map(Value::from).unwrap_or(Value::Null)
                     } else {
@@ -282,6 +326,15 @@ impl App {
             },
             KeyCode::Char('s') => {
                 let p = self.provider_edit.as_ref().unwrap()["preferences"].clone();
+                if let Some(row) = roles.iter().position(|role|
+                    p["roles"][role]["allowed"].as_array().is_some_and(Vec::is_empty)) {
+                    self.provider_section = 1;
+                    self.provider_row = row;
+                    self.provider_follow = true;
+                    self.notice = format!("Select at least one profile for {} before saving.", Self::role_label(roles[row]));
+                    self.mark();
+                    return;
+                }
                 for profile in p["profiles"].as_object().into_iter().flat_map(|profiles|profiles.values()){
                     let requested=&profile["options"]["reasoning"];
                     if !requested.is_null()&&(!requested.is_string()||self.model_metadata(profile)["thinking_levels"].as_array().is_some_and(|levels|!levels.contains(requested))){self.notice="Unsupported thinking level: choose one advertised for the selected model".into();self.mark();return;}
@@ -327,14 +380,18 @@ impl App {
                 if self.provider_section==0{self.provider_field=(self.provider_field+if key.code==KeyCode::Tab{1}else{PROVIDER_FIELDS.len()-1})%PROVIDER_FIELDS.len();}
                 else{let code=if key.code==KeyCode::Tab{KeyCode::Down}else{KeyCode::Up};self.provider_key(KeyEvent::new(code,KeyModifiers::NONE));return;}
             }
+            KeyCode::Char('n' | 'N') if self.provider_section == 0 => {
+                self.provider_field = PROVIDER_FIELDS.len() - 1;
+                self.provider_edit_field(&name);
+            }
             KeyCode::Delete if self.provider_section == 0 => self.remove_profile(&name),
             KeyCode::Char('+') if self.provider_section == 0 => {
                 let edit = self.provider_edit.as_mut().unwrap();
                 let mut copy = edit["preferences"]["profiles"][&name].clone();
                 copy["effort"] = serde_json::json!("provider_default");
-                let id = (1..100)
+                let id = (1..)
                     .map(|n| format!("profile_{n}"))
-                    .find(|id| edit["preferences"]["profiles"].get(id).is_none())
+                    .find(|id| !names.iter().any(|existing| existing == id || profile_label(&edit["preferences"], existing) == id))
                     .unwrap();
                 edit["preferences"]["profiles"][&id] = copy;
                 self.provider_index = self
@@ -359,36 +416,18 @@ impl App {
                 self.provider_edit.as_mut().unwrap()["preferences"]["worker_default"] =
                     serde_json::json!(name);
             }
-            KeyCode::Char(' ') if (self.provider_section == 1 && !limit_row) || self.provider_section == 2 => {
-                let role = roles[self.provider_row];
-                let edit = self.provider_edit.as_mut().unwrap();
-                if self.provider_section == 1 && !edit["preferences"]["roles"][role].is_object() {
-                    let inherited = &edit["preferences"][if role == "coordinator" {"coordinator"} else {"worker_default"}];
-                    edit["preferences"]["roles"][role] = serde_json::json!({"default":inherited,"allowed":[inherited]});
-                }
-                if self.provider_section == 1 && edit["preferences"]["roles"][role]["default"] == name {
-                    self.notice = "Choose another default before removing this profile from the role.".into();
-                    self.mark();
-                    return;
-                }
-                let values = if self.provider_section == 1 {
-                    &mut edit["preferences"]["roles"][role]["allowed"]
-                } else {
-                    &mut edit["preferences"]["fallback"][role]
-                };
+            KeyCode::Char(' ') | KeyCode::Delete if self.provider_section == 1 && !limit_row => {
+                self.edit_role_membership(roles[self.provider_row], &name, key.code == KeyCode::Delete);
+            }
+            KeyCode::Char(' ') if self.provider_section == 2 => {
+                let values = &mut self.provider_edit.as_mut().unwrap()["preferences"]["fallback"][roles[self.provider_row]];
                 let mut list = values.as_array().cloned().unwrap_or_default();
-                if let Some(i) = list.iter().position(|v| *v == name) {
-                    list.remove(i);
+                if list.iter().any(|id| id == &name) {
+                    list.retain(|id| id != &name);
                 } else {
-                    list.push(serde_json::json!(name));
+                    list.push(Value::from(name));
                 }
-                let removed = !list.iter().any(|v| *v == name);
-                *values = serde_json::json!(list);
-                if removed && self.provider_section == 1 {
-                    if let Some(fallback) = edit["preferences"]["fallback"][role].as_array_mut() {
-                        fallback.retain(|id| *id != name);
-                    }
-                }
+                *values = Value::Array(list);
             }
             KeyCode::Char('i') if self.provider_section == 3 => {
                 self.provider_interrupt = !self.provider_interrupt;
@@ -470,9 +509,15 @@ impl App {
     fn provider_edit_field(&mut self,name:&str) {
         let field=PROVIDER_FIELDS[self.provider_field%PROVIDER_FIELDS.len()];
         let profile=&self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name];
-        let value=if field=="thinking"{profile["options"]["reasoning"].as_str().map(|s|Value::String(s.into())).unwrap_or_else(||self.model_metadata(profile)["thinking_default"].clone())}else{profile[field].clone()};
+        let value = match field {
+            "name" => Value::from(profile_label(&self.provider_edit.as_ref().unwrap()["preferences"], name)),
+            "thinking" => profile["options"]["reasoning"].as_str().map(Value::from)
+                .unwrap_or_else(|| self.model_metadata(profile)["thinking_default"].clone()),
+            _ => profile[field].clone(),
+        };
         self.scope_editor=Composer::default();
         self.scope_editor.input(Event::Paste(value.as_str().map(str::to_owned).unwrap_or_else(||value.to_string())));
+        if field == "name" { self.scope_editor.area.select_all(); }
         self.provider_typing=true;
     }
     fn provider_body(&self) -> (String, String) {
@@ -510,13 +555,13 @@ impl App {
                     text.push_str(&format!(
                         "{} {}: {}/{} · {}\n",
                         if id == name { "•" } else { " " },
-                        id,
+                        profile_label(p, id),
                         v["provider"].as_str().unwrap_or("?"),
                         v["model"].as_str().unwrap_or("?"),
                         self.thinking_label(v)
                     ));
                 }
-                text.push_str("\n←/→ profile · + duplicate · Del remove · G sign in · V providers · C provider models · F all models\n");
+                text.push_str("\n←/→ profile · + duplicate · N rename · Del remove · G sign in · V providers · C provider models · F all models\n");
                 for (i, field) in PROVIDER_FIELDS
                     .iter()
                     .enumerate()
@@ -527,7 +572,7 @@ impl App {
                         if *field=="context_bytes"{"working target bytes (optional; soft)"}else{field},
                         if self.provider_typing && i == self.provider_field {
                             self.scope_editor.text()
-                        } else if *field=="thinking"{self.thinking_label(&p["profiles"][name])}else {
+                        } else if *field=="name"{profile_label(p, name).to_owned()}else if *field=="thinking"{self.thinking_label(&p["profiles"][name])}else {
                             p["profiles"][name][*field]
                                 .as_str()
                                 .map(str::to_owned)
@@ -544,12 +589,15 @@ impl App {
             }
             1 => {
                 for (i,role) in waywr_backend::provider_selection::ROLES.iter().enumerate() {
-                    let default = Self::role_default(p, role).unwrap_or("unconfigured");
+                    let Some(default) = Self::role_default(p, role) else {
+                        text.push_str(&format!("{} {} · No profiles selected\n", if self.provider_row == i {"›"} else {" "}, Self::role_label(role)));
+                        continue;
+                    };
                     let profile = &p["profiles"][default];
                     let allowed = p["roles"][role]["allowed"].as_array().map(|ids|
-                        ids.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_else(||default.to_owned());
+                        ids.iter().filter_map(Value::as_str).map(|id|profile_label(p,id)).collect::<Vec<_>>().join(", ")).unwrap_or_else(||profile_label(p,default).to_owned());
                     text.push_str(&format!("{} {} · {} ({}/{})\n  Available: {}\n",
-                        if self.provider_row == i {"›"} else {" "},Self::role_label(role),default,
+                        if self.provider_row == i {"›"} else {" "},Self::role_label(role),profile_label(p,default),
                         profile["provider"].as_str().unwrap_or("?"),profile["model"].as_str().unwrap_or("?"),allowed));
                 }
                 text.push_str(&format!("{} Max workers · {}\n",if self.provider_row == waywr_backend::provider_selection::ROLES.len() {"›"} else {" "}, Self::worker_limit_label(&p["concurrency"])));
@@ -562,6 +610,7 @@ impl App {
                     if let Some(role) = waywr_backend::provider_selection::ROLES.get(self.provider_row) {
                         let policy = &work["policy"];
                         if let Some(pin) = policy["request_roles"][role]["profile_id"].as_str() {
+                            let pin = profile_label(p,pin);
                             text.push_str(&format!("\nThis request pins {} to {pin}. Changed defaults apply to other requests.",Self::role_label(role)));
                         } else if let Some(default) = Self::role_default(p,role) {
                             let selected_allowed = p["roles"][role]["allowed"].as_array()
@@ -570,7 +619,7 @@ impl App {
                             let approved=policy["routing"]["roles"][role].as_array().is_some_and(|hashes|
                                 hashes.iter().filter_map(Value::as_str).any(|h|
                                     policy["routing"]["profiles"][h]["profile"]==p["profiles"][candidate]));
-                            if !approved {text.push_str(&format!("\nThis request needs approval for {candidate}. S saves, then 6 opens Policy."));}
+                            if !approved {let candidate = profile_label(p,candidate); text.push_str(&format!("\nThis request needs approval for {candidate}. S saves, then 6 opens Policy."));}
                         }
                     }
                 }
@@ -578,7 +627,7 @@ impl App {
             2 => {
                 text.push_str("Ordered fallback profiles by role\n");
                 for (i,role) in waywr_backend::provider_selection::ROLES.iter().enumerate() {
-                    let names = p["fallback"][role].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+                    let names = p["fallback"][role].as_array().into_iter().flatten().filter_map(Value::as_str).map(|id|profile_label(p,id)).collect::<Vec<_>>();
                     text.push_str(&format!("{} {} · {}\n", if self.provider_row == i {"›"} else {" "},
                         Self::role_label(role), if names.is_empty() {"Wait".into()} else {names.join(", ")}));
                 }
@@ -680,11 +729,88 @@ mod provider_ui_tests {
     }
 
     #[test]
+    fn role_draft_can_remove_readded_defaults_and_recover_from_empty() {
+        let mut app = navigation_app();
+        let press = |app: &mut App, code| app.input(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        let space = KeyCode::Char(' ');
+        for key in [KeyCode::Char('+'), KeyCode::Char('2'), KeyCode::Down, space,
+            KeyCode::Left, space] { press(&mut app, key); }
+        let worker = &app.provider_edit.as_ref().unwrap()["preferences"]["roles"]["implementation"];
+        assert_eq!(worker, &serde_json::json!({"allowed":["profile_1"],"default":"profile_1"}));
+        for key in [space, KeyCode::Right, space] { press(&mut app, key); }
+        let worker = &app.provider_edit.as_ref().unwrap()["preferences"]["roles"]["implementation"];
+        assert_eq!(worker, &serde_json::json!({"allowed":["default"],"default":"default"}));
+        for key in [KeyCode::Left, space, KeyCode::Char('s')] { press(&mut app, key); }
+        assert!(app.take_intent().is_none(), "An empty role must stay in the draft");
+        assert!(app.notice.contains("at least one profile") && app.notice.contains("Worker"), "{}", app.notice);
+        assert!(app.provider_body().1.contains("Worker · No profiles selected"));
+        for key in [KeyCode::Right, space, KeyCode::Char('s')] { press(&mut app, key); }
+        let original = app.provider_state()["preferences"].clone();
+        let saved = persist_profile_save(&mut app, &original);
+        assert_eq!(saved["roles"]["implementation"], serde_json::json!({"allowed":["profile_1"],"default":"profile_1"}));
+        assert_eq!(saved["worker_default"], "default");
+    }
+
+    #[test]
+    fn clearing_coordinator_only_clears_its_own_fallback_and_can_be_saved_after_refill() {
+        let mut app = navigation_app();
+        let original = app.provider_state()["preferences"].clone();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for code in [KeyCode::Char('3'), KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' '),
+            KeyCode::Char('1'), KeyCode::Char('+'), KeyCode::Char('2'), KeyCode::Delete,
+            KeyCode::Char('1'), KeyCode::Char('s')] { app.input(key(code)); }
+        assert!(app.take_intent().is_none());
+        assert_eq!(app.provider_section, 1);
+        assert!(app.notice.contains("Coordinator"));
+        for code in [KeyCode::Char(' '), KeyCode::Char('s')] { app.input(key(code)); }
+        let saved = persist_profile_save(&mut app, &original);
+        assert_eq!(saved["coordinator"], "profile_1");
+        assert_eq!(saved["roles"]["coordinator"]["allowed"], serde_json::json!(["profile_1"]));
+        assert_eq!(saved["fallback"]["coordinator"], serde_json::json!([]));
+        assert_eq!(saved["fallback"]["implementation"], serde_json::json!(["default"]));
+    }
+
+    #[test]
+    fn role_draft_profile_rename_persists_without_changing_routing() {
+        use waywr_backend::provider_selection::Preferences;
+        let mut app = navigation_app();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for code in [KeyCode::Char('+'), KeyCode::Char('2'), KeyCode::Down, KeyCode::Enter,
+            KeyCode::Char('3'), KeyCode::Down, KeyCode::Char(' '), KeyCode::Char('1')] { app.input(key(code)); }
+        let before = app.provider_edit.as_ref().unwrap()["preferences"].clone();
+        app.input(key(KeyCode::Char('n')));
+        assert!(app.provider_typing, "N should open the profile name editor");
+        app.input(Event::Paste("default".into()));
+        app.input(key(KeyCode::Enter));
+        assert!(app.provider_typing && app.notice.contains("already exists"));
+        app.input(key(KeyCode::Esc));
+        assert!(app.provider_body().1.contains("profile_1"));
+        app.input(key(KeyCode::Char('n')));
+        app.input(Event::Paste("Build tester".into()));
+        app.input(key(KeyCode::Enter));
+        assert!(app.provider_body().1.contains("Build tester"));
+        app.input(key(KeyCode::Char('2')));
+        assert!(app.provider_body().1.contains("Worker · Build tester"));
+        app.input(key(KeyCode::Char('3')));
+        assert!(app.provider_body().1.contains("Worker · Build tester"));
+        app.input(key(KeyCode::Char('s')));
+        let original = app.provider_state()["preferences"].clone();
+        let saved = persist_profile_save(&mut app, &original);
+        assert_eq!(saved["profile_labels"]["profile_1"], "Build tester");
+        assert_eq!(saved["roles"], before["roles"]);
+        // Saving can also resolve the transport destination and binary digest.
+        let mut without_labels = saved.clone();
+        without_labels.as_object_mut().unwrap().remove("profile_labels");
+        let routing = |p: &Value| Preferences::parse(p).unwrap().allowed_policy().unwrap();
+        assert_eq!(routing(&saved), routing(&without_labels));
+    }
+
+    #[test]
     fn roles_footer_explains_selected_profile_membership() {
         let mut app = navigation_app();
         let press = |app: &mut App, code| app.input(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
         press(&mut app, KeyCode::Char('2'));
-        assert!(capture(&mut app, 80, 24, "roles-one-profile").contains("Add another in 1 Profiles"));
+        assert!(capture(&mut app, 80, 24, "roles-one-profile").contains("Space removes from Coordinator"));
         press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Char('+'));
         press(&mut app, KeyCode::Char('2'));
@@ -693,7 +819,7 @@ mod provider_ui_tests {
             (None, "Space adds to Worker"),
             (Some(KeyCode::Char(' ')), "Space removes from Worker"),
             (Some(KeyCode::Char(' ')), "Space adds to Worker"),
-            (Some(KeyCode::Left), "Choose another default to remove this profile"),
+            (Some(KeyCode::Left), "Space removes from Worker"),
         ] {
             if let Some(key) = key { press(&mut app, key); }
             let screen = capture(&mut app, 80, 24, "role-membership");
@@ -1129,6 +1255,8 @@ mod provider_ui_tests {
         app.input(key(KeyCode::Enter));
         app.input(key(KeyCode::Tab));
         assert!(!app.provider_typing,"Tab accepts the field and returns to form navigation");
+        assert!(app.provider_body().1.contains("› name:"));
+        app.input(key(KeyCode::Tab));
         assert!(app.provider_body().1.contains("› provider:"));
     }
     #[test]

@@ -336,7 +336,7 @@ impl App {
             profile["provider"].as_str().unwrap_or("?"),
             profile["model"].as_str().unwrap_or("?"),
             self.thinking_label(profile),
-            if guided {String::new()} else {format!(" · saved profile {}",review.profile_id)}
+            if guided {String::new()} else {format!(" · saved profile {}",profile_label(&self.development_view()["providers"]["preferences"], &review.profile_id))}
         )))
         .wrap(Wrap { trim: false })
         .style(base.fg(accent));

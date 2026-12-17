@@ -4,6 +4,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Name profiles in F3 and freely edit role membership before saving. Removing a role’s default selects its next profile. Save highlights any empty role.
 - Replace a default profile in F3 and save once. Newly added profiles can take over its roles immediately in the draft.
 
 - When an assignment needs provider sign-in, Waywr pauses the request and opens a choice in F9. Sign in to retry or continue with an approved fallback.

@@ -21,7 +21,7 @@ and execution approvals. Browsing never grants authority or executes work.
 | Local delivery | When local edits block delivery, the main screen names the file. Press F9, select **Finish local delivery**, and press Enter to read the instructions. Waywr rechecks the checkout automatically. |
 | Answer from the inbox | For a planning question, Up/Down selects an option or “Write an answer”. Enter submits and Esc returns to the inbox. For **Retry coordinator**, Enter requests one fresh decision. For a free-text workflow question, type in the separate reply composer and press Enter. Opening a request leaves the chat draft in place. |
 | Plan review (Simple, default) | A ready plan opens when the composer is idle. ↑/↓ and page keys scroll. ←/→ or Tab/Shift-Tab selects Approve, Request changes, or Advanced. Enter applies the choice. Typing from the review also starts a change request. In Request changes, Enter sends the note and Ctrl-J inserts a line break. Esc returns one level. Reopen the review from F9 or `/plan`. |
-| Team profiles | `/roles` or F3 → 2 Roles. ↑/↓ selects a role or Max workers. On a role, ←/→ browses profiles, Space toggles availability, and Enter sets the default. On Max workers, ←/→ selects a limit. S saves. |
+| Team profiles | `/roles` or F3 → 2 Roles. ↑/↓ selects a role or Max workers. On a role, ←/→ browses profiles, Space toggles availability, Enter sets the default and Delete clears the role in the draft. On Max workers, ←/→ selects a limit. S saves. |
 | Everyday status (Simple) | Above the composer, follow the current topic’s coordinator, worker or reviewer assignment, checks and delivery. Requests that need an answer appear here with their controls. Both modes show live coordinator and worker activity and elapsed time. Use `/status` for reported tokens, estimated remaining context and service details. Advanced also shows usage in the conversation. F6 lists all tasks. Use `/inspect` for workflow history. |
 | View mode | `/mode` opens the project’s view picker. ↑/↓ chooses Simple or Advanced and Enter saves it. `/mode simple` and `/mode advanced` select directly. |
 | Plan decision (Advanced) | F5 selects starting files and branch for a new project. Once a plan is ready, type `approve this plan` or describe a change. Tab focuses inline choices. Left/Right selects and Enter applies. Details opens the full scope editor and policy. |
@@ -65,7 +65,7 @@ R refreshes the selected profile’s provider catalog in the background. In the 
 In Profiles, F or `/` opens all catalog models, V opens providers and C opens
 models for the current provider. Enter on provider/model fields opens the same
 pickers. E edits an exact ID or value directly, including IDs absent from the
-catalog. In the Profiles form, ←/→ selects a profile, `+` duplicates it and
+catalog. In the Profiles form, ←/→ selects a profile, N renames it, `+` duplicates it and
 Delete removes it from the draft. S saves the draft. L reloads all saved preferences.
 Provider results include registered providers with zero catalog models; a zero-result model list explains manual entry.
 

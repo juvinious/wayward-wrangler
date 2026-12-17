@@ -78,6 +78,7 @@ F3, section1 Profiles:
   A request excluding the target keeps its policy and state and cannot dispatch
   through that model. Changing the project conversation model does not grant or
   resume excluded requests. Reserved/uncertain calls still fence replacement.
+- In Profiles, select a profile with ←/→ and press **N** to rename it. Enter accepts the name and S saves. Role assignments, fallbacks and active work keep using the same profile.
 - `+` duplicates a profile. To remove one, select it with ←/→ in Profiles,
   press Delete, then S to save. To undo all draft changes before saving, press L.
   Removal also clears that profile from role allowed lists and fallback lists.
@@ -97,8 +98,9 @@ or authenticated. Use `waywr models list --search QUERY` outside a project as we
 ## Team profiles and max workers
 
 Open `/roles` or **F3 → 2 Roles**. Use ↑/↓ to select **Coordinator**, **Worker**,
-**Reviewer** or **QA / Tester**, then ←/→ to browse saved profiles. Space makes a profile
+**Reviewer** or **QA / Tester**, then ←/→ to browse profiles in the draft. Space makes a profile
 available to that role or removes it. Enter makes it the default and S saves.
+Removing the default promotes the first remaining profile. Delete clears the entire selected role in the draft. Space adds the first profile back as its default. Each role needs at least one profile when you save.
 One profile can serve several roles. A role can have several available profiles.
 
 For example, assign a coding profile as the Worker default and add a second

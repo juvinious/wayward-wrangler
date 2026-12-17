@@ -24,7 +24,7 @@ impl App {
             CatalogScope::ReplaceProfile(removed) => {
                 let prefs = &self.provider_edit.as_ref().unwrap()["preferences"];
                 prefs["profiles"].as_object().unwrap().iter().filter(|(id, _)| *id != removed)
-                    .map(|(id, p)| serde_json::json!({"name":id,"provider":p["provider"],"model":p["model"]})).collect()
+                    .map(|(id, p)| serde_json::json!({"id":id,"name":profile_label(prefs,id),"provider":p["provider"],"model":p["model"]})).collect()
             }
             CatalogScope::Providers => {
                 let mut ids = state["discovery"]["providers"]
@@ -171,7 +171,7 @@ impl App {
             if let Some(selected) = entries.get(picker.index.min(count.saturating_sub(1))) {
                 if let CatalogScope::ReplaceProfile(removed) = &picker.scope {
                     let removed = removed.clone();
-                    self.finish_profile_removal(&removed, selected["name"].as_str().unwrap());
+                    self.finish_profile_removal(&removed, selected["id"].as_str().unwrap());
                     self.provider_picker = None;
                     self.provider_follow = true;
                     self.mark();
@@ -257,15 +257,9 @@ impl App {
         };
         // provider_names reads the same settings draft.
         let prefs = &self.provider_edit.as_ref().unwrap()["preferences"];
-        if Self::role_default(prefs, role) == Some(name.as_str()) {
-            return if names.len() == 1 {
-                "Only profile · Add another in 1 Profiles to change the default".into()
-            } else {
-                "Choose another default to remove this profile".into()
-            };
-        }
         let allowed = prefs["roles"][role]["allowed"].as_array()
-            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(name.as_str())));
+            .map_or_else(|| Self::role_default(prefs, role) == Some(name.as_str()),
+                |ids| ids.iter().any(|id| id == name));
         let action = if allowed { "removes from" } else { "adds to" };
         format!("Space {action} {}", Self::role_label(role))
     }
@@ -281,13 +275,13 @@ impl App {
         }
         let role_hint;
         let local = match self.provider_section {
-            0 => "A use saved model & share project context · ↑/↓ or Tab/Shift-Tab field · Enter choose/edit · Del remove profile · F models",
+            0 => "A use saved model & share project context · ↑/↓ or Tab/Shift-Tab field · Enter choose/edit · N rename · Del remove profile · F models",
             1 if self.provider_row == waywr_backend::provider_selection::ROLES.len() => "↑/↓ row · ←/→ choose No limit or 1–16 workers",
             1 => {
                 let role = waywr_backend::provider_selection::ROLES[self.provider_row];
                 let action = self.role_membership_hint(role);
                 let inherit = if role == "coordinator" { "" } else { " · I inherit" };
-                role_hint = format!("{action}\n↑/↓ role · ←/→ profile · Enter set default{inherit} · W worker default");
+                role_hint = format!("{action} · Del clears role\n↑/↓ role · ←/→ profile · Enter set default{inherit} · W worker default");
                 &role_hint
             }
             2 => "↑/↓ role · ←/→ profile · Space append/remove fallback",
@@ -323,7 +317,7 @@ impl App {
         frame.render_widget(Clear, rect);
         let title = if self.provider_activation.is_some(){if self.coordinator_choice.is_some() {"Use coordinator model?"} else {"Activate saved model"}.into()}else if let Some(picker) = &self.provider_picker {
             match &picker.scope {
-                CatalogScope::ReplaceProfile(name) => format!("Replace {name} as default"),
+                CatalogScope::ReplaceProfile(name) => format!("Replace {} as default", profile_label(&self.provider_edit.as_ref().unwrap()["preferences"],name)),
                 CatalogScope::Providers => "Choose provider".to_owned(),
                 CatalogScope::Models(Some(p)) => format!("Choose model · {p}"),
                 CatalogScope::Models(None) => "Choose model · all providers".into(),
@@ -515,30 +509,25 @@ impl App {
         }
         let (_, body) = self.provider_body();
         let tabs = "1 Profiles · 2 Roles · 3 Fallback · 4 Switch · 5 Tasks · 6 Policy · 7 Project";
+        let names = self.provider_names();
+        let id = names.get(self.provider_index % names.len().max(1)).map(String::as_str).unwrap_or("default");
+        let prefs = &self.provider_edit.as_ref().unwrap_or(&self.development_view()["providers"])["preferences"];
+        let label = profile_label(prefs, id);
         let profile_line = if self.provider_section == 6 {
             "Project setup · draft only".to_owned()
         } else if self.provider_section == 1 && self.provider_row == waywr_backend::provider_selection::ROLES.len() {
             "Project worker limit".to_owned()
         } else if self.provider_section == 1 {
-            let names = self.provider_names();
-            let name = names.get(self.provider_index % names.len().max(1)).map(String::as_str).unwrap_or("");
-            let profile = &self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name];
-            format!("Choose profile: {name} · {}/{}", profile["provider"].as_str().unwrap_or("?"), profile["model"].as_str().unwrap_or("?"))
+            let profile = &prefs["profiles"][id];
+            format!("Choose profile: {label} · {}/{}", profile["provider"].as_str().unwrap_or("?"), profile["model"].as_str().unwrap_or("?"))
         } else {
-            format!(
-                "Profile: {} · ←/→ chooses profile",
-                self.provider_names()
-                    .get(self.provider_index % self.provider_names().len().max(1))
-                    .map(String::as_str)
-                    .unwrap_or("default")
-            )
+            format!("Profile: {label} · ←/→ chooses profile")
         };
         let setup_line = if self.provider_state()["setup_required"] == true {
             "\nProvider setup required"
         } else {
             ""
         };
-        let names = self.provider_names();
         let draft = names
             .get(self.provider_index % names.len().max(1))
             .map(|name| &self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name]);
@@ -571,7 +560,7 @@ impl App {
         if self.provider_typing && content.height >= 4 {
             content.height -= 4;
             frame.render_widget(
-                Paragraph::new("Edit value:").style(base.fg(accent)),
+                Paragraph::new(if self.provider_section == 0 && PROVIDER_FIELDS[self.provider_field] == "name" {"Profile name"} else {"Edit value:"}).style(base.fg(accent)),
                 Rect::new(content.x, content.y + content.height, content.width, 1),
             );
             self.scope_editor.area.set_style(base);

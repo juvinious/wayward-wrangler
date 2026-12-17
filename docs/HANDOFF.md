@@ -1,9 +1,9 @@
 # Waywr handoff
 
-F3 Profiles supports adding a profile and removing the old default in one draft.
-The sole remaining profile takes over its defaults, or the user picks among
-several. Focused TUI and service tests cover one-save persistence and undo.
-[Profile controls](provider-selection.md#runtime-and-model-selection)
+F3 Roles allows removing any profile or clearing a role in the draft. Save
+identifies an empty role. F3 Profiles supports renaming without changing routing
+IDs or pins. TUI tests exercise membership changes, rename and service persistence
+in a disposable project. [Profile controls](provider-selection.md#team-profiles-and-max-workers)
 
 New projects default to `waywr-work` and offer local branch actions through `/deliverable`. Disposable Git tests exercise divergence, conflict, merge messages and branch retirement. See [local deliveries](ordinary-project-workflow.md#manage-a-local-delivery).
 

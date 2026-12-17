@@ -121,6 +121,8 @@ pub struct Preferences {
     pub schema_version: u64,
     pub profile: String,
     pub profiles: BTreeMap<String, Profile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profile_labels: BTreeMap<String, String>,
     pub coordinator: String,
     pub worker_default: String,
     pub roles: BTreeMap<String, RolePreference>,
@@ -131,6 +133,25 @@ pub struct Preferences {
     #[serde(default)]
     pub quality_preference: String,
 }
+/// Names shown to the operator. Routing and request pins use the stable profile ID.
+pub fn profile_label<'a>(prefs: &'a Value, id: &'a str) -> &'a str {
+    prefs["profile_labels"][id].as_str().unwrap_or(id)
+}
+
+pub fn validate_profile_label(prefs: &Value, id: &str, label: &str) -> Result<(), String> {
+    if label.is_empty() || label.trim() != label || label.chars().count() > 64 || label.chars().any(char::is_control) {
+        return Err("Use a profile name of 1–64 characters on one line.".into());
+    }
+    let profiles = prefs["profiles"].as_object().ok_or("Missing profiles")?;
+    if !profiles.contains_key(id) {
+        return Err("Cannot rename an unknown profile.".into());
+    }
+    if profiles.keys().any(|other| other != id && profile_label(prefs, other) == label) {
+        return Err(format!("A profile named {label} already exists."));
+    }
+    Ok(())
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -206,6 +227,9 @@ impl Preferences {
             || p.quality_preference.len() > 2000
         {
             return Err("Invalid project routing preferences".into());
+        }
+        for (id, label) in &p.profile_labels {
+            validate_profile_label(value, id, label)?;
         }
         for (name, profile) in &p.profiles {
             if !valid_name(name)
@@ -696,8 +720,8 @@ fn select_coordinator(prefs: &mut Preferences, profile: Value) -> Result<String,
         previous.clone()
     } else {
         if prefs.profiles.len() >= 32 { return Err("All 32 profiles are in use. Remove an unused profile in F3.".into()); }
-        (1..=32).map(|i| if i == 1 { "coordinator".into() } else { format!("coordinator_{i}") })
-            .find(|id| !prefs.profiles.contains_key(id))
+        (1..).map(|i| if i == 1 { "coordinator".into() } else { format!("coordinator_{i}") })
+            .find(|id| !prefs.profiles.contains_key(id) && !prefs.profile_labels.values().any(|label| label == id))
             .ok_or("No free coordinator profile slot. Review project profiles in F3.")?
     };
     prefs.profiles.insert(name.clone(), serde_json::from_value(profile).map_err(|e|e.to_string())?);
