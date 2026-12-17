@@ -1,8 +1,8 @@
 # Significant real-workflow acceptance
 
-The [Workboard brief](../../examples/release-acceptance-brief.md) proposes a
-larger coordination exercise for a later branch. The current branch focuses on
-build, install and upgrades after the completed calculator run.
+The [Workboard brief](../../examples/release-acceptance-brief.md) is the next
+ordinary coordination trial after the calculator delivery. It includes a
+delegated QA assignment and human browser review.
 
 ## QuickCalc live result
 
@@ -40,7 +40,7 @@ pending-actions flow has isolated TUI coverage and awaits feedback in ordinary u
 3. Obtain the user's role/model choices and explicit permission to use existing
    provider authentication for this run. Do not read/copy credential bodies or
    another project's context. Any usage limit is the user's, not a new product cap.
-4. In normal setup select committed HEAD, local main delivery and required human
+4. In normal setup select committed HEAD, local `waywr-work` delivery and required human
    validation. Approve finite check/build recipes `["sh","scripts/check.sh"]` and
    `["sh","scripts/build.sh"]` with the scope; these need not exist at initialization.
    The coordinator/workers must create them. Source validation permits explicit
@@ -66,6 +66,9 @@ At candidate presentation, use normal checkout/feedback/accept controls. Real
 findings return through candidate feedback or reviewer findings, then get rechecked
 at the resulting exact revision. A human performs browser validation and explicitly
 accepts the candidate; accepted local delivery must point to that checked result.
+Inspect the QA assignment in F6 for the tested commit, criterion and outcome.
+If an assignment encounters a real sign-in refusal, exercise F9 and record
+whether the same assignment resumes. Otherwise leave live sign-in recovery open.
 
 ## Pass and failure recording
 

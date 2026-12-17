@@ -64,8 +64,13 @@ OAuth/email, billing or global package installation is part of this task.
 6. From the delivered commit, follow the README on a fresh local data directory,
    run checks/build and inspect the working application in a browser.
 
-Use the coordinator to choose a sensible task graph and delegate at least two
-meaningful worker assignments. Review exact submitted revisions, address real
-findings, integrate and check the combined result. Keep final delivery local to
-this test repository's main branch. Human candidate review is required; do not
-replace it with a model's claim of visual acceptance.
+Let the coordinator choose the task graph and delegate at least two meaningful
+worker assignments. Have the Reviewer inspect the submitted changes. Ask the
+QA / Tester to verify that the filtered list and CSV contain the same tasks,
+including a title containing a comma and quotation marks. Record the result
+on the tested commit. If the check finds a defect, fix it and repeat the check
+on the repaired revision.
+
+Run the combined checks and build. Present the candidate for human browser
+review before local delivery to `waywr-work`. Leave `main` at the starting
+commit so the user can review the delivery separately.

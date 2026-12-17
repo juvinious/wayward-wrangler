@@ -1,9 +1,7 @@
 # Waywr handoff
 
-F3 Roles allows removing any profile or clearing a role in the draft. Save
-identifies an empty role. F3 Profiles supports renaming without changing routing
-IDs or pins. TUI tests exercise membership changes, rename and service persistence
-in a disposable project. [Profile controls](provider-selection.md#team-profiles-and-max-workers)
+The operator confirmed role membership editing and profile naming in the local
+preview at `8229e93`. [Profile controls](provider-selection.md#team-profiles-and-max-workers)
 
 New projects default to `waywr-work` and offer local branch actions through `/deliverable`. Disposable Git tests exercise divergence, conflict, merge messages and branch retirement. See [local deliveries](ordinary-project-workflow.md#manage-a-local-delivery).
 
@@ -14,7 +12,8 @@ See [assignment sign-in](provider-selection.md#when-an-assignment-needs-sign-in)
 
 QA / Tester is a distinct role. F6 shows the tested commit, criterion and
 result. The operator previously verified ordinary delivery, reattach, both
-view modes and the delivery bell. Next ordinary checks are a live delegated
-QA assignment and the F9 sign-in flow. [QA routing](agents/task-profile-routing.md#delegated-verification)
-and the [larger application trial](roadmap.md#coordination-through-a-substantial-application)
-describe the remaining coordination work.
+view modes and the delivery bell. The next ordinary check is delegated QA on
+Workboard's filtered CSV export. The isolated checkout at `target/workboard-trial`
+contains the brief at baseline `955db0c`. The [trial procedure](agents/release-acceptance.md)
+is ready for provider selection and explicit authorization for live use.
+F9 sign-in recovery still needs ordinary verification when credentials are needed.
