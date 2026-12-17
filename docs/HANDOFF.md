@@ -1,5 +1,10 @@
 # Waywr handoff
 
+Reattach after delivery: the replacement service clears an inherited scheduler
+warning on its first healthy pass. Cleanup defers when the project or Git lock
+is held. Isolated service IPC and worktree tests covered stale recovery, resumed
+cleanup and a genuine scheduler fault. Live reattach with this fix is unverified.
+
 The operator verified a live follow-up through revision, approval, delegation,
 detach, reopen and final delivery, and checked Simple, Advanced and `/status`.
 An open TUI now rings on new delivery. A PTY test observed one bell per new

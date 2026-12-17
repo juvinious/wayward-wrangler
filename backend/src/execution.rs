@@ -96,12 +96,15 @@ pub fn write_bytes(path: &Path, bytes: &[u8], immutable: bool) -> Result<(), Str
 pub struct FileLock(File);
 impl FileLock {
     pub fn exclusive(path: &Path) -> Result<Self, String> {
+        Self::try_exclusive(path)?.ok_or_else(|| format!("Already owned: {}", path.display()))
+    }
+    pub fn try_exclusive(path: &Path) -> Result<Option<Self>, String> {
         Self::acquire(path, libc::LOCK_EX | libc::LOCK_NB)
     }
     pub fn wait_exclusive(path: &Path) -> Result<Self, String> {
-        Self::acquire(path, libc::LOCK_EX)
+        Self::acquire(path, libc::LOCK_EX)?.ok_or_else(|| format!("Already owned: {}", path.display()))
     }
-    fn acquire(path: &Path, flags: libc::c_int) -> Result<Self, String> {
+    fn acquire(path: &Path, flags: libc::c_int) -> Result<Option<Self>, String> {
         create_runtime_dirs(path.parent().ok_or("lock path has no parent")?)
             .map_err(|e| e.to_string())?;
         let file = OpenOptions::new()
@@ -114,12 +117,12 @@ impl FileLock {
             .map_err(|e| e.to_string())?;
         loop {
             if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
-                return Ok(Self(file));
+                return Ok(Some(Self(file)));
             }
             let error = std::io::Error::last_os_error();
             match error.kind() {
                 std::io::ErrorKind::Interrupted => continue,
-                std::io::ErrorKind::WouldBlock => return Err(format!("Already owned: {}", path.display())),
+                std::io::ErrorKind::WouldBlock => return Ok(None),
                 _ => return Err(format!("Cannot lock {}: {error}", path.display())),
             }
         }

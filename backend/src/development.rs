@@ -5089,6 +5089,30 @@ mod convergence_tests {
 }
 #[cfg(test)]mod ordinary_resource_tests{
  use super::*;
+ #[test]
+ fn delivered_cleanup_waits_for_attach_lock_without_service_recovery() {
+     let (_root, service, mut work) = super::coordinator_recovery_tests::fixture();
+     let session = &service.session;
+     let key = work["work_id"].as_str().unwrap().to_owned();
+     let tree = PathBuf::from(work["integration_worktree"].as_str().unwrap());
+     let id = format!("{key}-governing");
+     work["status"] = json!("delivered");
+     work["policy"]["project_workflow"]["retention"] = json!("retire-clean-owned");
+     // Seed the ordinary project's approved retention policy in the fixture.
+     session.workflow.connection().unwrap().execute(
+         "UPDATE development_records SET record_json=json_set(record_json,'$.policy',json(?1)) WHERE kind='workflow' AND id=?2",
+         rusqlite::params![work["policy"].to_string(), key]).unwrap();
+     session.development_save("workflow", &key, &work, "development.delivered").unwrap();
+
+     let fence = FileLock::exclusive(&session.workflow.state.join("supervision/fence.lock")).unwrap();
+     service.tick_development().expect("cleanup can wait while another owner holds the fence");
+     assert!(tree.exists());
+     assert!(session.development_record("cleanup", &id).unwrap().is_none());
+     drop(fence);
+     service.tick_development().unwrap();
+     assert_eq!(session.development_record("cleanup", &id).unwrap().unwrap()["status"], "retired");
+     assert_eq!(session.development_record("workflow", &key).unwrap().unwrap(), work);
+ }
  #[test]fn ordinary_resource_retirement_preserves_git_objects_and_unknown_files(){
  let(_d,service,mut w)=super::coordinator_recovery_tests::fixture();let s=&service.session;w["policy"]["project_workflow"]=json!({"retention":"retire-clean-owned","generated_outputs":["target"]});let key=w["work_id"].as_str().unwrap();let tree=worktree_path(s,key,"temporary").unwrap();let branch=format!("{}/temporary",w["branch_namespace"].as_str().unwrap());let base=w["head"].as_str().unwrap();ensure_tree(s,&tree,&branch,base).unwrap();
  let excluded=PathBuf::from(git(&tree,&["rev-parse","--path-format=absolute","--git-path","info/exclude"]).unwrap());fs::write(excluded,"target/\n").unwrap();
@@ -5099,6 +5123,10 @@ mod convergence_tests {
  // A subsequent authorized build can reuse/overwrite its own known products.
  let again=op_dir(s,key,"owned-output-second-check");crate::project_resources::begin_generated(&tree,&w["policy"],&again,&previous).unwrap();fs::write(tree.join("target/debug/program"),"rebuilt known output").unwrap();let generated=crate::project_resources::finish_generated(&tree,&w["policy"],&again).unwrap();
  let unit=json!({"unit_id":"owned-temporary","work_id":key,"request_id":w["request_id"],"name":"temporary","status":"superseded","role":"implementation","worktree":tree,"branch":branch,"resource_owned":true,"resource_intent":{"path":tree,"branch":branch},"generated_resources":generated,"retirement":{"proof":{"source":"saved first revision before reservation"}},"recovery":null});s.development_save("unit","owned-temporary",&unit,"fixture").unwrap();
+ let git_lock = FileLock::exclusive(&s.workflow.state.join("development-git.lock")).unwrap();
+ crate::project_resources::retire(s,&w).expect("worker cleanup should defer while Git is busy");
+ assert!(s.development_record("cleanup","owned-temporary").unwrap().is_none());
+ drop(git_lock);
  assert!(!crate::project_resources::valid_output_path("target/*"));assert!(!crate::project_resources::valid_output_path("node_modules"));assert!(!crate::project_resources::valid_output_path("../outside"));
  let mut no_outputs=w.clone();no_outputs["policy"]["project_workflow"]["generated_outputs"]=json!([]);crate::project_resources::retire(s,&no_outputs).unwrap();assert!(tree.join("target/debug/program").exists());
  fs::write(tree.join("untracked.txt"),"preserve this").unwrap();crate::project_resources::retire(s,&w).unwrap();assert_eq!(s.development_record("cleanup","owned-temporary").unwrap().unwrap()["status"],"retained");assert!(tree.join("untracked.txt").exists());assert!(!tree.join("target/debug/program").exists());assert!(tree.join("target/preexisting").exists());assert_eq!(fs::read_to_string(tree.join("target/changed-after")).unwrap(),"user replacement");assert!(tree.join("target/unknown-after").exists());

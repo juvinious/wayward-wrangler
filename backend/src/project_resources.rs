@@ -14,6 +14,12 @@ use std::{
 fn t<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
     v[k].as_str().ok_or_else(|| format!("Missing resource {k}"))
 }
+fn cleanup_locks(state: &Path) -> Result<Option<(FileLock, FileLock)>, String> {
+    let Some(fence) = FileLock::try_exclusive(&state.join("supervision/fence.lock"))? else {
+        return Ok(None);
+    };
+    Ok(FileLock::try_exclusive(&state.join("development-git.lock"))?.map(|git| (fence, git)))
+}
 pub fn retire(s: &Session, w: &Value) -> Result<(), String> {
     if w["policy"]["project_workflow"]["retention"] != "retire-clean-owned"
         || s.phase()?["phase"] != "running"
@@ -83,8 +89,7 @@ pub fn retire(s: &Session, w: &Value) -> Result<(), String> {
         if !settled && u["retirement"]["proof"].is_null() {
             continue;
         }
-        let _fence = FileLock::exclusive(&s.workflow.state.join("supervision/fence.lock"))?;
-        let _gate = FileLock::exclusive(&s.workflow.state.join("development-git.lock"))?;
+        let Some(_locks) = cleanup_locks(&s.workflow.state)? else { return Ok(()) };
         let mut record=old.unwrap_or(json!({"work_id":w["work_id"],"request_id":w["request_id"],"unit_id":id,"path":path,"branch":branch,"status":"checking"}));
         if record["status"] != "intent" {
             if !path.exists() {
@@ -180,8 +185,7 @@ fn retire_governing(s: &Session, w: &Value) -> Result<(), String> {
     let branch = t(w, "integration_branch")?;
     let path = Path::new(t(w, "integration_worktree")?);
     let head = t(w, "head")?;
-    let _fence = FileLock::exclusive(&s.workflow.state.join("supervision/fence.lock"))?;
-    let _git = FileLock::exclusive(&s.workflow.state.join("development-git.lock"))?;
+    let Some(_locks) = cleanup_locks(&s.workflow.state)? else { return Ok(()) };
     let mut record=previous.unwrap_or(json!({"work_id":w["work_id"],"request_id":w["request_id"],"path":path,"branch":branch,"head":head,"status":"checking"}));
     if let Some(owner) = crate::project_workflow::target_checkout(&s.project, branch)? {
         if owner != path {

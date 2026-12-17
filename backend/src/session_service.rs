@@ -1860,6 +1860,48 @@ mod tests {
     }
 
     #[test]
+    fn reattached_idle_service_clears_previous_scheduler_warning() {
+        let root = TempDir::new().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let state = project.join(".waywr/state");
+        let key = "a".repeat(32);
+        let socket = root.path().join("runtime/project.sock");
+        let binary = std::env::current_exe().unwrap();
+        let config = || Config {
+            project: project.clone(), state: state.clone(), key: key.clone(), release: "isolated-rust".into(),
+            ipc: socket.clone(), herdr_socket: root.path().join("no-herdr.sock"),
+            runner: binary.clone(), frontend: binary.clone(),
+        };
+        let previous = Service::new(config()).unwrap();
+        previous.publish_owner().unwrap();
+        previous.session.service_attention(Some("previous scheduler fault"), 2).unwrap();
+        previous.writer.shutdown().unwrap();
+        drop(previous);
+
+        let service = Arc::new(Service::new(config()).unwrap());
+        let owner = thread::spawn(move || service.serve());
+        let mut peer = connected(&socket, &key);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let snapshot = loop {
+            send(&mut peer, &frame("snapshot", "status", json!({}))).unwrap();
+            let reply = read_frame(&mut peer).unwrap().unwrap();
+            assert_eq!(reply["kind"], "snapshot");
+            if reply["body"]["service_attention"].is_null() || std::time::Instant::now() >= deadline {
+                break reply["body"].clone();
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        send(&mut peer, &frame("command", "stop", json!({"command_id":"stop","action":"stop_session",
+            "expected_state_revision":snapshot["state_revision"],"payload":{}}))).unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap().unwrap()["body"]["status"], "accepted");
+        drop(peer);
+        owner.join().unwrap().unwrap();
+        assert!(snapshot["service_attention"].is_null(), "reattached idle service still reports recovery");
+        assert_eq!(snapshot["tasks"], json!([]));
+    }
+
+    #[test]
     fn unexpected_scheduler_fault_stops_after_three_and_keeps_ipc_state_readable(){
         let root=TempDir::new().unwrap();
         let project=root.path().join("project");fs::create_dir_all(&project).unwrap();
@@ -1900,6 +1942,8 @@ impl Service {
     }
     async fn schedule_async(self:Arc<Self>){
         let mut failures=0u8;
+        // An earlier owner may have stopped between recording a fault and its next healthy tick.
+        let mut clear_attention_on_success = true;
         while !self.shutting_down.load(Ordering::SeqCst){
             let service=self.clone();
             if !self.state_at_registered_path(){time::sleep(Duration::from_millis(250)).await;continue;}
@@ -1907,11 +1951,16 @@ impl Service {
                 .unwrap_or_else(|error|Err(format!("Project scheduler task failed: {error}")));
             match result{
                 Ok(())=>{
-                    if failures>0{let service=self.clone();let _=tokio::task::spawn_blocking(move||service.session.service_attention(None,0)).await;}
+                    if clear_attention_on_success {
+                        let service = self.clone();
+                        let cleared = tokio::task::spawn_blocking(move || service.session.service_attention(None, 0)).await;
+                        clear_attention_on_success = !matches!(cleared, Ok(Ok(())));
+                    }
                     failures=0;
                 }
                 Err(error)=>{
                     if !self.state_at_registered_path(){continue;}
+                    clear_attention_on_success = true;
                     failures=failures.saturating_add(1).min(3);
                     let service=self.clone();
                     let _=tokio::task::spawn_blocking(move||{

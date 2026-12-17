@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Reopening a finished project clears stale recovery warnings after a healthy service check. Background cleanup waits while the project is busy.
+
 - An open Waywr TUI rings the terminal bell when work is delivered.
 
 - The coordinator keeps the text of unresolved review findings when a saved review has no linked commit.
