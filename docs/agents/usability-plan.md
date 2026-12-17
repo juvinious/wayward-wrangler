@@ -47,6 +47,30 @@ delivery on a live follow-up, and checked Simple, Advanced and `/status`.
 The [larger application trial](../roadmap.md#coordination-through-a-substantial-application)
 follows separately. Its live provider run needs operator authorization.
 
+## Next coordination work before delegated QA
+
+Make the effective call boundary visible when saving roles or profiles. A saved
+worker default can affect the next eligible reservation. An active coordinator
+switches at a settled turn boundary. Show whether a current request pins a
+different profile or needs a policy change, and offer the applicable action
+from that screen.
+
+The first proposed recovery slice is a rate-limited coordinator on the shared
+runtime. Today its post-send error can lose the refusal classification before
+the scheduler sees it. Drive the real runtime against a local test endpoint:
+one explicit refusal with a retry time, one already approved fallback, and one
+in-flight worker. Verify that the next coordinator decision uses the same scope
+and current worker results, the worker runs once, and detach/reopen preserves
+the wait or switch. A dropped connection must not authorize automatic replay.
+
+Then cover exhausted quota, missing credentials and context overflow separately.
+Show a retry time only when known; offer an authorized model switch or sign-in
+as appropriate. For a confirmed oversized input, rebuild the next call from
+mandatory request state and paged evidence. If the minimum packet cannot fit,
+explain the constraint and offer a suitable approved model. Verify output
+truncation separately: partial decisions cannot start work. These are proposed
+behaviors; delegated QA follows this work.
+
 ## Workflow recovery checkpoint
 
 The operator confirmed the live task recovered and completed after its request

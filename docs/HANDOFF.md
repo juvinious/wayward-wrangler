@@ -33,5 +33,6 @@ after an Ubuntu mirror 404. Local bootstrap checks passed. Hosted validation
 requires the next push.
 
 Next: prepare the local version bump and release notes using the [release guide](releases.md).
+Before delegated QA, address [when profile changes take effect and how coordinator calls recover](agents/usability-plan.md#next-coordination-work-before-delegated-qa).
 The [larger application trial](roadmap.md#coordination-through-a-substantial-application)
 remains a later milestone.
