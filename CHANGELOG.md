@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Replace a default profile in F3 and save once. Newly added profiles can take over its roles immediately in the draft.
+
 - When an assignment needs provider sign-in, Waywr pauses the request and opens a choice in F9. Sign in to retry or continue with an approved fallback.
 
 - New projects deliver to `waywr-work` by default. Choose a starting revision at setup and use `/deliverable` to merge, rebase or retire the working branch locally.

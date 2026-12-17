@@ -81,8 +81,9 @@ F3, section1 Profiles:
 - `+` duplicates a profile. To remove one, select it with ←/→ in Profiles,
   press Delete, then S to save. To undo all draft changes before saving, press L.
   Removal also clears that profile from role allowed lists and fallback lists.
-  The project needs one profile. If the selected profile is a default, choose
-  its replacement in section 2 Roles first. Review any task overrides or
+  Keep at least one profile. When you delete a default, the only other profile
+  takes over its defaults. If several remain, choose the replacement. Profiles
+  added in the same draft are available immediately. Review any task overrides or
   request policies that explicitly pin the profile before removing it.
 - Sections2–6 retain role defaults/allowed profiles,
   fallback, coordinator switching, unreserved task overrides and policy amendments.

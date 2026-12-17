@@ -1,5 +1,10 @@
 # Waywr handoff
 
+F3 Profiles supports adding a profile and removing the old default in one draft.
+The sole remaining profile takes over its defaults, or the user picks among
+several. Focused TUI and service tests cover one-save persistence and undo.
+[Profile controls](provider-selection.md#runtime-and-model-selection)
+
 New projects default to `waywr-work` and offer local branch actions through `/deliverable`. Disposable Git tests exercise divergence, conflict, merge messages and branch retirement. See [local deliveries](ordinary-project-workflow.md#manage-a-local-delivery).
 
 Missing assignment credentials now pause new dispatch for that request. F9
