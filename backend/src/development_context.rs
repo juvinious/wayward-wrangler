@@ -455,19 +455,31 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
         .unwrap_or(json!([]));
     if packet["operation_kind"] == "development-coordinator" {
         packet["workflow"] = compact_workflow(&w)?;
-        packet["units"] = json!(
-            all.iter()
-                .map(compact_unit)
-                .collect::<Result<Vec<_>, _>>()?
-        );
-    }
-    if packet["operation_kind"]=="development-coordinator"{for (i,u) in all.iter().enumerate(){if u["role"]=="review"{
-        packet["units"][i]["effective_requires_changes"]=json!(crate::review_findings::effective_requires_changes(u,&all));
-        packet["units"][i]["unresolved_findings"]=json!(crate::review_findings::effective_blocking_findings(u,&all).iter().map(|f|f["text"].clone()).collect::<Vec<_>>());
-        if let Some(ledger)=packet["units"][i].as_object_mut().unwrap().remove("finding_ledger") {
-            packet["units"][i]["original_findings_reference"]=json!({"sha256":hash(&ledger)?,"evidence_id":format!("unit:{}",u["unit_id"].as_str().unwrap_or("")),"label":"Original ledger retained; unresolved_findings applies validated linked dispositions"});
+        let mut summaries = Vec::with_capacity(all.len());
+        for unit in &all {
+            let mut summary = compact_unit(unit)?;
+            if unit["role"] == "review" {
+                if let Some(findings) = crate::review_findings::attributed_blocking_findings(unit, &all) {
+                    summary["effective_requires_changes"] = json!(!findings.is_empty());
+                    summary["unresolved_findings"] = json!(findings.iter().map(|f| &f["text"]).collect::<Vec<_>>());
+                } else {
+                    summary["effective_requires_changes"] = json!(unit["review"]["requires_changes"] != false);
+                    if summary["unresolved_findings"].is_null() {
+                        summary["unresolved_findings"] = json!([]);
+                    }
+                }
+                if let Some(ledger) = summary.as_object_mut().unwrap().remove("finding_ledger") {
+                    summary["original_findings_reference"] = json!({
+                        "sha256": hash(&ledger)?,
+                        "evidence_id": summary["source_record"]["evidence_id"],
+                        "label": "Original ledger retained; unresolved_findings applies validated linked dispositions"
+                    });
+                }
+            }
+            summaries.push(summary);
         }
-    }}}
+        packet["units"] = Value::Array(summaries);
+    }
     if packet["assignment"].is_object() {
         let assignment = packet["assignment"].clone();
         packet["assignment"] = compact_unit(&assignment)?;

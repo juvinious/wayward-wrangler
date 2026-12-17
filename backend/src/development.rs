@@ -3305,6 +3305,24 @@ mod tests {
     }
 
     #[test]
+    fn coordinator_keeps_open_review_notes_without_a_linked_commit() {
+        let (_root, service, work) = fixture();
+        let s = &service.session;
+        let unit = json!({
+            "unit_id": "pending-review", "work_id": work["work_id"], "role": "review",
+            "status": "reviewed", "review": {"requires_changes": true, "findings": ["Fix incorrect total"]},
+            "evidence_context": {"unresolved_findings": ["Verify rounding"]}
+        });
+        s.development_save("unit", "pending-review", &unit, "fixture.review").unwrap();
+        let mut packet = context_packet(s, &work);
+        let dir = op_dir(s, work["work_id"].as_str().unwrap(), "open-review-notes");
+        crate::development_context::prepare(s, &dir, &mut packet).unwrap();
+        let review = &packet["units"][0];
+        assert_eq!(review["effective_requires_changes"], true);
+        assert_eq!(review["unresolved_findings"], json!(["Fix incorrect total", "Verify rounding"]));
+        assert_eq!(s.development_record("unit", "pending-review").unwrap(), Some(unit));
+    }
+    #[test]
     fn context_compaction_preserves_authority_findings_and_accepts_required_input_above_96k() {
         let (_d,service,mut w)=fixture();let s=&service.session;
         w["last_coordinator_result"]=json!({"repeated":"old result".repeat(30000)});
@@ -3371,7 +3389,10 @@ mod tests {
         let next=s.conversation_next_queued().unwrap().unwrap();let mut profile=profile(s).unwrap();profile["profile"]=json!("development-profiles-v1");profile["context_bytes"]=json!(98304);
         let mut packet=s.scope_packet(&next,&profile,&json!(hash(&profile).unwrap())).unwrap();let turn=next["turn_id"].as_str().unwrap();
         let dir=s.workflow.state.join("session/coordinator").join(turn).join("call-v1");crate::development_context::prepare(s,&dir,&mut packet).unwrap();
-        let root=s.workflow.state.join("session/conversation").join(turn);write(&root.join("packet.json"),&packet,true).unwrap();let digest=hash(&packet).unwrap();assert_eq!(s.conversation_reserve(turn,&packet,"conversation").unwrap()["status"],"accepted");
+        let digest = hash(&packet).unwrap();
+        let saved = s.workflow.state.join("session/conversation").join(turn).join("packets");
+        write(&saved.join(format!("{digest}.json")), &packet, true).unwrap();
+        assert_eq!(s.conversation_reserve(turn,&packet,"conversation").unwrap()["status"],"accepted");
         let approvals:i64=s.workflow.connection().unwrap().query_row("SELECT count(*) FROM task_scope_decisions",[],|r|r.get(0)).unwrap();
         let result=json!({"schema_version":3,"assistant_text":"Reading the exact saved workflow before answering","evidence_refs":[],"action":{"kind":"retrieve_evidence","payload":{"requests":[{"evidence_id":"workflow","path":"","cursor":""}]}}});
         assert_eq!(s.conversation_apply(turn,&digest,&result).unwrap()["status"],"accepted");assert_eq!(s.conversation_apply(turn,&digest,&result).unwrap()["replayed"],true);
@@ -3731,7 +3752,25 @@ mod tests {
         assert_eq!(packet["selected_context"]["scope"]["base"],work["scope_base"]);assert_eq!(packet["request_context"]["workflows"][0]["work_id"],work["work_id"]);
         let mut large=packet.clone();large["message"]=json!("Unicode 日本語 ".repeat(4000));let mandatory=large["selected_context"].clone();let text=large["message"].clone();let inputs=json!({"request_context":{"work_id":work["work_id"],"workflows":[{"large":"x".repeat(120000)}],"history":[],"units":[],"knowledge":[]},"project_context":{"documents":[{"text":"x".repeat(120000)}],"tracked_files":[]}});
         fit_discussion_context(&mut large,&inputs).unwrap();assert_eq!(large["message"],text);assert_eq!(large["selected_context"],mandatory);assert!(crate::codec::canonical(&large).unwrap().len()<=crate::native_contract::PACKET_LIMIT);assert_eq!(large["request_context"]["available_counts"]["workflows"],1);assert!(large["request_context"]["workflows"].as_array().unwrap().is_empty());
-        let turn=next["turn_id"].as_str().unwrap();let mut wrong=packet.clone();wrong["project_key"]=json!("wrong-project");assert!(s.conversation_reserve(turn,&wrong,"conversation").unwrap()["message"].as_str().unwrap().contains("different project"));wrong=packet.clone();wrong["turn_id"]=json!("wrong-turn");assert!(s.conversation_reserve(turn,&wrong,"conversation").unwrap()["message"].as_str().unwrap().contains("different turn"));wrong=packet;wrong["extra"]=json!("x".repeat(100000));assert!(s.conversation_reserve(turn,&wrong,"conversation").unwrap()["message"].as_str().unwrap().contains("exceeding the 98304-byte"));assert!(s.chat_reserved().unwrap().is_none());
+        let turn = next["turn_id"].as_str().unwrap();
+        for (field, reason) in [("project_key", "different project"), ("turn_id", "different turn")] {
+            let mut wrong = packet.clone();
+            wrong[field] = json!("wrong");
+            let rejected = s.conversation_reserve(turn, &wrong, "conversation").unwrap();
+            assert_eq!(rejected["code"], "invalid_packet");
+            assert!(rejected["message"].as_str().unwrap().contains(reason));
+        }
+        let mut oversized = packet.clone();
+        let limit = crate::development_context::MEMORY_LIMIT;
+        oversized["extra"] = json!("x".repeat(limit));
+        let rejected = s.conversation_reserve(turn, &oversized, "conversation").unwrap();
+        assert_eq!(rejected["code"], "invalid_packet");
+        assert!(rejected["message"].as_str().unwrap().contains(&format!("{limit}-byte")));
+        assert!(s.chat_reserved().unwrap().is_none());
+
+        let mut required = packet;
+        required["evidence_pages"] = json!([{"data": "x".repeat(crate::native_contract::PACKET_LIMIT + 1)}]);
+        assert_eq!(s.conversation_reserve(turn, &required, "conversation").unwrap()["status"], "accepted");
     }
     #[test]
     fn live_planning_is_project_neutral_and_question_reply_preserves_authority() {
@@ -4189,8 +4228,9 @@ exit 1
         assert_eq!(requests.len(), 1);
         let p = Path::new(requests[0]["log_path"].as_str().unwrap());
         let first = fs::read_to_string(p).unwrap();
-        assert!(first.contains("Socket example"));
-        assert!(first.contains("Proposal for review"));
+        assert!(first.contains("Fixture request, no native execution"));
+        assert!(first.contains("scope.proposed"));
+        assert!(first.contains(w["scope_base"]["sha256"].as_str().unwrap()));
         assert!(first.contains("development.authorized"));
         let mut v = json!({"work_id":w["work_id"],"request_id":w["request_id"],"correction":"Prior claim superseded; checks still pending","attempt_id":"replacement"});
         s.development_save("note", "correction", &v, "development.correction")
@@ -4203,9 +4243,14 @@ exit 1
         s.development_save("note", "correction", &v, "development.reassignment")
             .unwrap();
         request_history::project(s).unwrap();
-        let a = fs::read(p).unwrap();
-        request_history::project(s).unwrap();
-        assert_eq!(fs::read(p).unwrap(), a);
+        let before_restart = fs::read(p).unwrap();
+        let project = s.project.clone();
+        let state = s.workflow.state.clone();
+        let key = s.key.clone();
+        drop(service);
+        let reopened = Session::open(&project, &state, &key, "history-reopen").unwrap();
+        request_history::project(&reopened).unwrap();
+        assert_eq!(fs::read(p).unwrap(), before_restart);
         assert!(p.starts_with(d.path()));
         assert!(p.with_extension("summary.md").exists());
     }

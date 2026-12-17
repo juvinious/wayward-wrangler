@@ -1,5 +1,11 @@
 # Waywr handoff
 
+Coordinator context retains unlinked review notes and applies validated
+dispositions to findings with known commit identities. The five earlier
+context/history failures and the new review-note regression pass locally.
+PR CI now includes them. The checks use isolated state and saved provider
+responses.
+
 The paired TUI reopened a disposable project after two same-filesystem moves,
 including a different parent. Its draft, dirty worktree and history survived
 and both old paths stayed absent. Late writes and missing-database reconnects
@@ -18,5 +24,7 @@ PR and release builder setup now retries package downloads with refreshed indexe
 after an Ubuntu mirror 404. Local bootstrap checks passed. Hosted validation
 requires the next push.
 
-Next is the [larger application trial](roadmap.md#coordination-through-a-substantial-application).
-Earlier context/history test failures remain outside this checkpoint.
+Next: use the WIP launcher for an ordinary Simple-view follow-up. Review and
+revise the plan, approve, check delegation, detach/reopen and verify delivery.
+Release preparation follows that check. The [larger application trial](roadmap.md#coordination-through-a-substantial-application)
+remains a later milestone.

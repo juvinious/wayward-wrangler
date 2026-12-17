@@ -84,6 +84,12 @@ jobs:
           cargo test --locked -p waywr-backend --lib provider_preflight_tests
           cargo test --locked -p waywr-backend --lib coordinator_runtime_progress
           cargo test --locked -p waywr-backend --lib oversize_response
+      - name: Coordinator context, history and provider migration
+        run: |
+          cargo test --locked -p waywr-backend --lib -- \
+            context_compaction_preserves_authority coordinator_keeps_open_review_notes \
+            context_discussion_retrieval_continues final_context_fitting_preserves \
+            request_history_links_scope provider_migration_preserves_records
       - name: Build installable bundle
         run: scripts/package-release.sh v0.0.0-ci.${GITHUB_SHA} /tmp/waywr-artifacts
       - name: Real archive installation and idle TUI startup

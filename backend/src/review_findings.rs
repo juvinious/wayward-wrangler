@@ -302,7 +302,9 @@ pub fn apply(result: &Value, packet: &Value) -> Result<Value, String> {
 }
 /// Clarification overlays are read-only. Earlier reviews/events and accepted work
 /// are not edited; only this still-current acceptance decision consumes the links.
-pub fn effective_blocking_findings(review: &Value, all: &[Value]) -> Vec<Value> {
+/// None means the saved review has no attributable ledger. Its original notes
+/// still apply, but cannot be cleared by a later commit-specific disposition.
+pub(crate) fn attributed_blocking_findings(review: &Value, all: &[Value]) -> Option<Vec<Value>> {
     let derived;
     let ledger = if let Some(ledger) = review["finding_ledger"].as_array() {
         ledger
@@ -310,11 +312,11 @@ pub fn effective_blocking_findings(review: &Value, all: &[Value]) -> Vec<Value> 
         let packet = json!({"requirement_generation":review["requirement_generation"],"execution":{"selection":review["selection"]},"review_targets":review["review"]["reviewed_commits"].as_array().map(|a|a.iter().map(|c|json!({"result_commit":c})).collect::<Vec<_>>())});
         derived = prior(review, &packet).unwrap_or_default();
         if derived.is_empty() {
-            return vec![];
+            return None;
         }
         &derived
     };
-    ledger
+    Some(ledger
         .iter()
         .filter(|f| f["disposition"] == "blocking")
         .filter(|f| {
@@ -340,14 +342,14 @@ pub fn effective_blocking_findings(review: &Value, all: &[Value]) -> Vec<Value> 
                         })
             })
         })
-        .cloned().collect()
+        .cloned().collect())
+}
+pub fn effective_blocking_findings(review: &Value, all: &[Value]) -> Vec<Value> {
+    attributed_blocking_findings(review, all).unwrap_or_default()
 }
 pub fn effective_requires_changes(review:&Value,all:&[Value])->bool{
-    if review["finding_ledger"].as_array().is_none() {
-        let packet=json!({"requirement_generation":review["requirement_generation"],"execution":{"selection":review["selection"]},"review_targets":review["review"]["reviewed_commits"].as_array().map(|a|a.iter().map(|c|json!({"result_commit":c})).collect::<Vec<_>>())});
-        if prior(review,&packet).unwrap_or_default().is_empty(){return review["review"]["requires_changes"]!=false;}
-    }
-    !effective_blocking_findings(review,all).is_empty()
+    attributed_blocking_findings(review, all)
+        .map_or_else(|| review["review"]["requires_changes"] != false, |findings| !findings.is_empty())
 }
 pub fn require_clear(unit: &Value, all: &[Value]) -> Result<(), String> {
     // Old retained acceptance keeps its semantics until a new finding contract

@@ -1941,11 +1941,16 @@ mod migration_tests {
         let legacy = json!({"schema_version":1,"profile":"codex-development-v1","provider":"codex","mode":"native","binary":"/missing/preserved-codex","model":"gpt-6.1-sol","effort":"medium","concurrency":2,"fallback":[],"dependency_network":true,"main_policy":"checked-fast-forward"});
         write(&project.join(".waywr/coordinator.json"), &legacy, true).unwrap();
         std::fs::write(project.join(".waywr/project.toml"),format!("schema_version = 2\nproject_key = \"{key}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 5\n")).unwrap();
-        let original = Session::open(project, &state, &key, "fixture-state8").unwrap();
+        // Seed the persisted schema-8 input directly. Opening it as a new
+        // session would ask today's runtime to initialize the retired provider.
+        let original = crate::workflow_store::Store::open(&state).unwrap();
+        let db = original.connection().unwrap();
+        db.execute_batch("CREATE TABLE development_records(kind TEXT NOT NULL,id TEXT NOT NULL,
+            work_id TEXT,record_json TEXT NOT NULL,PRIMARY KEY(kind,id))").unwrap();
         let row = json!({"work_id":"retained-request","status":"delivered","authorization":{"command_id":"historical-fixture-only"},"policy":{"provider":"codex"},"scope_base":{"revision":1},"head":"recorded"});
-        original
-            .development_save("workflow", "retained-request", &row, "fixture")
-            .unwrap();
+        db.execute("INSERT INTO development_records VALUES('workflow','retained-request','retained-request',?1)",
+            [row.to_string()]).unwrap();
+        drop(db);
         let history = project.join(".waywr/history/fixture.log");
         std::fs::create_dir_all(history.parent().unwrap()).unwrap();
         std::fs::write(&history, "Exact retained fixture history\n").unwrap();
@@ -1981,6 +1986,14 @@ mod migration_tests {
         let before =
             crate::development::git(project, &["worktree", "list", "--porcelain"]).unwrap();
         let head = crate::development::git(project, &["rev-parse", "HEAD"]).unwrap();
+        let profile_path = project.join(".waywr/coordinator.json");
+        assert!(migrate_project(project, &state, &key).unwrap_err().contains("retired"));
+        assert_eq!(read(&profile_path).unwrap(), legacy);
+        assert_eq!(read(&state.join("state-contract.json")).unwrap(), contract);
+        assert!(!project.join(".waywr/provider-migration.json").exists());
+
+        let supported = recovery_tests::prefs();
+        write(&profile_path, &supported, false).unwrap();
         assert!(migrate_project(project, &state, &key).unwrap());
         assert!(!migrate_project(project, &state, &key).unwrap());
         let imported = Session::open(project, &state, &key, "fixture-state9").unwrap();
@@ -2004,7 +2017,7 @@ mod migration_tests {
             head
         );
         let (p, _) = preferences(&imported).unwrap();
-        assert_eq!(p.profiles["codex"].binary, "/missing/preserved-codex");
+        assert_eq!(read(&profile_path).unwrap(), supported);
         for role in ROLES {
             assert_eq!(p.role_allowed(role), vec!["codex"]);
             assert!(p.fallback[role].is_empty());

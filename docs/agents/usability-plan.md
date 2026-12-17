@@ -42,8 +42,10 @@ cover named-profile selection, mixed worker/reviewer packets, live project limit
 and ceilings retained in approved requests. Simple plan review shows the team
 and F6 shows reserved assignment models.
 
-The next milestone is the [larger application trial](../roadmap.md#coordination-through-a-substantial-application).
-The live provider run still needs operator authorization.
+Before this branch ships, verify the Simple-view follow-up in ordinary use:
+revise and approve a plan, observe delegation, detach, reopen and confirm delivery.
+The [larger application trial](../roadmap.md#coordination-through-a-substantial-application)
+follows separately. Its live provider run needs operator authorization.
 
 ## Workflow recovery checkpoint
 

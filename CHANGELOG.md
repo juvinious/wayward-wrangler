@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- The coordinator keeps the text of unresolved review findings when a saved review has no linked commit.
+
 - Moving an idle project keeps unsent drafts in the moved folder. Late client and service writes no longer recreate its former directory.
 
 - Use `/roles` to mix coordinator, worker and reviewer profiles and set **Max workers**. The default is two. Simple plan review shows the team and limit, and F6 shows the models used on assignments.
