@@ -1,16 +1,9 @@
 # Waywr handoff
 
-Reattach after delivery: the replacement service clears an inherited scheduler
-warning on its first healthy pass. Cleanup defers when the project or Git lock
-is held. Isolated service IPC and worktree tests covered stale recovery, resumed
-cleanup and a genuine scheduler fault. Live reattach with this fix is unverified.
-
 The operator verified a live follow-up through revision, approval, delegation,
 detach, reopen and final delivery, and checked Simple, Advanced and `/status`.
-An open TUI now rings on new delivery. A PTY test observed one bell per new
-delivery, including a retained delivery received on reconnect. Worker progress
-and startup history stayed quiet. Audible or visual presentation depends on
-the operator’s terminal settings.
+They report that reattach now works and confirmed the delivery bell. Isolated
+service tests also covered deferred cleanup and a genuine scheduler fault.
 
 Coordinator context retains unlinked review notes and applies validated
 dispositions to findings with known commit identities. The five earlier
@@ -37,6 +30,6 @@ PR and release builder setup now retries package downloads with refreshed indexe
 after an Ubuntu mirror 404. Local bootstrap checks passed. Hosted validation
 requires the next push.
 
-Next: prepare the release.
+Next: prepare the local version bump and release notes using the [release guide](releases.md).
 The [larger application trial](roadmap.md#coordination-through-a-substantial-application)
 remains a later milestone.
