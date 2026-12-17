@@ -1178,8 +1178,9 @@ pub fn advance_switch(s: &Session) -> Result<(), String> {
     tx.execute("UPDATE conversation_turns SET binding_generation=?1 WHERE status='queued' AND project_key=?2",params![generation+1,s.key]).map_err(|e|e.to_string())?;
     let changed = current(s)?["profile_sha256"] != target["profile_sha256"];
     put(&tx, "provider_coordinator", &target)?;
-    if changed {
-        tx.execute("UPDATE development_records SET record_json=json_set(record_json,'$.retry_at',0) WHERE kind='chat-capacity' AND id IN (SELECT turn_id FROM conversation_turns WHERE status='queued')",[]).map_err(|e|e.to_string())?;
+    let explicit = target["source"]=="explicit human coordinator switch";
+    if changed || explicit {
+        tx.execute("UPDATE development_records SET record_json=json_set(record_json,'$.retry_at',0) WHERE kind='chat-capacity' AND (?1 OR json_extract(record_json,'$.refusal.refusal_kind')='quota') AND id IN (SELECT turn_id FROM conversation_turns WHERE status='queued')",[changed]).map_err(|e|e.to_string())?;
     }
 
     // Replacement can recover known configuration/policy blocks, never substantive questions.
@@ -1189,7 +1190,7 @@ pub fn advance_switch(s: &Session) -> Result<(), String> {
             &policy,"coordinator",target["profile_sha256"].as_str().unwrap_or(""),&target["profile"])){
             continue; // An excluded request neither resumes nor changes on a discussion switch.
         }
-        if changed
+        if (changed || explicit && work["capacity_refusal"]["refusal_kind"]=="quota")
             && work["capacity_refusal"].is_object()
             && work["pending"].is_null()
             && !matches!(work["status"].as_str(), Some("delivered" | "cancelled"))
@@ -1387,6 +1388,7 @@ pub fn fallback_choice(
         return Ok(None);
     };
     let approved = policy["fallback"][role].as_array();
+    let previous_hash=previous["profile_sha256"].as_str();
     let continuing = previous["source"] == "settled capacity fallback";
     let previous = previous["profile_id"].as_str().unwrap_or("");
     let offset = if continuing {
@@ -1410,7 +1412,7 @@ pub fn fallback_choice(
             "explicit settled capacity fallback",
         ) {
             // A task pin may intentionally resolve back to its pin; it is not an alternative.
-            if selected["profile_id"] == *candidate {
+            if selected["profile_id"] == *candidate && previous_hash.is_none_or(|h|selected["profile_sha256"]!=h) {
                 return Ok(Some(candidate.clone()));
             }
         }
@@ -1461,10 +1463,10 @@ pub fn capacity_switch(
     Ok(true)
 }
 /// Requeue a positively settled discussion attempt, retaining immutable packet/receipt in its call revision.
-pub fn requeue_capacity(s: &Session, turn: &str, proof: &Value) -> Result<(), String> {
+pub fn requeue_capacity(s: &Session, turn: &str, proof: &Value, record: &Value) -> Result<(), String> {
     if let Some(w) = &s.workflow.writer {
-        let (t, p) = (turn.to_owned(), proof.clone());
-        return w.call(move |s| requeue_capacity(s, &t, &p));
+        let (t, p, r) = (turn.to_owned(), proof.clone(), record.clone());
+        return w.call(move |s| requeue_capacity(s, &t, &p, &r));
     }
     if proof["category"] != "capacity"
         || proof["known_completion"] != true
@@ -1474,7 +1476,9 @@ pub fn requeue_capacity(s: &Session, turn: &str, proof: &Value) -> Result<(), St
     }
     let mut c = s.workflow.connection()?;
     let tx = c.transaction().map_err(|e| e.to_string())?;
-    tx.execute("UPDATE conversation_turns SET status='queued',packet_sha256=NULL,context_sha256=NULL,budget_bucket=NULL WHERE turn_id=?1 AND status='reserved'",[turn]).map_err(|e|e.to_string())?;
+    let changed = tx.execute("UPDATE conversation_turns SET status='queued',packet_sha256=NULL,context_sha256=NULL,budget_bucket=NULL WHERE turn_id=?1 AND status='reserved' AND packet_sha256=?2",params![turn,record["receipt"]["packet_sha256"].as_str()]).map_err(|e|e.to_string())?;
+    if changed != 1 { return Err("Capacity refusal differs from the reserved turn".into()); }
+    crate::development::save(&s.project,&tx,"chat-capacity",turn,record)?;
     event(
         &tx,
         "providers.capacity_requeued",
@@ -1581,6 +1585,31 @@ pub(crate) mod recovery_tests {
         assert_eq!(s.development_record("workflow","old-request").unwrap().unwrap(),work,"Changing the discussion model must not resume or rewrite excluded work");
         assert!(execution(&s,"coordinator",&Value::Null,None,&work["policy"],"old request").unwrap_err().contains("approved provider policy"));
         assert!(execution(&s,"coordinator",&Value::Null,None,&discussion_policy(&s).unwrap(),"new discussion").is_ok());
+    }
+    #[test]
+    fn coordinator_continuity_quota_preserves_the_message_until_explicit_same_model_retry() {
+        let (_root,s)=fixture();
+        let sent=s.conversation_submit(&json!({"command_id":"quota-message","action":"submit_message","payload":{"text":"Retain this request","subject_id":"discussion"}})).unwrap();
+        let id=sent["turn_id"].as_str().unwrap();
+        let profile=effective(&s).unwrap();
+        let packet=s.scope_packet(&s.dialogue_next().unwrap().unwrap(),&profile,&json!(digest(&profile).unwrap())).unwrap();
+        assert_eq!(s.conversation_reserve(id,&packet,"conversation").unwrap()["status"],"accepted");
+        let proof=json!({"category":"capacity","known_completion":true,"settled":true,"capacity":{"refusal_kind":"quota"}});
+        let mut record=json!({"refusal":proof["capacity"],"retry_at":null,"next_attempt":2,"receipt":{"packet_sha256":"wrong"}});
+        assert!(requeue_capacity(&s,id,&proof,&record).is_err());
+        assert!(s.development_record("chat-capacity",id).unwrap().is_none());
+        record["receipt"]["packet_sha256"]=json!(digest(&packet).unwrap());
+        requeue_capacity(&s,id,&proof,&record).unwrap();
+        let reopened=Session::open_existing(&s.project,&s.workflow.state,&s.key,&s.release).unwrap();
+        assert!(reopened.development_chat_attempt(id).unwrap().is_none());
+        assert_eq!(reopened.dialogue_state().unwrap()["queue"][0]["provider_wait"]["refusal_kind"],"quota");
+        let mut command=switch_command("after_current_turn");
+        command["payload"]["expected_revision"]=json!(1);
+        command["payload"]["profile_id"]=json!("codex");
+        assert_eq!(super::command(&reopened,&command).unwrap()["status"],"accepted");
+        advance_switch(&reopened).unwrap();
+        assert!(reopened.development_chat_attempt(id).unwrap().unwrap().ends_with("call-v2"));
+        assert_eq!(reopened.dialogue_next().unwrap().unwrap()["text"],"Retain this request");
     }
     #[test]
     fn provider_switch_waits_restarts_and_applies_once_preserving_workers_and_questions() {

@@ -385,6 +385,24 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
                 history.finish()?, json!({}));
         }
     }
+    let minimal = packet["minimal_context"] == true;
+    let mut optional = false;
+    if discussion {
+        // These are the optional previews selected by fit_discussion_context.
+        // Keep current scope, conversation, workflow and unit summaries inline.
+        for (section, field) in [("request_context","history"), ("request_context","knowledge"),
+            ("project_context","documents"), ("project_context","tracked_files")] {
+            let preview = &packet[section][field];
+            if preview.as_array().is_some_and(|items| !items.is_empty()) {
+                if minimal {
+                    add(s,&mut entries,&format!("preview:{field}"),"record",field,preview,json!({}))?;
+                    packet[section][field]=json!([]);
+                } else {
+                    optional=true;
+                }
+            }
+        }
+    }
     if let Some(all) = packet["knowledge"].as_array() {
         for (i, k) in all.iter().enumerate() {
             add(
@@ -400,7 +418,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
         packet["knowledge"] = json!(
             all.iter()
                 .rev()
-                .take(2)
+                .take(if minimal { 0 } else { 2 })
                 .map(crate::development::discussion_knowledge)
                 .collect::<Vec<_>>()
         );
@@ -505,7 +523,8 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
     packet["context_delivery"] = json!({"version":1,"memory_version":2,"serialization":"compact JSON","omissions":omitted,"required_information":"Current requirements, one policy, exact execution selection, unresolved findings and current state retained","review_scope":"Only supplied/retrieved evidence; no exhaustive source-review claim"});
     // Supply fitting relevant diffs immediately; larger reads remain explicit
     // indexed pages. Never displace requested continuation pages or required data.
-    if packet["evidence_pages"]
+    optional |= packet["knowledge"].as_array().is_some_and(|rows| !rows.is_empty());
+    if !minimal && packet["evidence_pages"]
         .as_array()
         .is_some_and(Vec::is_empty)
         && packet["operation_kind"] != "development-worker"
@@ -543,6 +562,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
                     packet["evidence_pages"].as_array_mut().unwrap().pop();
                     break;
                 }
+                optional = true;
                 if next.is_empty() {
                     break;
                 }
@@ -550,6 +570,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
             }
         }
     }
+    packet["context_delivery"]["has_optional_context"] = json!(optional);
     // Do not silently discard required content to hit a preference.
     if discussion {
         let mut citations = packet["selected_context"]["evidence_allowlist"]

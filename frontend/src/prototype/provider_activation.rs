@@ -66,6 +66,12 @@ impl App {
         self.mark();
     }
 
+    fn coordinator_needs_provider_retry(&self) -> bool {
+        self.selected_development_workflow().is_some_and(|w|w["provider_blocked"]["kind"]=="configuration"
+            || w["capacity_refusal"]["refusal_kind"]=="quota") || self.queue_rows().iter().any(|r|
+                r["subject_id"]==self.conversation_subject && r["provider_wait"]["refusal_kind"]=="quota")
+    }
+
     fn review_coordinator_choice(&mut self, name: &str) {
         let choice = self.coordinator_choice.as_ref().unwrap();
         let draft = &self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name];
@@ -74,7 +80,7 @@ impl App {
             draft["options"]["reasoning"].as_str()) {
             Ok(profile) => {
                 let saved = &self.development_view()["providers"];
-                if profile == saved["coordinator"]["profile"] && profile == saved["preferences"]["profiles"][name] {
+                if profile == saved["coordinator"]["profile"] && profile == saved["preferences"]["profiles"][name] && !self.coordinator_needs_provider_retry() {
                     self.close_coordinator_picker();
                     self.notice = "This coordinator model and thinking level are already active.".into();
                     return;
@@ -152,7 +158,7 @@ impl App {
             return None;
         }
         let profile = saved["preferences"]["profiles"][name].clone();
-        if profile == saved["coordinator"]["profile"] {
+        if profile == saved["coordinator"]["profile"] && !self.coordinator_needs_provider_retry() {
             self.notice = "This saved model is already the current coordinator binding".into();
             return None;
         }

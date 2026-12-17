@@ -612,7 +612,7 @@ impl App {
             "development.recovery_context"=>("Waywr","Operational recovery recorded · The coordinator will reassess retained work.".into()),
             "development.resumed"=>("Waywr","Development resumed · Existing work and approval preserved.".into()),
             "development.workspace_reconciled"=>("Waywr","Integration workspace recovered · Python cache bytes retained with a manifest; application source unchanged.".into()),
-            "development.capacity_wait"=>("Waywr","Waiting for provider capacity · Work retained under the saved wait/fallback policy.".into()),
+            "development.capacity_wait"=>("Waywr",body["attention"].as_str().unwrap_or("Waiting for provider capacity").into()),
             "development.capacity_resumed"=>("Waywr","Provider retry scheduled · Retained work will be continued.".into()),
             "development.decision_rejected"=>("Waywr","Coordinator action needs revision · Replanning automatically.".into()),
             "development.operation_failed"=>("Waywr","Execution call failed · Evidence saved; coordinator will replan.".into()),

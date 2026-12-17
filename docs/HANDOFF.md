@@ -32,7 +32,14 @@ PR and release builder setup now retries package downloads with refreshed indexe
 after an Ubuntu mirror 404. Local bootstrap checks passed. Hosted validation
 requires the next push.
 
-Next: prepare the local version bump and release notes using the [release guide](releases.md).
-Before delegated QA, address [when profile changes take effect and how coordinator calls recover](agents/usability-plan.md#next-coordination-work-before-delegated-qa).
-The [larger application trial](roadmap.md#coordination-through-a-substantial-application)
+Coordinator limits now reach the scheduler as typed outcomes. The retry deadline,
+queued message and worker reservation survive reopen. Roles explains when new
+settings take effect. See [coordinator limits](provider-selection.md#when-the-coordinator-hits-a-provider-limit)
+and the [coordination checkpoint](agents/usability-plan.md#next-coordination-work-before-delegated-qa).
+Verification used loopback providers and isolated project state. Live account
+limits and real-provider fallback remain unverified.
+
+Next: address the operator’s pending concern when supplied, then scope delegated
+QA. Release preparation follows the [release guide](releases.md). The
+[larger application trial](roadmap.md#coordination-through-a-substantial-application)
 remains a later milestone.

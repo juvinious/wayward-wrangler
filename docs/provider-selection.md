@@ -107,6 +107,13 @@ plan review shows the defaults and any choices fixed for that request. F6 shows
 the model selected for each reserved assignment. Use `/model` to switch the
 active coordinator.
 
+Saving a Worker or Reviewer default affects the next eligible assignment.
+An assignment already running finishes with its reserved profile. A request
+can pin a role or require approval for a changed profile. The highlighted role
+in **F3 → 2 Roles** shows the pin or points to **6 Policy** for an additional
+grant. A coordinator change takes effect after its current call settles. Workers
+can continue during the handover.
+
 **Max workers** defaults to **2**. Workers and reviewers each use one slot.
 The coordinator can keep planning while both slots are occupied. Choose **1–16**
 or **No limit**, then press S. No limit lets every independent, ready assignment
@@ -115,6 +122,27 @@ start as capacity permits. Concurrent calls to paid providers can use credits qu
 Lowering the project limit lets running assignments finish. New assignments wait
 for a slot. Each request also retains the limit shown when you approved its plan,
 so increasing the project limit applies within that request’s approved ceiling.
+
+## When the coordinator hits a provider limit
+
+- **Rate limit.** Waywr keeps the request and outstanding assignments. It uses
+  the next configured fallback approved for that role and request, or waits to
+  retry. A provider retry interval takes precedence. Without one, Waywr schedules
+  its own retry after a minute. You can detach during the wait.
+- **Quota exhausted.** If an approved fallback is available, Waywr can use it.
+  Without a fallback or reset interval, the request waits. Use `/model` to
+  switch, or select the same model to retry after restoring quota.
+- **Credentials rejected.** Open `/login`. For an active development request,
+  use **F3 → 1 Profiles → A** to resume with the saved profile. For a stopped
+  conversation, send a new message after signing in.
+- **Context full.** Waywr makes a smaller call when it can page optional
+  material such as diffs, project previews or recent knowledge. The call keeps
+  the current request, approval, needed evidence pages and worker outcomes.
+  If those inputs still exceed the model’s window, Waywr uses an approved
+  fallback if available, or asks you to choose a larger model with `/model`.
+- **Incomplete reply.** Waywr discards a decision cut off by the output limit.
+  A lost connection with an unknown provider outcome requires explicit recovery.
+
 
 ## Configuration and authentication
 

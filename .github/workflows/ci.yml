@@ -51,6 +51,7 @@ jobs:
           python3 scripts/test-public-content.py
           python3 tests/session_schema_consistency.py
           python3 scripts/test-release-installer.py
+          cargo test --locked -p waywr-backend --lib coordinator_continuity
           cargo test --locked -p waywr-backend --lib ordinary_
           cargo test --locked -p waywr-backend --lib codec::tests
           npm test --prefix model-runtime

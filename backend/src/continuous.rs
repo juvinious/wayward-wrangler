@@ -67,7 +67,7 @@ pub(crate) fn stop_tx(
             Ok(reject("outcome_conflict", "Outcome evidence changed"))
         };
     }
-    let configuration=kind=="configuration"&&proof["provider_selection_v1"]==true&&(proof["no_provider_process_spawned"]==true||proof["no_model_request_sent"]==true);
+    let configuration=proof["provider_selection_v1"]==true && (kind=="authentication" || (kind=="configuration" && (proof["no_provider_process_spawned"]==true || proof["no_model_request_sent"]==true)));
     let recovery = (matches!(kind, "format" | "interrupted")||configuration)
         && proof["settled"] == true
         && proof["capabilities_valid"] == true
@@ -131,6 +131,12 @@ impl Session {
         let mut q=tx.prepare("SELECT t.turn_id,t.status,m.text,m.message_id,d.subject_id,d.interrupt_command_id,d.request_revision,s.task_id FROM dialogue_inputs d JOIN conversation_turns t USING(turn_id) JOIN conversation_messages m ON m.message_id=t.message_id JOIN dialogue_subjects s USING(subject_id) WHERE t.status IN ('queued','held','reserved') ORDER BY m.seq LIMIT 16").map_err(|e|e.to_string())?;
         let mut rows=q.query_map([],|r|Ok(json!({"turn_id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,"text":r.get::<_,String>(2)?.chars().take(4096).collect::<String>(),"message_id":r.get::<_,String>(3)?,"subject_id":r.get::<_,String>(4)?,"interrupt_requested":r.get::<_,Option<String>>(5)?.is_some(),"request_revision":r.get::<_,bool>(6)?,"task_id":r.get::<_,Option<String>>(7)?}))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
         if self.development() {
+            if crate::provider_selection::enabled(self) {
+                for row in rows.iter_mut().filter(|row| row["status"] == "queued") {
+                    let wait: Option<String> = tx.query_row("SELECT json_object('refusal_kind',json_extract(record_json,'$.refusal.refusal_kind'),'retry_at',json_extract(record_json,'$.retry_at')) FROM development_records WHERE kind='chat-capacity' AND id=?1",[row["turn_id"].as_str()],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+                    if let Some(wait)=wait {row["provider_wait"]=serde_json::from_str(&wait).map_err(|e|e.to_string())?;}
+                }
+            }
             for row in rows.iter_mut().filter(|row| row["status"] == "reserved") {
                 let at: Option<f64> = tx.query_row("SELECT h.at FROM session_events e JOIN request_history_events h USING(seq) WHERE e.type='conversation.turn_reserved' AND json_extract(e.body,'$.turn_id')=?1 ORDER BY e.seq DESC LIMIT 1", [row["turn_id"].as_str()], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
                 if let Some(at) = at { row["started_at"] = json!(at); }
@@ -342,8 +348,8 @@ impl Session {
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
-        let mut stmt=tx.prepare("SELECT m.message_id,m.seq,m.role,m.text,m.content_sha256,t.status FROM conversation_messages m JOIN conversation_turns t ON t.turn_id=m.turn_id JOIN dialogue_inputs d ON d.turn_id=t.turn_id JOIN conversation_messages source ON source.message_id=t.message_id WHERE source.seq<?1 AND d.subject_id=?2 AND ((m.role='user' AND (t.status IN ('completed','output-invalid','cancelled') OR (?3 AND t.status='blocked'))) OR (m.role='assistant' AND t.status='completed')) ORDER BY source.seq DESC,m.role ASC LIMIT 6").map_err(|e|e.to_string())?;
-        let mut messages=stmt.query_map(params![through,next["subject_id"].as_str(),self.development()],|r|{let mut v=json!({"message_id":r.get::<_,String>(0)?,"seq":r.get::<_,i64>(1)?,"role":r.get::<_,String>(2)?,"text":r.get::<_,String>(3)?,"text_sha256":r.get::<_,String>(4)?});if r.get::<_,String>(5)?=="blocked"{v["delivery_state"]=json!("blocked before reservation; saved user input, not an executed call");}Ok(v)}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        let mut stmt=tx.prepare("SELECT m.message_id,m.seq,m.role,m.text,m.content_sha256,t.status,t.packet_sha256 FROM conversation_messages m JOIN conversation_turns t ON t.turn_id=m.turn_id JOIN dialogue_inputs d ON d.turn_id=t.turn_id JOIN conversation_messages source ON source.message_id=t.message_id WHERE source.seq<?1 AND d.subject_id=?2 AND ((m.role='user' AND (t.status IN ('completed','output-invalid','cancelled') OR (?3 AND t.status='blocked'))) OR (m.role='assistant' AND t.status='completed')) ORDER BY source.seq DESC,m.role ASC LIMIT 6").map_err(|e|e.to_string())?;
+        let mut messages=stmt.query_map(params![through,next["subject_id"].as_str(),self.development()],|r|{let mut v=json!({"message_id":r.get::<_,String>(0)?,"seq":r.get::<_,i64>(1)?,"role":r.get::<_,String>(2)?,"text":r.get::<_,String>(3)?,"text_sha256":r.get::<_,String>(4)?});if r.get::<_,String>(5)?=="blocked"{v["delivery_state"]=json!(if r.get::<_,Option<String>>(6)?.is_none(){"blocked before reservation; saved user input, not an executed call"}else{"provider setup blocked; saved user input without an accepted reply"});}Ok(v)}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
         messages.reverse();
         loop {
             packet["selected_context"]["last_outcome"] = pause(&tx)?;

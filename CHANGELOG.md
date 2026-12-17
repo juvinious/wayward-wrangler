@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Coordinator calls can wait or switch to an approved fallback after a confirmed provider limit. Oversized inputs can retry with paged evidence. Roles shows when a profile change takes effect.
+
 - Reopening a finished project clears stale recovery warnings after a healthy service check. Background cleanup waits while the project is busy.
 
 - An open Waywr TUI rings the terminal bell when work is delivered.

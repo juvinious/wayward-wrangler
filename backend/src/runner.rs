@@ -467,11 +467,27 @@ fn execute(
     if development && native {
       let settled=group_settled(&identity)?;
       let decoded=crate::development::finish_native(&events,directory,packet,status.code());
-      let terminal=events.iter().rev().find(|e|e["type"]=="runtime.completed");
-      let refusal=terminal.filter(|e|e["category"]=="capacity").cloned();let capacity=refusal.is_some();
-      let remote_unknown=terminal.is_none()||terminal.is_some_and(|e|e["outcome"]!="completed"&&e["request_sent"]==true&&e["response_complete"]!=true);
-      let no_request=terminal.is_some_and(|e|e["request_sent"]==false);
-      let category=if remote_unknown||!settled{"uncertain"}else if no_request{"configuration"}else if capacity{"capacity"}else if decoded.is_ok(){"completed"}else{"format"};
+      let mut terminals=events.iter().filter(|e|e["type"]=="runtime.completed");
+      let terminal=terminals.next().filter(|e|terminals.next().is_none()
+          && e["provider"]==packet["provider"] && e["model"]==packet["model"]);
+      let failure=terminal.filter(|e|status.code().is_some_and(|code|code!=0) && settled
+          && e["outcome"]=="failed" && e["request_sent"]==true && e["response_complete"]==true);
+      let remote_unknown=terminal.is_none()||terminal.is_some_and(|e|e["outcome"]!="completed"&&e["request_sent"]!=false&&failure.is_none());
+      let no_request=terminal.is_some_and(|e|e["request_sent"]==false && e["outcome"]=="failed");
+      let refusal=failure.and_then(|e| {
+          let kind=match e["category"].as_str() {
+              Some("capacity")=>e["refusal_kind"].as_str().unwrap_or("rate_limit"),
+              Some("context_overflow") if matches!(packet["operation_kind"].as_str(),Some("conversation"|"development-coordinator"))=>"context_overflow",
+              _=>return None,
+          };
+          Some(json!({"refusal_kind":kind,"reason":e["reason"],"retry_after_secs":e["retry_after_secs"].as_u64(),
+              "can_compact":kind=="context_overflow" && packet["context_delivery"]["has_optional_context"]==true,
+              "provider":packet["provider"],"model":packet["model"]}))
+      });
+      let capacity=refusal.is_some();
+      let category=if remote_unknown||!settled{"uncertain"}else if no_request{"configuration"}else if capacity{"capacity"}
+          else if failure.is_some_and(|e|e["category"]=="authentication"){"authentication"}
+          else if decoded.is_ok(){"completed"}else{"format"};
       evidence(directory,"completion.json",&json!({"schema_version":1,"provider_selection_v1":true,"category":category,"no_model_request_sent":no_request,"known_completion":status.code().is_some()&&!remote_unknown,"settled":settled,"capabilities_valid":true,"action_valid":decoded.is_ok()&&settled,"reason":decoded.as_ref().err(),"capacity":refusal}))?;
       if !settled{return Ok(("failed".into(),status.code(),None,Some("Worker descendants not quiescent; no synchronization".into())))}
       return match decoded {Ok((result,runtime))=>{evidence(directory,"runtime-result.json",&runtime)?;evidence(directory,"result.json",&result)?;Ok(("completed".into(),status.code(),Some(result),None))},Err(reason)=>Ok((if capacity{"capacity-waiting"}else{"failed"}.into(),status.code(),None,Some(reason)))};

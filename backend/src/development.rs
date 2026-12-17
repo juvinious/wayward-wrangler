@@ -273,7 +273,7 @@ fn open_record(project: &Path, kind: &str, raw: &str) -> Result<Value, String> {
     crate::project_layout::references::open_development(project, kind, &mut v)?;
     Ok(v)
 }
-fn save(
+pub(crate) fn save(
     project: &Path,
     tx: &Transaction<'_>,
     kind: &str,
@@ -1819,9 +1819,7 @@ impl Service {
                         } else if done["status"] == "capacity-waiting" {
                             u["status"] = json!("capacity-waiting");
                             let refusal = capacity_proof(s, &directory)?;
-                            u["retry_at"] = json!(
-                                now() + refusal["retry_after_secs"].as_u64().unwrap_or(60) as f64
-                            );
+                            u["retry_at"] = refusal_retry_at(&refusal);
                             u["wait_reason"] = refusal;
                             if crate::provider_selection::enabled(s){
                                 u["fallback_profile"]=json!(crate::provider_selection::fallback_choice(s,u["role"].as_str().unwrap_or("implementation"),&u["selection"],&u["profile_override"],&w["policy"])?);
@@ -2049,7 +2047,7 @@ hash(&json!([
         {
             return Ok(());
         }
-        if w["capacity_retry_at"].as_f64().is_some_and(|t| now() < t) {
+        if waiting_for_provider(&w["capacity_refusal"], &w["capacity_retry_at"]) {
             return Ok(());
         }
         let seq = w["coordinator_sequence"].as_u64().unwrap_or(0) + 1;
@@ -2067,6 +2065,7 @@ hash(&json!([
         }
         let mut packet = json!({"schema_version":1,"development":true,"operation_kind":"development-coordinator","operation_id":op,"run_id":key,"stage":"coordinate","role":"coordinator","provider":w["profile"]["provider"],"model":w["profile"]["model"],"execution":w["profile"],"project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"workflow":w,"units":visible,"requirements":s.scope_detail(&key)?.map(|v|v["record"]["proposal"].clone()),"knowledge":s.development_records("knowledge")?,"context_sha256":context_hash,"routing_preferences":if crate::provider_selection::enabled(s){crate::provider_selection::snapshot(s)?}else{Value::Null}});
         if crate::provider_selection::enabled(s){packet["progress_snapshot"]=progress;}
+        if w["capacity_refusal"]["can_compact"]==true {packet["minimal_context"]=json!(true);}
         let prepared=(||->Result<(),String>{
             crate::development_context::prepare(s,&directory,&mut packet)?;
             fit_development_packet(&mut packet)?;
@@ -2081,6 +2080,14 @@ hash(&json!([
             return Err(error);
         }
         w["pending"] = json!({"operation_id":op,"kind":"coordinate","started_at":now(),"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"context_sha256":context_hash});
+        if w["capacity_refusal"].is_object() {
+            w["capacity_refusal"] = Value::Null;
+            w["capacity_retry_at"] = Value::Null;
+            w["attention"] = Value::Null;
+            if w["recovery"]["cause"]=="capacity" {
+                w["recovery"]=recovery::resolved(&w["recovery"],json!({"next_operation":op}));
+            }
+        }
         w["coordinator_sequence"] = json!(seq);
         if crate::provider_selection::enabled(s){
             *w=s.development_reserve_coordinator(w)?;
@@ -2341,15 +2348,20 @@ hash(&json!([
         if done["status"] == "capacity-waiting" {
             w["pending"] = Value::Null;
             let refusal = capacity_proof(s, &dir)?;
-            w["capacity_retry_at"] =
-                json!(now() + refusal["retry_after_secs"].as_u64().unwrap_or(60) as f64);
+            w["last_context_sha256"] = Value::Null;
+            w["capacity_retry_at"] = refusal_retry_at(&refusal);
             w["capacity_refusal"] = refusal;
             if crate::provider_selection::enabled(s){
                 let attempt=Attempt::load(&s.workflow.state,&dir)?;let proof=read(&attempt.directory.join("completion.json"))?;
-                if crate::provider_selection::capacity_switch(s,&w["policy"],&proof,op)?{w["capacity_retry_at"]=json!(now());}
+                if w["capacity_refusal"]["can_compact"]!=true {crate::provider_selection::capacity_switch(s,&w["policy"],&proof,op)?;}
             }
             if crate::provider_selection::enabled(s){w["recovery"]=recovery::observe(w,Cause::Capacity,&key,op,"Provider capacity refusal; no inference while waiting",json!({"receipt":done,"retry_at":w["capacity_retry_at"]}))?;recovery::retain_contract(s)?;}
-            w["attention"] = json!("Provider capacity refusal; saved work retained under the configured wait/fallback policy");
+            w["attention"] = json!(match w["capacity_refusal"]["refusal_kind"].as_str() {
+                Some("quota") => "Provider quota exhausted. Use /model to switch or retry after restoring quota.",
+                Some("context_overflow") if w["capacity_refusal"]["can_compact"]==true => "Context full. Preparing a smaller call with paged evidence.",
+                Some("context_overflow") => "Required context exceeds the model window. Use /model to choose a larger approved model.",
+                _ => "Provider rate limit reached. Waiting for the next coordinator call.",
+            });
             bump(w);
             return s.development_save("workflow", &key, w, "development.capacity_wait");
         }
@@ -2357,10 +2369,12 @@ hash(&json!([
             let attempt = Attempt::load(&s.workflow.state, &dir)?;
             let completion =
                 read(&attempt.directory.join("completion.json")).unwrap_or(Value::Null);
-            if crate::provider_selection::enabled(s)&&completion["category"]=="configuration"&&(completion["no_provider_process_spawned"]==true||completion["no_model_request_sent"]==true)&&completion["known_completion"]==true&&completion["settled"]==true{
-                w["recovery"]=recovery::observe(w,Cause::ProviderConfiguration,&key,op,"Provider configuration refused before launch",json!({"completion":completion,"receipt":done}))?;recovery::retain_contract(s)?;
+            let authentication=completion["category"]=="authentication";
+            if crate::provider_selection::enabled(s)&&(authentication || (completion["category"]=="configuration"&&(completion["no_provider_process_spawned"]==true||completion["no_model_request_sent"]==true)))&&completion["known_completion"]==true&&completion["settled"]==true{
+                w["recovery"]=recovery::observe(w,Cause::ProviderConfiguration,&key,op,"The provider needs setup",json!({"completion":completion,"receipt":done}))?;recovery::retain_contract(s)?;
                 w["pending"]=Value::Null;w["last_context_sha256"]=Value::Null;w["status"]=json!("attention");
-                w["provider_blocked"]=json!({"kind":"configuration","proof":completion,"operation_id":op});w["attention"]=json!(format!("Provider configuration blocked before model launch: {}. Correct F3 settings or switch to an approved profile.",done["error"].as_str().unwrap_or("Inspect retained evidence")));
+                w["provider_blocked"]=json!({"kind":"configuration","proof":completion,"operation_id":op});
+                w["attention"]=json!(done["error"].as_str().unwrap_or("Review provider setup in F3."));
                 return s.development_save("workflow",&key,w,"providers.configuration_blocked");
             }
             if completion["known_completion"] == true && completion["settled"] == true {
@@ -3321,6 +3335,22 @@ mod tests {
         assert_eq!(review["effective_requires_changes"], true);
         assert_eq!(review["unresolved_findings"], json!(["Fix incorrect total", "Verify rounding"]));
         assert_eq!(s.development_record("unit", "pending-review").unwrap(), Some(unit));
+    }
+    #[test]
+    fn coordinator_continuity_pages_optional_knowledge_and_holds_unreset_quota() {
+        let (_dir, service, work) = fixture();
+        let session = &service.session;
+        let mut packet = context_packet(session, &work);
+        let key = strv(&work, "work_id").unwrap();
+        packet["knowledge"] = json!([{"summary":"previously accepted facts","source_commit":work["head"]}]);
+        packet["minimal_context"] = json!(true);
+        let requirements = packet["requirements"].clone();
+        crate::development_context::prepare(session, &op_dir(session,key,"smaller"), &mut packet).unwrap();
+        assert_eq!(packet["knowledge"],json!([]),"optional knowledge must be paged on compact retry");
+        assert!(packet["evidence_index"]["entries"].as_array().unwrap().iter().any(|e|e["kind"]=="knowledge"));
+        assert_eq!(packet["requirements"],requirements);
+        session.development_save("chat-capacity","turn",&json!({"refusal":{"refusal_kind":"quota"},"retry_at":null,"next_attempt":2}),"fixture.wait").unwrap();
+        assert!(session.development_chat_attempt("turn").unwrap().is_none());
     }
     #[test]
     fn context_compaction_preserves_authority_findings_and_accepts_required_input_above_96k() {
@@ -4385,6 +4415,22 @@ pub fn capacity_refusal(events: &[Value], exit: Option<i32>) -> Option<Value> {
         Some(json!({"reason":message.chars().take(1000).collect::<String>(),"provider_error_code":code,"retry_after_secs":error["retry_after_secs"].as_u64().or(e["retry_after_secs"].as_u64()).unwrap_or(60).max(60)}))
     })
 }
+fn refusal_retry_at(refusal: &Value) -> Value {
+    if refusal["can_compact"] == true { return json!(0); }
+    if let Some(seconds) = refusal["retry_after_secs"].as_u64() {
+        return json!(now() + seconds.max(1) as f64);
+    }
+    if matches!(refusal["refusal_kind"].as_str(), Some("quota" | "context_overflow")) {
+        return Value::Null;
+    }
+    json!(now() + 60.0)
+}
+fn waiting_for_provider(refusal: &Value, retry_at: &Value) -> bool {
+    retry_at.as_f64().map_or_else(
+        || matches!(refusal["refusal_kind"].as_str(), Some("quota" | "context_overflow")),
+        |at| now() < at,
+    )
+}
 fn capacity_proof(s: &Session, directory: &Path) -> Result<Value, String> {
     let attempt = Attempt::load(&s.workflow.state, directory)?;
     let proof = read(&attempt.directory.join("completion.json"))?;
@@ -4401,7 +4447,7 @@ impl Session {
         let record = self.development_record("chat-capacity", turn)?;
         if record
             .as_ref()
-            .is_some_and(|r| now() < r["retry_at"].as_f64().unwrap_or(0.0))
+            .is_some_and(|r| waiting_for_provider(&r["refusal"], &r["retry_at"]))
         {
             return Ok(None);
         }
@@ -4429,15 +4475,18 @@ impl Session {
             .as_ref()
             .and_then(|r| r["next_attempt"].as_u64())
             .unwrap_or(1);
-        let record = json!({"turn_id":turn,"status":"capacity-waiting","refusal":proof,"receipt":done,"next_attempt":revision+1,"retry_at":now()+proof["retry_after_secs"].as_u64().unwrap_or(60)as f64});
-        self.development_save("chat-capacity", turn, &record, "conversation.capacity_wait")?;
+        let record = json!({"turn_id":turn,"status":"capacity-waiting","refusal":proof,"receipt":done,"next_attempt":revision+1,"retry_at":refusal_retry_at(&proof)});
+
         if crate::provider_selection::enabled(self){
             let attempt=Attempt::load(&self.workflow.state,directory)?;let proof=read(&attempt.directory.join("completion.json"))?;
-            let policy=self.development_records("workflow")?.iter().rev().find(|w|!matches!(w["status"].as_str(),Some("delivered"|"cancelled"))).map(|w|w["policy"].clone()).unwrap_or(crate::provider_selection::discussion_policy(self)?);
-            crate::provider_selection::requeue_capacity(self,turn,&proof)?;
-            if crate::provider_selection::capacity_switch(self,&policy,&proof,turn)?{
-                let mut record=record;record["retry_at"]=json!(now());self.development_save("chat-capacity",turn,&record,"providers.capacity_ready")?;
+            let policy=crate::provider_selection::discussion_policy(self)?;
+            // A reserved turn fences handover until its wait and queue transition commit together.
+            if record["refusal"]["can_compact"]!=true {
+                crate::provider_selection::capacity_switch(self,&policy,&proof,turn)?;
             }
+            crate::provider_selection::requeue_capacity(self,turn,&proof,&record)?;
+        } else {
+            self.development_save("chat-capacity",turn,&record,"conversation.capacity_wait")?;
         }
         Ok(())
     }
@@ -4617,6 +4666,72 @@ mod coordinator_recovery_tests {
         crate::provider_selection::migrate_project(&s.project,&s.workflow.state,&s.key).unwrap();s.development_schema().unwrap();
         w["pending"]=Value::Null;s.development_save("workflow",strv(&w,"work_id").unwrap(),&w,"fixture.idle").unwrap();
         (dir,service,w)
+    }
+    #[test]
+    fn coordinator_continuity_switches_after_refusal_and_includes_the_existing_worker_result() {
+        use crate::provider_selection as providers;
+        let (_root, service, mut work) = fixture();
+        let s = &service.session;
+        let key = strv(&work,"work_id").unwrap().to_owned();
+        let (prefs, rev) = providers::preferences(s).unwrap();
+        let mut settings = prefs.value();
+        settings["profiles"]["alternative"] = settings["profiles"]["codex"].clone();
+        settings["profiles"]["alternative"]["model"] = json!("alternative");
+        settings["roles"]["coordinator"]["allowed"] = json!(["codex","alternative"]);
+        settings["fallback"]["coordinator"] = json!(["alternative"]);
+        providers::save(s,&json!({"command_id":"save-team","action":"providers.save","payload":{"expected_revision":rev,"preferences":settings}})).unwrap();
+        let (prefs, rev) = providers::preferences(s).unwrap();
+        providers::command(s,&json!({"command_id":"approve-team","action":"providers.approve_policy",
+            "payload":{"expected_revision":rev,"work_id":key,"policy_sha256":hash(&work["policy"]).unwrap(),
+            "routing_sha256":hash(&prefs.allowed_policy().unwrap()).unwrap()}})).unwrap();
+        work = s.development_record("workflow",&key).unwrap().unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        let op = strv(&work["pending"],"operation_id").unwrap();
+        let directory = op_dir(s,&key,op);
+        let packet = read(&directory.join("packet.json")).unwrap();
+        let worker_id = format!("{key}-job");
+        let tree = worktree_path(s,&key,"job").unwrap();
+        s.development_save("unit",&worker_id,&json!({"unit_id":worker_id,"work_id":key,"request_id":work["request_id"],
+            "name":"job","role":"implementation","title":"Existing assignment","status":"planned","instructions":"Fixture work",
+            "paths":["job.txt"],"start_after":[],"accept_after":[],"branch":format!("waywr/{key}/job"),
+            "worktree":tree,"attempt_revision":1}),"fixture.assignment").unwrap();
+        service.start_development_units(&work).unwrap();
+        let mut worker = s.development_record("unit",&worker_id).unwrap().unwrap();
+        assert_eq!(worker["status"],"running");
+        let worker_packet = op_dir(s,&key,strv(&worker,"operation_id").unwrap()).join("packet.json");
+        let frozen = fs::read(&worker_packet).unwrap();
+
+        let attempt=Attempt::create(&s.workflow.state,&directory,&s.key,&std::env::current_exe().unwrap(),&s.release,service.generation).unwrap();
+        let proof=json!({"category":"capacity","known_completion":true,"settled":true,"action_valid":false,
+            "capacity":{"refusal_kind":"rate_limit","retry_after_secs":123,"provider":packet["provider"],"model":packet["model"]}});
+        for (name,value) in [
+            ("claim.json",json!({"runner":{"fixture":true},"invocation_id":"fixture"})),
+            ("spawn-committed.json",json!({"attempt_id":attempt.id})),
+            ("completion.json",proof),
+            ("receipt.json",json!({"schema_version":2,"attempt_id":attempt.id,"operation_id":op,"unit":attempt.unit,
+                "packet_sha256":hash(&packet).unwrap(),"runner":{"fixture":true},"invocation_id":"fixture",
+                "status":"capacity-waiting","exit_code":3}))
+        ] {write(&attempt.directory.join(name),&value,true).unwrap();}
+        write(&directory.join("invocation-reservation.json"),&json!({"attempt_id":attempt.id}),true).unwrap();
+        service.poll_development_coordinator(&mut work).unwrap();
+        let reopened=Session::open_existing(&s.project,&s.workflow.state,&s.key,&s.release).unwrap();
+        assert_eq!(providers::switch(&reopened).unwrap()["target"]["profile_id"],"alternative");
+        providers::advance_switch(&reopened).unwrap();
+        assert_eq!(s.development_record("unit",&worker_id).unwrap().unwrap(),worker);
+
+        worker["result_commit"]=json!(super::tests::commit_files(&tree,&[("job.txt","once")]));
+        worker["status"]=json!("submitted");
+        s.development_save("unit",&worker_id,&worker,"fixture.worker_submitted").unwrap();
+        work=s.development_record("workflow",&key).unwrap().unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        let next=op_dir(s,&key,strv(&work["pending"],"operation_id").unwrap());
+        let next=read(&next.join("packet.json")).unwrap();
+        assert_eq!(next["model"],"alternative");
+        assert_eq!(next["scope_base"],packet["scope_base"]);
+        assert_eq!(next["policy"],packet["policy"]);
+        assert_eq!(next["units"][0]["result_commit"],worker["result_commit"]);
+        assert_eq!(fs::read(worker_packet).unwrap(),frozen);
+        assert_eq!(s.development_record("unit",&worker_id).unwrap().unwrap()["attempt_revision"],1);
     }
     #[test]
     fn ordinary_failed_coordinator_requests_one_decision_after_reopen() {

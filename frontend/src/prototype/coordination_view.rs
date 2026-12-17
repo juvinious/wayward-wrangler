@@ -55,6 +55,22 @@ impl App {
         })
     }
 
+    fn provider_wait_status(kind: &Value, retry_at: &Value) -> (String,String) {
+        let headline = match kind.as_str() {
+            Some("quota") => "Coordinator quota exhausted",
+            Some("context_overflow") => "Coordinator context is full",
+            _ => "Coordinator rate limited",
+        };
+        let detail = if let Some(at) = retry_at.as_f64() {
+            let seconds = (at - waywr_backend::execution::now()).ceil() as i64;
+            if seconds > 0 {format!("Retry in {seconds}s · /model to switch")}
+            else {"Preparing the next coordinator call".into()}
+        } else if kind=="context_overflow" {
+            "Required context exceeds this model’s limit. Use /model to choose a larger approved model.".into()
+        } else {"No reset time supplied. Use /model to switch or retry after restoring quota.".into()};
+        (headline.into(),detail)
+    }
+
     /// The pinned summary describes the open topic. A saved call's usage or a
     /// different topic's workers cannot establish current activity here.
     fn everyday_status(&self, live: &LiveState) -> (String, String) {
@@ -91,6 +107,9 @@ impl App {
             _ => None,
         };
         if work["provider_blocked"].is_object() {
+            if work["provider_blocked"]["proof"]["category"]=="authentication" {
+                return ("Coordinator credentials rejected".into(),"Open /login, then F3 → Profiles → A to resume, or /model to switch.".into());
+            }
             return ("Provider setup needs attention".into(), "Open F3 to review the provider and request policy".into());
         }
         if recovery["decision_needed"] == true && recovery["phase"] != "resolved" {
@@ -98,6 +117,14 @@ impl App {
         }
         if let Some(label) = coordinator {
             return (label.into(), assignment.unwrap_or(no_input));
+        }
+        let queue = &live.conversation.as_ref().unwrap_or(&Value::Null)["continuous"]["queue"];
+        if let Some(wait)=queue.as_array().into_iter().flatten()
+            .find(|r|r["subject_id"]==self.conversation_subject && r["provider_wait"].is_object()).map(|r|&r["provider_wait"]) {
+            return Self::provider_wait_status(&wait["refusal_kind"], &wait["retry_at"]);
+        }
+        if work["capacity_refusal"].is_object() && work["pending"].is_null() && work["status"]=="running" {
+            return Self::provider_wait_status(&work["capacity_refusal"]["refusal_kind"], &work["capacity_retry_at"]);
         }
         if recovery.is_object() && recovery["phase"] != "resolved" {
             let headline = match recovery["cause"].as_str() {
@@ -113,7 +140,6 @@ impl App {
             return (label, "No input needed · F6 all tasks".into());
         }
 
-        let queue = &live.conversation.as_ref().unwrap_or(&Value::Null)["continuous"]["queue"];
         let has_message = |status: &str| queue.as_array().into_iter().flatten()
             .any(|row| row["subject_id"] == self.conversation_subject && row["status"] == status);
         if has_message("held") {

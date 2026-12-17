@@ -159,10 +159,10 @@ impl App {
                 self.provider_edit = Some(saved);
                 self.provider_typing = false;
                 if self.provider_section == 1 {
-                    self.notice = "Team settings saved. /model changes the active coordinator.".into();
+                    self.notice = "Team saved. Worker changes apply at the next eligible assignment. /model switches after the current turn.".into();
                     return;
                 }
-                self.notice="Preferences saved. Press A in Profiles to use the selected model and share project context.".into();
+                self.notice="Profiles saved. A switches the coordinator after the current turn. Worker changes apply at the next eligible assignment.".into();
             }
         }
     }
@@ -540,6 +540,23 @@ impl App {
                     text.push_str("Concurrent calls can quickly use credits. Best for local models or a large budget.\n");
                 }
                 text.push_str("Workers and reviewers share the limit across this project.");
+                text.push_str("\nSaved roles apply to the next eligible assignment. /model switches the coordinator after the current turn.");
+                if let Some(work) = self.selected_development_workflow().filter(|w|matches!(w["status"].as_str(),Some("initializing"|"running"|"attention"))) {
+                    if let Some(role) = waywr_backend::provider_selection::ROLES.get(self.provider_row) {
+                        let policy = &work["policy"];
+                        if let Some(pin) = policy["request_roles"][role]["profile_id"].as_str() {
+                            text.push_str(&format!("\nThis request pins {} to {pin}. Changed defaults apply to other requests.",Self::role_label(role)));
+                        } else if let Some(default) = Self::role_default(p,role) {
+                            let selected_allowed = p["roles"][role]["allowed"].as_array()
+                                .is_some_and(|ids|ids.iter().any(|id|id==name));
+                            let candidate = if selected_allowed {name} else {default};
+                            let approved=policy["routing"]["roles"][role].as_array().is_some_and(|hashes|
+                                hashes.iter().filter_map(Value::as_str).any(|h|
+                                    policy["routing"]["profiles"][h]["profile"]==p["profiles"][candidate]));
+                            if !approved {text.push_str(&format!("\nThis request needs approval for {candidate}. S saves, then 6 opens Policy."));}
+                        }
+                    }
+                }
             }
             2 => {
                 text.push_str("Ordered fallback profiles by role\n");
@@ -636,6 +653,15 @@ mod provider_ui_tests {
         app.input(Event::Key(KeyEvent::new(KeyCode::F(3),KeyModifiers::NONE)));
         app
     }
+    #[test]
+    fn coordinator_continuity_explains_role_timing_on_the_roles_screen() {
+        let mut app = navigation_app();
+        app.command("roles");
+        let screen = app.provider_body().1;
+        assert!(screen.contains("next eligible assignment"));
+        assert!(screen.contains("after the current turn"));
+    }
+
     #[test]
     fn roles_footer_explains_selected_profile_membership() {
         let mut app = navigation_app();
