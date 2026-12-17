@@ -1,7 +1,7 @@
 # Waywr handoff
 
-Simple and Advanced show the same live agent activity, elapsed time and reported
-usage. Simple keeps its coordination prompts. Terminal and service fixtures cover
+Simple shows agent activity and elapsed time. Advanced and `/status` also show
+reported tokens and estimated remaining context for the current topic. Terminal and service fixtures cover
 concurrent calls, pending usage, and disconnects. The operator confirmed plan
 revision, approval, delegation, detach and reopen on a live follow-up. Delivery
 and operator verification of the updated display remain open.

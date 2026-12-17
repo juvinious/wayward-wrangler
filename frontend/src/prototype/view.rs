@@ -2753,7 +2753,7 @@ impl App {
             (attempt.is_null() || *attempt == op["attempt_id"])).map(|op| &op["activity"])
     }
 
-    fn worker_activity_lines(&self) -> Vec<Line<'static>> {
+    fn worker_activity_lines(&self, show_usage: bool) -> Vec<Line<'static>> {
         let tone = Tone::for_theme(&self.journal.theme);
         let mut lines = Vec::new();
         for (index, unit) in self.active_workers().iter().enumerate() {
@@ -2768,7 +2768,7 @@ impl App {
             let time = Self::elapsed_label(unit["started_at"].as_f64(), waywr_backend::execution::now());
             lines.push(Line::styled(format!("{prefix}{title}{time}"), Style::default().fg(tone.text)));
             lines.push(Line::styled(format!("      {}", Self::safe(activity)), Style::default().fg(tone.muted)));
-            if let Some(usage) = operation.map(|op| &op["usage"]).filter(|u| u.is_object()) {
+            if show_usage && let Some(usage) = operation.map(|op| &op["usage"]).filter(|u| u.is_object()) {
                 lines.extend(Self::usage_lines(usage, tone.muted));
             }
         }
@@ -2811,7 +2811,7 @@ impl App {
             }
         }
     }
-    fn coordinator_activity_lines(&self) -> Vec<Line<'static>> {
+    fn coordinator_activity_lines(&self, show_usage: bool) -> Vec<Line<'static>> {
         let Some(live)=self.live.as_ref() else{return Vec::new();};
         let Some(turns)=live.conversation.as_ref().and_then(|c|c["turns"].as_array()) else{return Vec::new();};
         let in_subject=|t:&&Value|!self.coordination_mode()||t["subject_id"]==self.conversation_subject;
@@ -2823,7 +2823,10 @@ impl App {
         let tone=Tone::for_theme(&self.journal.theme);
         let status=turn["status"].as_str().unwrap_or("unknown");
         let observed=if self.journal.connection=="connected"{"Coordinator call"}else{"Last observed coordinator call"};
-        if !runtime.is_object(){return vec![Line::styled(format!("{observed} · {status} · usage not reported yet"),Style::default().fg(tone.muted))];}
+        if !runtime.is_object() {
+            let detail = if show_usage { " · usage not reported yet" } else { "" };
+            return vec![Line::styled(format!("{observed} · {status}{detail}"), Style::default().fg(tone.muted))];
+        }
         let stale=status=="reserved"&&runtime["observed_at"].as_f64().is_none_or(|at|waywr_backend::execution::now()-at>5.);
         let activity=if stale{"Activity refresh unavailable"}else if status=="reserved"{runtime["activity"]["label"].as_str().unwrap_or("Activity unavailable")}else{""};
         let usage=&runtime["usage"];
@@ -2832,7 +2835,7 @@ impl App {
                 runtime["provider"].as_str().unwrap_or("unknown"),runtime["model"].as_str().unwrap_or("unknown"),
                 runtime["thinking"].as_str().unwrap_or("unknown"),if activity.is_empty(){String::new()}else{format!(" · {activity}")})),Style::default().fg(tone.muted)),
         ];
-        lines.extend(Self::usage_lines(usage, tone.muted));
+        if show_usage { lines.extend(Self::usage_lines(usage, tone.muted)); }
         lines
     }
 
@@ -2883,6 +2886,12 @@ impl App {
             if !text.is_empty(){lines.push(Line::styled("• Coordinator · provisional",Style::default().fg(Tone::for_theme(&self.journal.theme).accent)));
                 lines.extend(Self::result_lines(&Self::safe(text),width,Tone::for_theme(&self.journal.theme)));}
         }
+        lines.extend(self.activity_lines(!self.simple_coordination_view()));
+        Text::from(lines)
+    }
+
+    fn activity_lines(&self, show_usage: bool) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
         if let Some(line) = self.active_work_line(waywr_backend::execution::now()) {
             lines.push(line);
             if let Some(pending) = self.pending_coordinator() {
@@ -2890,19 +2899,19 @@ impl App {
                 if let Some(label) = activity.and_then(|a|a["label"].as_str()) {
                     lines.push(Line::styled(Self::safe(label), Style::default().fg(Tone::for_theme(&self.journal.theme).muted)));
                 }
-                if let Some(usage) = activity.map(|a| &a["usage"]).filter(|u| u.is_object()) {
+                if show_usage && let Some(usage) = activity.map(|a| &a["usage"]).filter(|u| u.is_object()) {
                     lines.extend(Self::usage_lines(usage, Tone::for_theme(&self.journal.theme).muted));
-                } else {
+                } else if show_usage {
                     lines.push(Line::from("Coordinator · Usage pending"));
                 }
             }
-            lines.extend(self.worker_activity_lines());
+            lines.extend(self.worker_activity_lines(show_usage));
             lines.push(Line::from(""));
         }
         if self.pending_coordinator().is_none() || self.foreground_coordinator().is_some() {
-            lines.extend(self.coordinator_activity_lines());
+            lines.extend(self.coordinator_activity_lines(show_usage));
         }
-        Text::from(lines)
+        lines
     }
     fn user_row(value: &str, width: u16, background: Color, foreground: Color) -> Line<'static> {
         let mut display = String::from(value);
@@ -3714,7 +3723,7 @@ impl App {
     }
     fn status_body(&self)->(String,String){
         let rows=self.queue_rows();
-        let usage=self.coordinator_activity_lines().iter().map(|l|l.spans.iter().map(|s|s.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        let usage=self.activity_lines(true).iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
         let service_issue = self.live.as_ref().map(|live| &live.service_attention)
             .filter(|issue| issue.is_object()).map(|issue| format!("Project service · {}\n{}\n{}\n\n",
                 issue["status"].as_str().unwrap_or("Needs attention"),
@@ -5440,9 +5449,15 @@ mod tests {
             term.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>()
         };
         let visible = screen(&mut app);
-        for expected in ["1m ","2m ","Reading project files","Running tests","1234","345","2606","500"] {
+        for expected in ["1m ","2m ","Reading project files","Running tests"] {
             assert!(visible.contains(expected), "Missing {expected} in Simple view");
         }
+        let status = app.status_body().1;
+        for metric in ["Tokens in", "tokens left", "1234", "345", "2606", "500"] {
+            assert!(!visible.contains(metric), "Simple includes {metric}");
+            assert!(status.contains(metric), "Missing {metric} in /status");
+        }
+        assert!(!status.contains("99999"));
         assert!(!visible.contains("99999"));
         app.set_view_mode(true);
         let advanced = screen(&mut app);
@@ -5460,7 +5475,8 @@ mod tests {
         assert!(app.wants_worker_activity(), "A coordinator working alone still needs telemetry");
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][0]["pending"]["operation_id"]=json!("next");
         let waiting=screen(&mut app);
-        assert!(waiting.contains("Usage pending") && !waiting.contains("1234"));
+        assert!(!waiting.contains("Usage pending") && !waiting.contains("1234"));
+        assert!(app.status_body().1.contains("Usage pending"));
         app.journal.connection="reconnecting".into();
         assert!(!screen(&mut app).contains("Coordinator working"));
     }
@@ -5483,7 +5499,7 @@ mod tests {
         assert!(app.wants_worker_activity());
         assert!(working.contains("Worker · Python storage"), "{working}");
         assert!(working.contains("No input needed"));
-        assert!(working.contains("Tokens in") && !working.contains("development.cleanup_intent"));
+        assert!(!working.contains("Tokens in") && !working.contains("development.cleanup_intent"));
         assert!(!working.contains("Foreign worker"));
         app.set_view_mode(true);
         let details = screen(&mut app);
@@ -5770,30 +5786,30 @@ mod tests {
         }
         app.set_view_mode(false);
         app.conversation_subject="another-request".into();
-        assert!(app.coordinator_activity_lines().is_empty(),"Another subject's usage must not appear in this conversation");
+        assert!(app.coordinator_activity_lines(true).is_empty(),"Another subject's usage must not appear in this conversation");
         app.conversation_subject="discussion".into();
         app.journal.connection="reconnecting".into();
-        assert!(app.coordinator_activity_lines()[0].to_string().contains("Last observed"));
+        assert!(app.coordinator_activity_lines(true)[0].to_string().contains("Last observed"));
         app.journal.connection="connected".into();
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["turns"][0]["runtime"]["usage"] = json!({});
         let (_, text) = app.status_body();
         assert!(text.contains("unknown") && !text.contains("$0.0000"));
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["turns"].as_array_mut().unwrap().insert(0,json!({
             "turn_id":"call-two","subject_id":"discussion","status":"reserved","runtime":null}));
-        let text=app.coordinator_activity_lines().iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        let text=app.coordinator_activity_lines(true).iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
         assert!(text.contains("not reported yet") && !text.contains("1234"));
         assert_eq!(app.coordinator_activity_request().unwrap()["turn_id"],"call-two");
         let response=json!({"turn_id":"call-two","status":"reserved","runtime":{
             "observed_at":waywr_backend::execution::now(),"provider":"custom-protocol","model":"model-two",
             "activity":{"label":"Requesting model response"},"usage":{"input":42,"output":5}}});
         app.apply_coordinator_activity(&response);
-        let text=app.coordinator_activity_lines().iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        let text=app.coordinator_activity_lines(true).iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
         assert!(text.contains("model-two") && text.contains("42") && text.contains("Requesting model response"));
         let mut older=response.clone();older["runtime"]["observed_at"]=json!(1.);older["runtime"]["model"]=json!("stale-model");
         app.apply_coordinator_activity(&older);
-        assert!(!app.coordinator_activity_lines()[0].to_string().contains("stale-model"));
+        assert!(!app.coordinator_activity_lines(true)[0].to_string().contains("stale-model"));
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["turns"][0]["runtime"]["observed_at"]=json!(1.);
-        assert!(app.coordinator_activity_lines()[0].to_string().contains("refresh unavailable"));
+        assert!(app.coordinator_activity_lines(true)[0].to_string().contains("refresh unavailable"));
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["turns"][0]["status"]=json!("completed");
         app.apply_coordinator_activity(&response);
         assert_eq!(app.live.as_ref().unwrap().conversation.as_ref().unwrap()["turns"][0]["status"],"completed");
@@ -5951,7 +5967,7 @@ mod tests {
         app.apply_operation_list(&json!({"task_id":"t-scope","active_only":true,"operations":[
             {"stage":"worker-storage","attempt_id":"a","activity":{"label":"Running: python3 -m unittest"}},
             {"stage":"worker-cli","attempt_id":"b","activity":{"label":"Editing files"}}]}));
-        let text=app.worker_activity_lines().iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        let text=app.worker_activity_lines(true).iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
         assert!(text.contains("└ • Python storage"));assert!(text.contains("• cli"));
         assert!(text.contains("python3 -m unittest"));assert!(text.contains("Editing files"));
         assert!(!text.contains("Foreign"));assert!(!text.contains("Finished"));assert!(!text.contains("retained output"));
@@ -5961,10 +5977,10 @@ mod tests {
         app.apply_operation_list(&json!({"task_id":"other","active_only":true,"operations":[]}));
         assert_eq!(app.live.as_ref().unwrap().worker_activities.len(),2);
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["units"][0]["attempt_id"]=json!("new-attempt");
-        assert!(!app.worker_activity_lines().iter().any(|line|line.to_string().contains("python3 -m unittest")));
+        assert!(!app.worker_activity_lines(true).iter().any(|line|line.to_string().contains("python3 -m unittest")));
         app.live.as_mut().unwrap().activity_fetched=Some(Instant::now()-Duration::from_secs(6));
-        assert!(!app.worker_activity_lines().iter().any(|line|line.to_string().contains("python3 -m unittest")));
-        app.live.as_mut().unwrap().phase="paused".into();assert!(app.worker_activity_lines().is_empty());
+        assert!(!app.worker_activity_lines(true).iter().any(|line|line.to_string().contains("python3 -m unittest")));
+        app.live.as_mut().unwrap().phase="paused".into();assert!(app.worker_activity_lines(true).is_empty());
     }
     #[test]
     fn recovery_events_are_readable_deduplicated_and_do_not_capture_ordinary_chat(){
@@ -5984,7 +6000,7 @@ mod tests {
         let mut app=worker_activity_app();app.composer.area.insert_str("Unsent steering");
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["units"][0]["recovery"]=json!({"phase":"reconciling","detail":"Validating the same receipt"});
         app.apply_operation_list(&json!({"task_id":"t-scope","active_only":true,"operations":[{"stage":"worker-cli","activity":{"label":"Running: python3 -m unittest"}}]}));
-        let text=app.worker_activity_lines().iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        let text=app.worker_activity_lines(true).iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
         assert!(text.contains("Recovery reconciling"));assert!(text.contains("Validating the same receipt"));assert!(text.contains("python3 -m unittest"));assert_eq!(app.composer.text(),"Unsent steering");
     }
     #[test]

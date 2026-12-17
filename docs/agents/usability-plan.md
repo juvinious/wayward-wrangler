@@ -27,7 +27,7 @@ failure, operator recheck and coordinator continuation on the same revision.
 See [check prerequisites](../ordinary-project-workflow.md#when-a-check-needs-a-system-dependency).
 
 Simple view pins the open topic’s activity and required action above the
-composer. Agent messages, live activity, time and usage are shared across views. Advanced also shows detailed service events. Terminal checks cover
+composer. Both views show agent messages, live activity and elapsed time. Advanced includes inline usage and detailed service events. Simple offers usage through `/status`. Terminal checks cover
 assignment, coordinator, checks, question and delivery, plus reconnecting and
 a stopped scheduler. See [everyday status](../tui-controls.md).
 

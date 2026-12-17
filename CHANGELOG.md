@@ -12,7 +12,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 - In Simple view, `/model` switches the coordinator model and thinking level in one review. `/thinking` changes the level alone. The header shows which model is active while a switch waits.
 
-- Simple view shows who is working on the current request, when checks are running, and when you need to act. Both views show agent activity, elapsed time, tokens and estimated remaining context.
+- Simple view shows who is working on the current request, when checks are running, and when you need to act. Both views show agent activity and elapsed time. Open `/status` for token usage and remaining context, or use Advanced to see them inline.
 
 - When a combined check reports a missing tool or build package, Waywr names it on the main screen. After setup, choose **Run checks again** in F9 to continue.
 
