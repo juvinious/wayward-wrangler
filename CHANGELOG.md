@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- An open Waywr TUI rings the terminal bell when work is delivered.
+
 - The coordinator keeps the text of unresolved review findings when a saved review has no linked commit.
 
 - Moving an idle project keeps unsent drafts in the moved folder. Late client and service writes no longer recreate its former directory.

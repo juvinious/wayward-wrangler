@@ -42,8 +42,8 @@ cover named-profile selection, mixed worker/reviewer packets, live project limit
 and ceilings retained in approved requests. Simple plan review shows the team
 and F6 shows reserved assignment models.
 
-Before this branch ships, verify the Simple-view follow-up in ordinary use:
-revise and approve a plan, observe delegation, detach, reopen and confirm delivery.
+The operator verified revision, approval, delegation, detach, reopen and final
+delivery on a live follow-up, and checked Simple, Advanced and `/status`.
 The [larger application trial](../roadmap.md#coordination-through-a-substantial-application)
 follows separately. Its live provider run needs operator authorization.
 

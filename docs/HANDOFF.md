@@ -1,10 +1,11 @@
 # Waywr handoff
 
-Simple shows agent activity and elapsed time. Advanced and `/status` also show
-reported tokens and estimated remaining context for the current topic. Terminal and service fixtures cover
-concurrent calls, pending usage, and disconnects. The operator confirmed plan
-revision, approval, delegation, detach and reopen on a live follow-up. Delivery
-and operator verification of the updated display remain open.
+The operator verified a live follow-up through revision, approval, delegation,
+detach, reopen and final delivery, and checked Simple, Advanced and `/status`.
+An open TUI now rings on new delivery. A PTY test observed one bell per new
+delivery, including a retained delivery received on reconnect. Worker progress
+and startup history stayed quiet. Audible or visual presentation depends on
+the operator’s terminal settings.
 
 Coordinator context retains unlinked review notes and applies validated
 dispositions to findings with known commit identities. The five earlier
@@ -24,12 +25,13 @@ each assignment. See [team profiles](provider-selection.md#team-profiles-and-max
 An isolated project exercised capped and unlimited reservations, mixed provider
 packets and a coordinator-selected worker profile. The limit applies across the
 project’s outstanding assignments; the service allows one active parent workflow.
-Operator feedback and live inference with these changes remain unverified.
+The live follow-up confirms delegation. Mixed-role routing and the worker limit
+have fixture coverage.
 
 PR and release builder setup now retries package downloads with refreshed indexes
 after an Ubuntu mirror 404. Local bootstrap checks passed. Hosted validation
 requires the next push.
 
-Next: confirm delivery of the running follow-up, then prepare the release.
+Next: prepare the release.
 The [larger application trial](roadmap.md#coordination-through-a-substantial-application)
 remains a later milestone.

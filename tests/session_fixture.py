@@ -50,6 +50,7 @@ class Fixture:
         self.commands = {}
         self.events = []
         self.drop_next_command_reply = False
+        self.drop_next_event_page = False
         self.lock = threading.Lock()
         self.closed = threading.Event()
         self.listener = socket.socket(socket.AF_UNIX)
@@ -91,7 +92,8 @@ class Fixture:
                     kind, request_id, payload = request["kind"], request["request_id"], request["body"]
                     if kind == "snapshot":
                         with self.lock:
-                            result = {"cursor": len(self.events), "tasks": [], "state_revision": len(self.events)}
+                            result = {"cursor": len(self.events), "tasks": [], "state_revision": len(self.events),
+                                      "recent_events": self.events[-64:]}
                         send(peer, "snapshot", request_id, result)
                     elif kind == "events_read":
                         after = payload["after_seq"]
@@ -99,6 +101,9 @@ class Fixture:
                         with self.lock:
                             selected = self.events[after:after + limit]
                             next_seq = after + len(selected)
+                            if selected and self.drop_next_event_page:
+                                self.drop_next_event_page = False
+                                return
                         if not selected:
                             time.sleep(min(payload.get("wait_ms", 0), 1000) / 1000)
                         send(peer, "events_result", request_id, {"events": selected, "next_seq": next_seq,

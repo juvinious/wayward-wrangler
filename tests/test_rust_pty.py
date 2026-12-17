@@ -16,6 +16,56 @@ from session_fixture import Fixture
 
 
 class RustPtyTest(unittest.TestCase):
+    def test_terminal_bell_on_new_delivery(self):
+        binary = os.environ.get("WAYWR_TEST_BINARY")
+        if not binary:
+            self.skipTest("Set WAYWR_TEST_BINARY to built Rust client")
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Fixture(Path(temp) / "session.sock")
+            self.addCleanup(fixture.close)
+
+            def publish(kind, branch):
+                with fixture.lock:
+                    fixture.events.append({"seq": len(fixture.events) + 1, "type": kind,
+                                           "body": {"main_branch": branch, "title": branch}})
+
+            publish("development.delivered", "old-target")
+            threading.Thread(target=fixture.serve, daemon=True).start()
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 150, 0, 0))
+            process = subprocess.Popen([binary, "--socket", str(fixture.path), "--project-key", "fixture",
+                                        "--release-id", "proof-v1", "--outbox-dir", str(Path(temp) / "outbox")],
+                                       stdin=slave, stdout=slave, stderr=slave)
+            os.close(slave)
+            output = bytearray()
+
+            def wait_for(marker):
+                deadline = time.monotonic() + 5
+                while marker not in output and time.monotonic() < deadline:
+                    if select.select([master], [], [], .05)[0]:
+                        output.extend(os.read(master, 65536))
+                self.assertIn(marker, output)
+
+            try:
+                wait_for(b"old-target")
+                publish("development.unit_integrated", "worker-result")
+                wait_for(b"worker-result")
+                self.assertEqual(output.count(b"\x07"), 0)
+                publish("development.delivered", "new-target")
+                wait_for(b"new-target")
+                publish("development.unit_integrated", "later-work")
+                wait_for(b"later-work")
+                self.assertEqual(output.count(b"\x07"), 1, "a new delivery should ring the terminal once")
+                with fixture.lock:
+                    fixture.drop_next_event_page = True
+                publish("development.delivered", "reconnect-target")
+                wait_for(b"reconnect-target")
+                self.assertEqual(output.count(b"\x07"), 2, "reconnect should ring for the missed delivery only")
+            finally:
+                process.terminate()
+                process.wait(timeout=3)
+
     def test_paste_submission_resize_and_terminal_restore(self):
         binary = os.environ.get("WAYWR_TEST_BINARY")
         if not binary:

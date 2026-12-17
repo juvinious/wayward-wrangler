@@ -30,6 +30,11 @@ and execution approvals. Browsing never grants authority or executes work.
 | Leave | Ctrl-Q from any overlay/editor; Ctrl-D with empty input; `/detach`, `/exit`, `/quit`. Save local draft and leave immediately without confirmation or settlement wait, including disconnected state. |
 | Interrupt / pause | Visible Interrupt action or `/interrupt` stops only the foreground coordinator directly. Show Stopping until settlement; typing and leaving remain available. `/pause` separately stops new dispatch; `/resume` continues it. |
 
+Both views ring the terminal bell once when the project delivers work while the
+TUI is open. You can leave the terminal tab in the background. Your terminal’s
+bell settings determine whether you hear a sound or see an indicator. Opening
+an already delivered project is quiet.
+
 Mouse capture is enabled only while the TUI runs and is restored on leave or
 startup failure. Other mouse events do not act as clicks or change focus. Terminal
 text selection may require Shift while capture is active.

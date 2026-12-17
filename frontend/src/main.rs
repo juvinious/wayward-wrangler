@@ -303,6 +303,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
     let event_key = key.clone();
     let event_release = release.clone();
     let initial_cursor = snapshot.body.get("cursor").and_then(Value::as_u64).unwrap_or(0);
+    let mut delivery_cursor = initial_cursor;
     thread::spawn(move||event_subscription::run(event_stream,event_socket,event_key,event_release,initial_cursor,event_revision,event_mutations,updates_tx));
 
     let mut _guard=TerminalGuard::enter()?;
@@ -695,6 +696,24 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
             }
         }
         while let Ok(update)=updates_rx.try_recv() {
+            // The subscription reads ordered pages. On reconnect it starts again
+            // at the snapshot cursor, so check the intervening retained events too.
+            let delivery_events = match update.kind.as_str() {
+                "events_result" => update.body["events"].as_array(),
+                "snapshot" if update.request_id == "reconnected-snapshot" =>
+                    update.body["recent_events"].as_array(),
+                _ => None,
+            };
+            for event in delivery_events.into_iter().flatten() {
+                if let Some(seq) = event["seq"].as_u64() {
+                    if seq > delivery_cursor && event["type"] == "development.delivered" {
+                        let mut output = stdout().lock();
+                        output.write_all(b"\x07")?;
+                        output.flush()?;
+                        delivery_cursor = seq;
+                    }
+                }
+            }
             let detail_reply=detail_request_id.as_deref()==Some(update.request_id.as_str());
             if detail_reply{detail_request_id=None;if update.kind!="task.result"{last_detail_revision=None;}}
             if coordinator_activity_request_id.as_deref()==Some(update.request_id.as_str()){
