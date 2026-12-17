@@ -517,7 +517,7 @@ impl Session {
                     && previous["pending"] != value["pending"] { return Ok(()); }
                 if kind=="workflow"&&matches!(previous["status"].as_str(),Some("cancelling"|"cancelled"|"delivered"))&&previous["status"]!=value["status"]&&!(previous["status"]=="cancelling"&&value["status"]=="cancelled"){return Err("Terminal/cancelling request fences stale observation; preserve current state".into());}
                 if kind=="workflow"&&previous["policy"]!=value["policy"]{return Err("Provider policy changed during observation; reload the current request without replay".into());}
-                if kind=="unit"&&previous["attempt_revision"]!=value["attempt_revision"]&&event_kind!="development.capacity_resumed"&&!(event_kind=="development.evidence_retrieved"&&previous["status"]=="running"&&value["status"]=="ready"&&value["receipt"]["status"]=="completed"&&value["evidence_context"]["source_operation"]==previous["operation_id"]&&value["attempt_revision"].as_u64()==previous["attempt_revision"].as_u64().map(|n|n+1)){return Err("Task routing changed before reservation; reload future attempt".into());}
+                if kind=="unit"&&previous["attempt_revision"]!=value["attempt_revision"]&&event_kind!="development.capacity_resumed"&&event_kind!="development.sign_in_fallback"&&!(event_kind=="development.evidence_retrieved"&&previous["status"]=="running"&&value["status"]=="ready"&&value["receipt"]["status"]=="completed"&&value["evidence_context"]["source_operation"]==previous["operation_id"]&&value["attempt_revision"].as_u64()==previous["attempt_revision"].as_u64().map(|n|n+1)){return Err("Task routing changed before reservation; reload future attempt".into());}
             }
         }
         if kind == "unit"
@@ -719,6 +719,9 @@ impl Session {
             }
             let text=strv(&body["payload"],"text")?;
             if text.trim().is_empty() || text.len()>16000{return Err("Answer is empty or too large".into())}
+            if work["question"]["kind"] == "assignment_sign_in" {
+                assignment_auth::answer(self,&tx,&work,text)?;
+            }
             if work["question"]["kind"] == "coordinator_retry" {
                 if !text.trim().eq_ignore_ascii_case("retry") {
                     return Err("The task is waiting. Reply retry to request a fresh coordinator decision.".into());
@@ -782,6 +785,7 @@ impl Session {
             }
             work["steering"].as_array_mut().unwrap().push(delta.clone());
             work["requirement_generation"] = json!(generation);
+            if work["question"]["kind"]=="assignment_sign_in"{work["question"]=Value::Null;}
             work["checks"] = Value::Null;
             work["summary"] = Value::Null;
             work["last_context_sha256"] = Value::Null;
@@ -953,6 +957,7 @@ struct Decision {
     #[serde(default)] delivery:Value,
 }
 mod qa;
+mod assignment_auth;
 
 pub fn result_schema(packet: &Value) -> Value {
     if packet["operation_kind"] == "conversation" {
@@ -1836,6 +1841,18 @@ impl Service {
                             let full=git(tree,&["diff","--no-ext-diff",strv(u,"base_commit")?,strv(u,"result_commit")?])?;
                             u["review_diff"]=json!(full.chars().take(56000).collect::<String>());
                             u["review_diff_provenance"]=json!({"full_sha256":sha256(full.as_bytes()),"total_bytes":full.len(),"included_bytes":u["review_diff"].as_str().unwrap().len(),"truncated":full.chars().count()>56000,"base_commit":u["base_commit"],"commit":u["result_commit"],"selection":"Selected diff; full source remains in the retained worktree"});
+                        } else if done["status"] == "failed" && crate::provider_selection::enabled(s)
+                            && assignment_auth::refused(&read(&attempt.directory.join("completion.json")).unwrap_or(Value::Null)) {
+                            if u["supersede_pending"] == true {
+                                u["status"]=json!("superseded");
+                            } else {
+                                u["status"]=json!("awaiting-sign-in");
+                                u["continuation_snapshot"]=if u["role"]=="review"{Value::Null}else{workspace_snapshot(Path::new(strv(u,"worktree")?))?};
+                                if assignment_auth::fallback_after_retry(s,w,u)? {
+                                    s.development_save("unit",strv(u,"unit_id")?,u,"development.sign_in_fallback")?;
+                                    return Ok(());
+                                }
+                            }
                         } else if done["status"] == "capacity-waiting" {
                             u["status"] = json!("capacity-waiting");
                             let refusal = capacity_proof(s, &directory)?;
@@ -1885,6 +1902,7 @@ impl Service {
             }
         }
         if crate::provider_selection::enabled(s) {
+            if assignment_auth::ask(s,w,&all)? { return Ok(()); }
             self.reconcile_development_attention(w)?;
         }
         self.sync_result_branch(w)?;
@@ -4964,6 +4982,69 @@ mod recovery_progress_tests{
     }
     fn ready(s:&Session,w:&Value,name:&str,profile:&str)->Value{
         json!({"unit_id":format!("{}-{name}",w["work_id"].as_str().unwrap()),"work_id":w["work_id"],"request_id":w["request_id"],"name":name,"title":name,"instructions":"Existing authorized fixture assignment","role":"implementation","requested_profile":profile,"status":"planned","paths":[format!("{name}.txt")],"start_after":[],"accept_after":[],"attempt_revision":1,"branch":format!("waywr/{}/tasks/{name}/work",w["work_id"].as_str().unwrap()),"worktree":worktree_path(s,w["work_id"].as_str().unwrap(),name).unwrap(),"base_commit":null})
+    }
+    #[test]
+    fn ordinary_worker_sign_in_waits_for_one_operator_decision_across_reopen() {
+        use crate::provider_selection as profiles;
+        for answer in ["retry","fallback"] {
+            let mut prefs=profiles::recovery_tests::prefs();
+            prefs["profiles"]["claude"]["binary"]=prefs["profiles"]["codex"]["binary"].clone();
+            prefs["profiles"]["claude"]["binary_sha256"]=prefs["profiles"]["codex"]["binary_sha256"].clone();
+            prefs["roles"]["implementation"]["allowed"]=json!(["codex","claude"]);
+            let (_root,service,mut w)=super::tests::fixture_with_preferences(prefs);
+            let s=&service.session;
+            let key=strv(&w,"work_id").unwrap().to_owned();
+            s.development_save("workflow",&key,&w,"fixture.idle").unwrap();
+            for name in ["first","second"] {
+                let unit=ready(s,&w,name,"claude");
+                s.development_save("unit",strv(&unit,"unit_id").unwrap(),&unit,"fixture.ready").unwrap();
+            }
+            service.start_development_units(&w).unwrap();
+            let refuse=|w:&Value| {for u in units(s,w).unwrap() {
+                assert_eq!(u["status"],"running");
+                let op=strv(&u,"operation_id").unwrap();
+                let dir=op_dir(s,&key,op);
+                let packet=read(&dir.join("packet.json")).unwrap();
+                let attempt=Attempt::create(&s.workflow.state,&dir,&s.key,&std::env::current_exe().unwrap(),&s.release,service.generation).unwrap();
+                for (name,value) in [
+                    ("claim.json",json!({"runner":{"fixture":true},"invocation_id":"fixture"})),
+                    ("spawn-committed.json",json!({"attempt_id":attempt.id})),
+                    ("completion.json",json!({"provider_selection_v1":true,"category":"authentication","known_completion":true,"settled":true,"action_valid":false,"no_model_request_sent":true})),
+                    ("receipt.json",json!({"schema_version":2,"attempt_id":attempt.id,"operation_id":op,"unit":attempt.unit,"packet_sha256":hash(&packet).unwrap(),"runner":{"fixture":true},"invocation_id":"fixture","status":"failed","exit_code":3}))
+                ]{write(&attempt.directory.join(name),&value,true).unwrap();}
+                write(&dir.join("invocation-reservation.json"),&json!({"attempt_id":attempt.id}),true).unwrap();
+            }};
+            refuse(&w);
+            service.tick_development_work(&mut w).unwrap();
+            assert_eq!(w["question"]["kind"],"assignment_sign_in","A credential refusal must reach the operator before the coordinator replans");
+            assert_eq!(w["question"]["provider"],"claude");
+            assert!(w["pending"].is_null());
+            service.tick_development_work(&mut w).unwrap();
+            let reopened=Session::open_existing(&s.project,&s.workflow.state,&s.key,&s.release).unwrap();
+            let question=reopened.development_record("workflow",&key).unwrap().unwrap()["question"].clone();
+            assert_eq!(question,w["question"]);
+            assert_eq!(question["assignments"].as_array().unwrap().len(),2);
+            let command=json!({"command_id":"login-choice","action":"development.reply","payload":{"work_id":key,"revision":w["revision"],"text":answer}});
+            let out=reopened.development_command(&command).unwrap();
+            assert_eq!(out["status"],"accepted");
+            assert_eq!(reopened.development_command(&command).unwrap(),out);
+            w=s.development_record("workflow",&key).unwrap().unwrap();
+            service.start_development_units(&w).unwrap();
+            for u in units(s,&w).unwrap() {
+                assert_eq!(u["status"],"running");
+                assert_eq!(u["attempt_revision"],2);
+                assert_eq!(u["selection"]["profile_id"],if answer=="retry"{"claude"}else{"codex"});
+            }
+            if answer=="retry" {
+                refuse(&w);
+                service.tick_development_work(&mut w).unwrap();
+                for u in units(s,&w).unwrap() {
+                    assert_eq!(u["status"],"running");
+                    assert_eq!(u["attempt_revision"],3);
+                    assert_eq!(u["selection"]["profile_id"],"codex");
+                }
+            }
+        }
     }
     #[test]
     fn worker_limit_is_shared_across_requests_and_unlimited_requires_explicit_selection() {

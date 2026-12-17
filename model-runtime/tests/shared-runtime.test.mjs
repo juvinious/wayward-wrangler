@@ -84,6 +84,6 @@ test('missing custom-provider credentials refuse before an HTTP request',async()
     let text='';child.stdout.on('data',c=>text+=c);child.stderr.resume();
     child.stdin.end(JSON.stringify({packet:{provider:'configured-endpoint',model:'model-outside-core',execution:{runtime:{config},options:{}}}}));
     assert.equal(await new Promise(done=>child.on('close',done)),3);
-    const final=JSON.parse(text.trim().split('\n').at(-1));assert.equal(final.request_sent,false);assert.equal(final.category,'configuration');assert.equal(http.calls(),0);
+    const final=JSON.parse(text.trim().split('\n').at(-1));assert.equal(final.request_sent,false);assert.equal(final.category,'authentication');assert.equal(http.calls(),0);
   }finally{await http.close();await rm(root,{recursive:true,force:true});}
 });

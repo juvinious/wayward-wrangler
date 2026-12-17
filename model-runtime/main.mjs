@@ -131,9 +131,10 @@ async function run(input) {
     let authenticated;
     try{authenticated=await models.getAuth(model);}catch{
       // OAuth refresh errors may contain token-exchange response bodies.
+      failure={category:"authentication"};
       throw Error(`Provider ${p.provider} credentials could not be loaded or refreshed; open /login in Waywr to sign in again`);
     }
-    if(!authenticated)throw Error(`Provider ${p.provider} needs credentials; open /login in Waywr, use waywr models login, or configure its SDK environment variable`);
+    if(!authenticated){failure={category:"authentication"};throw Error(`Provider ${p.provider} needs credentials; open /login in Waywr, use waywr models login, or configure its SDK environment variable`);}
     const submit={name:'submit_result',label:'Submit result',description:'Finish this assigned operation with the exact required structured result.',parameters:input.schema,
       execute:async(_id,value)=>{if(submitted!==undefined)throw Error('Result already submitted');submitted=value;return {content:[{type:'text',text:'Result recorded for application validation'}],details:{},terminate:true};}};
     const worker=p.operation_kind==='development-worker';

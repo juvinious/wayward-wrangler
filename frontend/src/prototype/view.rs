@@ -628,6 +628,8 @@ impl App {
             "development.dependency_combined"=>("Waywr","Dependency satisfied · Combined integration includes the required producer.".into()),
             "development.unit_outcome"=>("Waywr",format!("Worker {} · {}{}",body["name"].as_str().unwrap_or("task"),body["status"].as_str().unwrap_or("settled"),body["worker_report"]["summary"].as_str().map(|s|format!(" · {s}")).unwrap_or_default())),
             "development.worker_report_retained"=>("Waywr",format!("Worker {} · failed · {}",body["name"].as_str().unwrap_or("task"),body["worker_report"]["report"]["summary"].as_str().unwrap_or("Failure report retained; inspect evidence"))),
+            "development.sign_in_fallback"=>("Waywr",format!("Switching assignment · {} will continue with {} after sign-in failed.",body["title"].as_str().unwrap_or("Assignment"),body["requested_profile"].as_str().unwrap_or("its approved fallback"))),
+            "development.attention" if body["question"]["kind"]=="assignment_sign_in"=>("Waywr",format!("Sign-in needed · {} Open F9 to continue.",body["attention"].as_str().unwrap_or("A team profile needs credentials."))),
             "development.attention" if body["question"]["kind"] == "coordinator_retry" =>
                 ("Waywr", "Coordinator reply unavailable · Open F9 to request a fresh decision.".into()),
             "development.attention"=>("Waywr",format!("Development needs attention · {} · Use /reply for a saved coordinator question; /steer records an in-scope change.",body["attention"].as_str().unwrap_or("Inspect retained evidence"))),
@@ -5663,6 +5665,29 @@ mod tests {
         assert_eq!(app.modal, Modal::Actions);
         app.input(key(KeyCode::Esc));
         assert_eq!(app.modal, Modal::None);
+    }
+    #[test]
+    fn inbox_sign_in_resumes_only_the_saved_assignments() {
+        for (outcome,expected) in [("authenticated",Some("retry")),("cancelled",None),("failed",Some("fallback"))] {
+            let mut app=continuous_app();
+            app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]=json!({
+                "providers":{"discovery":{"providers":[{"id":"another"},{"id":"selected","login_methods":["apiKey"]}]}},
+                "workflows":[{"work_id":"t-scope","revision":7,"status":"attention","question":{"kind":"assignment_sign_in",
+                    "provider":"selected","prompt":"Sign in for the two workers","reason":"If sign-in fails, continue with backup.",
+                    "fallback_available":true,"fallback_names":"backup"}}]});
+            app.command("actions");
+            assert!(app.modal_body().1.contains("Use approved fallback"));
+            app.input(key(KeyCode::Enter));
+            assert_eq!(app.modal,Modal::Login);
+            assert!(app.modal_body().1.contains("selected"));
+            app.auth_update(json!({"type":"auth.completed","status":outcome}));
+            if let Some(answer)=expected {
+                let Some(LiveIntent::Dialogue(value))=app.take_intent()else{panic!("missing assignment reply")};
+                assert_eq!(value["action"],"development.reply");
+                assert_eq!(value["payload"]["work_id"],"t-scope");
+                assert_eq!(value["payload"]["text"],answer);
+            } else { assert!(app.take_intent().is_none());assert_eq!(app.modal,Modal::Actions); }
+        }
     }
     #[test]
     fn inbox_answers_the_selected_planning_question() {

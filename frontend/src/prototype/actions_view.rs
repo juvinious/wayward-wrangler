@@ -1,5 +1,8 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RequestKind {
+    SignIn,
+    AuthRetry,
+    AuthFallback,
     Retry,
     Recheck,
     DeliveryFiles,
@@ -26,7 +29,7 @@ impl PendingAction<'_> {
     fn shows_attention_banner(&self) -> bool {
         matches!(
             self.key.0,
-            RequestKind::DeliveryFiles | RequestKind::Recheck | RequestKind::Retry | RequestKind::Reply
+            RequestKind::SignIn | RequestKind::DeliveryFiles | RequestKind::Recheck | RequestKind::Retry | RequestKind::Reply
                 | RequestKind::Question
                 | RequestKind::Provider
                 | RequestKind::Candidate
@@ -47,6 +50,22 @@ impl App {
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
         {
+            if work["question"]["kind"]=="assignment_sign_in" {
+                let q=&work["question"];
+                let mut reply=serde_json::json!({"work_id":work["work_id"],"revision":work["revision"],"coordination_version":1,
+                    "question_sha256":waywr_backend::codec::canonical_sha256(q).unwrap_or_default(),"text":"retry"});
+                let reason=q["reason"].as_str();
+                actions.push(PendingAction {key:RequestKey(RequestKind::SignIn,serde_json::json!({"provider":q["provider"],
+                    "reply":reply,"fallback_available":q["fallback_available"],"reason":q["reason"]})),title:"Sign in to continue",description:prompt,
+                    reason,instruction:"Enter opens provider sign-in."});
+                actions.push(PendingAction{key:RequestKey(RequestKind::AuthRetry,reply.clone()),title:"Already signed in",description:"Retry these assignments with the selected profiles.",
+                    reason:None,instruction:"Enter retries the assignments."});
+                if q["fallback_available"]==true {
+                    reply["text"]=serde_json::json!("fallback");
+                    actions.push(PendingAction{key:RequestKey(RequestKind::AuthFallback,reply),title:"Use approved fallback",
+                        description:q["fallback_names"].as_str().unwrap_or("Alternate profile"),reason:None,instruction:"Enter resumes these assignments on the approved alternate profiles."});
+                }
+            } else {
             let (kind, title, instruction, answer) = match work["question"]["kind"].as_str() {
                 Some("coordinator_retry") => (RequestKind::Retry, "Retry coordinator", "Enter requests one fresh decision.", Some("retry")),
                 Some("check_prerequisite") => (RequestKind::Recheck, "Run checks again", "Press Enter after setup to rerun the saved checks.", Some("recheck")),
@@ -65,6 +84,7 @@ impl App {
                 reason: work["question"]["reason"].as_str(),
                 instruction,
             });
+            }
         }
         if let Some(work) = work
             && !matches!(work["status"].as_str(), Some("delivered" | "cancelled"))
@@ -236,6 +256,8 @@ impl App {
             (RequestKind::Retry, true) => "Enter retry · Esc inbox",
             (_, false) => "↑/↓ select · Enter open · D details · Esc close",
             (RequestKind::DeliveryFiles, true) => "↑/↓ scroll · Esc inbox",
+            (RequestKind::SignIn, true) => "Enter sign in · Esc inbox",
+            (RequestKind::AuthRetry | RequestKind::AuthFallback, true) => "Enter continue · Esc inbox",
             (RequestKind::Reply | RequestKind::Question, true) => "↑/↓ scroll · Enter answer · Esc inbox",
             (RequestKind::Setup, true) => "↑/↓ scroll · Enter settings · Esc inbox",
             (RequestKind::Plan, true) => "↑/↓ scroll · Enter review plan · Esc inbox",
@@ -347,7 +369,18 @@ impl App {
                 let key = actions[i].key.clone();
                 match key.0 {
                     RequestKind::DeliveryFiles => self.inbox_details = true,
-                    RequestKind::Recheck | RequestKind::Retry => {
+                    RequestKind::SignIn => {
+                        let provider=key.1["provider"].as_str().unwrap_or("");
+                        self.open_login(Some(provider.into()));
+                        if let Some(login)=self.login.as_mut() {
+                            login.providers.retain(|p|p["id"]==provider);
+                            if login.providers.is_empty(){login.providers.push(serde_json::json!({"id":provider}));}
+                            login.provider=0;
+                            login.stage=1;
+                            login.assignment=Some(key.1);
+                        }
+                    }
+                    RequestKind::AuthRetry | RequestKind::AuthFallback | RequestKind::Recheck | RequestKind::Retry => {
                         self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"development.reply","payload":key.1})));
                         self.modal = Modal::None;
                     }

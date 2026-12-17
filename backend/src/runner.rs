@@ -485,7 +485,7 @@ fn execute(
               "provider":packet["provider"],"model":packet["model"]}))
       });
       let capacity=refusal.is_some();
-      let category=if remote_unknown||!settled{"uncertain"}else if no_request{"configuration"}else if capacity{"capacity"}
+      let category=if remote_unknown||!settled{"uncertain"}else if no_request && terminal.is_some_and(|e|e["category"]=="authentication"){"authentication"}else if no_request{"configuration"}else if capacity{"capacity"}
           else if failure.is_some_and(|e|e["category"]=="authentication"){"authentication"}
           else if decoded.is_ok(){"completed"}else{"format"};
       evidence(directory,"completion.json",&json!({"schema_version":1,"provider_selection_v1":true,"category":category,"no_model_request_sent":no_request,"known_completion":status.code().is_some()&&!remote_unknown,"settled":settled,"capabilities_valid":true,"action_valid":decoded.is_ok()&&settled,"reason":decoded.as_ref().err(),"capacity":refusal}))?;

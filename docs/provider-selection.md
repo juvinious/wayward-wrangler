@@ -130,6 +130,22 @@ Lowering the project limit lets running assignments finish. New assignments wait
 for a slot. Each request also retains the limit shown when you approved its plan,
 so increasing the project limit applies within that request’s approved ceiling.
 
+### When an assignment needs sign-in
+
+If a worker, reviewer or tester lacks credentials or receives a confirmed
+authentication refusal before using tools, Waywr pauses new work on that
+request. It keeps the assignment and checkout. Open **F9 → Sign in to
+continue**. Assignments waiting on the same provider can resume together.
+You can detach and return to the same question.
+
+Successful sign-in retries the assignments with their selected profiles. If
+you signed in outside Waywr, choose **Already signed in**. If sign-in fails or
+the provider rejects the retry, Waywr uses the displayed fallback when one is
+approved. You can also select **Use approved fallback** directly. Waywr prefers
+the coordinator’s profile when the assignment’s role and policy allow it.
+Cancelling sign-in leaves the choice open. Credentials stay in the provider
+runtime’s private store or SDK environment.
+
 ## When the coordinator hits a provider limit
 
 - **Rate limit.** Waywr keeps the request and outstanding assignments. It uses
