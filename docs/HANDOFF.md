@@ -1,5 +1,11 @@
 # Waywr handoff
 
+Simple and Advanced show the same live agent activity, elapsed time and reported
+usage. Simple keeps its coordination prompts. Terminal and service fixtures cover
+concurrent calls, pending usage, and disconnects. The operator confirmed plan
+revision, approval, delegation, detach and reopen on a live follow-up. Delivery
+and operator verification of the updated display remain open.
+
 Coordinator context retains unlinked review notes and applies validated
 dispositions to findings with known commit identities. The five earlier
 context/history failures and the new review-note regression pass locally.
@@ -24,7 +30,6 @@ PR and release builder setup now retries package downloads with refreshed indexe
 after an Ubuntu mirror 404. Local bootstrap checks passed. Hosted validation
 requires the next push.
 
-Next: use the WIP launcher for an ordinary Simple-view follow-up. Review and
-revise the plan, approve, check delegation, detach/reopen and verify delivery.
-Release preparation follows that check. The [larger application trial](roadmap.md#coordination-through-a-substantial-application)
+Next: confirm delivery of the running follow-up, then prepare the release.
+The [larger application trial](roadmap.md#coordination-through-a-substantial-application)
 remains a later milestone.

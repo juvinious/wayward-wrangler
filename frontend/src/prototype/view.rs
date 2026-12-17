@@ -790,8 +790,7 @@ impl App {
         self.notice="Verified one candidate file. Read the full bundle before approval".into();self.mark();
     }
     pub fn apply_operation_list(&mut self,body:&Value){
-        let selected=self.live.as_ref().and_then(|live|live.selected(self.journal.selected_task))
-            .and_then(|task|task["task_id"].as_str()).map(str::to_owned);
+        let selected=self.operation_list_task(body["active_only"] == true).map(str::to_owned);
         if selected.as_deref()!=body["task_id"].as_str(){return;}
         if let Some(live)=self.live.as_mut(){
             let operations=body["operations"].as_array().cloned().unwrap_or_default();
@@ -921,7 +920,8 @@ impl App {
     }
     pub fn tick(&mut self) -> bool {
         let animate = self.journal.effects == "subtle" && self.journal.theme != "mono";
-        if !self.simple_coordination_view() && self.active_work().is_some() && self.activity_changed.elapsed() >= Duration::from_millis(if animate { 250 } else { 1000 }) {
+        let refresh_ms = if animate && !self.simple_coordination_view() { 250 } else { 1000 };
+        if self.activity_changed.elapsed() >= Duration::from_millis(refresh_ms) && self.active_work().is_some() {
             self.activity_changed = Instant::now();
             self.dirty = true;
         }
@@ -2696,12 +2696,12 @@ impl App {
             && operation.is_string() && *operation == recovery["operation_id"]
     }
     fn active_work(&self) -> Option<(String, Option<f64>)> {
-        if self.live.as_ref()?.phase != "running" || self.journal.connection!="connected" { return None; }
-        if let Some(turn) = self.queue_rows().into_iter().find(|row| row["status"] == "reserved"&&(!self.coordination_mode()||row["subject_id"]==self.conversation_subject)) {
+        if !self.activity_is_live() { return None; }
+        if let Some(turn) = self.foreground_coordinator() {
             return Some(("Coordinator working".into(), turn["started_at"].as_f64()));
         }
         let work = self.selected_development_workflow()?;
-        let pending = work.get("pending").filter(|_| !Self::pending_operation_blocked(work));
+        let pending = work.get("pending").filter(|_| work["status"] == "running" && !Self::pending_operation_blocked(work));
         let dev = self.development_view();
         let workers: Vec<_> = dev["units"].as_array().into_iter().flatten()
             .filter(|unit| unit["work_id"] == work["work_id"] && unit["status"] == "running").collect();
@@ -2711,9 +2711,8 @@ impl App {
             _ if !workers.is_empty() => "Working",
             _ => return None,
         };
-        let started = pending.and_then(|op| op["started_at"].as_f64()).into_iter()
-            .chain(workers.iter().filter_map(|unit| unit["started_at"].as_f64()))
-            .min_by(f64::total_cmp);
+        let started = if let Some(op) = pending.filter(|p| p.is_object()) { op["started_at"].as_f64() }
+            else { workers.iter().filter_map(|u| u["started_at"].as_f64()).min_by(f64::total_cmp) };
         let label = if workers.is_empty() { stage.into() } else { format!("{stage} · {} workers", workers.len()) };
         Some((label, started))
     }
@@ -2724,35 +2723,54 @@ impl App {
             .filter(|unit|unit["work_id"] == work["work_id"] && unit["status"] == "running")
             .collect()
     }
-    pub fn wants_worker_activity(&self) -> bool {
-        !self.simple_coordination_view() && self.journal.connection == "connected" && !self.active_workers().is_empty()
+    fn activity_is_live(&self) -> bool {
+        self.journal.connection == "connected" && self.live.as_ref().is_some_and(|live|
+            live.phase == "running" && !matches!(live.service_attention["status"].as_str(), Some("recovering" | "stopped")))
     }
+
+    fn pending_coordinator(&self) -> Option<&Value> {
+        let work = self.selected_development_workflow()?;
+        (work["status"] == "running" && work["pending"]["kind"] == "coordinate" &&
+            !Self::pending_operation_blocked(work)).then_some(&work["pending"])
+    }
+
+    pub fn wants_worker_activity(&self) -> bool {
+        self.activity_is_live() && (self.pending_coordinator().is_some() || !self.active_workers().is_empty())
+    }
+
+    pub fn operation_list_task(&self, active_only: bool) -> Option<&str> {
+        if active_only && self.coordination_mode() { self.conversation_scope_task_id() }
+        else { self.live.as_ref()?.selected(self.journal.selected_task)?["task_id"].as_str() }
+    }
+
+    fn recent_activity(&self, stage: &Value, attempt: &Value) -> Option<&Value> {
+        let live = self.live.as_ref()?;
+        if !stage.is_string() || live.activity_task_id.as_deref() != self.operation_list_task(true)
+            || !live.activity_fetched.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            return None;
+        }
+        live.worker_activities.iter().find(|op| op["stage"] == *stage &&
+            (attempt.is_null() || *attempt == op["attempt_id"])).map(|op| &op["activity"])
+    }
+
     fn worker_activity_lines(&self) -> Vec<Line<'static>> {
-        let Some(live) = self.live.as_ref() else { return Vec::new(); };
-        let selected = live.selected(self.journal.selected_task).and_then(|task|task["task_id"].as_str());
-        let fresh = live.activity_task_id.as_deref() == selected && self.journal.connection == "connected" &&
-            live.activity_fetched.is_some_and(|at|at.elapsed() < Duration::from_secs(5));
         let tone = Tone::for_theme(&self.journal.theme);
         let mut lines = Vec::new();
         for (index, unit) in self.active_workers().iter().enumerate() {
             let title = ["title", "name", "unit_id"].into_iter().filter_map(|key|unit[key].as_str())
                 .find(|value| !value.is_empty()).unwrap_or("Worker");
-            let operation = live.worker_activities.iter().find(|op|op["stage"] == unit["operation_id"] &&
-                (unit["attempt_id"].is_null() || unit["attempt_id"] == op["attempt_id"]));
+            let operation = self.recent_activity(&unit["operation_id"], &unit["attempt_id"]);
             let recovery_label=unit["recovery"].is_object().then(||format!("Recovery {} · {}",unit["recovery"]["phase"].as_str().unwrap_or("observed"),unit["recovery"]["detail"].as_str().unwrap_or("Evidence retained"))).filter(|_|unit["recovery"]["phase"]!="resolved");
-            let activity = if let Some(label)=recovery_label.as_deref(){label}else if fresh { operation.and_then(|op|op["activity"]["label"].as_str())
-                .unwrap_or("Working · waiting for activity details") } else { "Working · activity details unavailable" };
+            let activity = if let Some(label)=recovery_label.as_deref(){label}else { operation.and_then(|op|op["label"].as_str()).unwrap_or("Working · activity details unavailable") };
             let prefix = if index == 0 { "  └ • " } else { "    • " };
             // Plain, bounded metadata; command output remains exclusively in /output.
             let title = Self::safe(title).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect::<String>();
-            lines.push(Line::styled(format!("{prefix}{title}"), Style::default().fg(tone.text)));
+            let time = Self::elapsed_label(unit["started_at"].as_f64(), waywr_backend::execution::now());
+            lines.push(Line::styled(format!("{prefix}{title}{time}"), Style::default().fg(tone.text)));
             lines.push(Line::styled(format!("      {}", Self::safe(activity)), Style::default().fg(tone.muted)));
-            if fresh {if let Some(usage)=operation.map(|op|&op["activity"]["usage"]).filter(|u|u.is_object()){
-                let remaining=match (usage["context_window"].as_u64(),usage["context_tokens"].as_u64()){
-                    (Some(window),Some(used))=>format!("{} context tokens remaining (estimate)",window.saturating_sub(used)),_=>"context remaining unknown".into()};
-                let cost=usage["cost"].as_f64().map(|c|format!("${c:.4} (estimated/reported)")).unwrap_or_else(||"unknown".into());
-                lines.push(Line::styled(format!("      tokens in {} · out {} · cost {} · {}",usage["input"],usage["output"],cost,remaining),Style::default().fg(tone.muted)));
-            }}
+            if let Some(usage) = operation.map(|op| &op["usage"]).filter(|u| u.is_object()) {
+                lines.extend(Self::usage_lines(usage, tone.muted));
+            }
         }
         lines
     }
@@ -2766,14 +2784,16 @@ impl App {
             let style = Style::default().fg(tone.accent);
             spans.push(Span::styled(character.to_string(), if animate && index.abs_diff(phase) > 2 { style.add_modifier(Modifier::DIM) } else { style }));
         }
-        let elapsed = started.filter(|at| at.is_finite() && *at <= now).map(|at| {
+        spans.push(Span::styled(format!("{} · /output inspect", Self::elapsed_label(started, now)), Style::default().fg(tone.muted)));
+        Some(Line::from(spans))
+    }
+    fn elapsed_label(started: Option<f64>, now: f64) -> String {
+        started.filter(|at| at.is_finite() && *at <= now).map(|at| {
             let seconds = (now - at).max(0.) as u64;
             if seconds >= 3600 { format!("{}h {}m {}s", seconds / 3600, seconds / 60 % 60, seconds % 60) }
             else if seconds >= 60 { format!("{}m {}s", seconds / 60, seconds % 60) }
             else { format!("{seconds}s") }
-        });
-        spans.push(Span::styled(format!("{} · /output inspect", elapsed.map(|time| format!(" ({time})")).unwrap_or_default()), Style::default().fg(tone.muted)));
-        Some(Line::from(spans))
+        }).map(|time| format!(" ({time})")).unwrap_or_default()
     }
     pub fn coordinator_activity_request(&self)->Option<Value>{
         let c=self.live.as_ref()?.conversation.as_ref()?;
@@ -2807,6 +2827,16 @@ impl App {
         let stale=status=="reserved"&&runtime["observed_at"].as_f64().is_none_or(|at|waywr_backend::execution::now()-at>5.);
         let activity=if stale{"Activity refresh unavailable"}else if status=="reserved"{runtime["activity"]["label"].as_str().unwrap_or("Activity unavailable")}else{""};
         let usage=&runtime["usage"];
+        let mut lines = vec![
+            Line::styled(Self::safe(&format!("{observed} · {status} · {}/{} · thinking {}{}",
+                runtime["provider"].as_str().unwrap_or("unknown"),runtime["model"].as_str().unwrap_or("unknown"),
+                runtime["thinking"].as_str().unwrap_or("unknown"),if activity.is_empty(){String::new()}else{format!(" · {activity}")})),Style::default().fg(tone.muted)),
+        ];
+        lines.extend(Self::usage_lines(usage, tone.muted));
+        lines
+    }
+
+    fn usage_lines(usage: &Value, color: Color) -> Vec<Line<'static>> {
         let count=|key:&str|usage[key].as_u64().map(|n|n.to_string()).unwrap_or_else(||"unknown".into());
         let cost=usage["cost"].as_f64().filter(|n|n.is_finite()&&*n>=0.).map(|n|format!("${n:.4} (estimate)")).unwrap_or_else(||"unknown".into());
         let context=match (usage["context_window"].as_u64().filter(|n|*n>0),usage["context_tokens"].as_u64()){
@@ -2814,11 +2844,8 @@ impl App {
             _=>"remaining unknown".into(),
         };
         vec![
-            Line::styled(Self::safe(&format!("{observed} · {status} · {}/{} · thinking {}{}",
-                runtime["provider"].as_str().unwrap_or("unknown"),runtime["model"].as_str().unwrap_or("unknown"),
-                runtime["thinking"].as_str().unwrap_or("unknown"),if activity.is_empty(){String::new()}else{format!(" · {activity}")})),Style::default().fg(tone.muted)),
-            Line::styled(format!("Tokens in {} · out {} · cache read {} / write {} · cost {}",count("input"),count("output"),count("cacheRead"),count("cacheWrite"),cost),Style::default().fg(tone.muted)),
-            Line::styled(format!("Context {context} · account quota unavailable"),Style::default().fg(tone.muted)),
+            Line::styled(format!("Tokens in {} · out {} · cache read {} / write {} · cost {}",count("input"),count("output"),count("cacheRead"),count("cacheWrite"),cost),Style::default().fg(color)),
+            Line::styled(format!("Context {context} · account quota unavailable"),Style::default().fg(color)),
         ]
     }
     fn conversation_text(&self, width: u16) -> Text<'static> {
@@ -2856,12 +2883,23 @@ impl App {
             if !text.is_empty(){lines.push(Line::styled("• Coordinator · provisional",Style::default().fg(Tone::for_theme(&self.journal.theme).accent)));
                 lines.extend(Self::result_lines(&Self::safe(text),width,Tone::for_theme(&self.journal.theme)));}
         }
-        if !self.simple_coordination_view() {
-            if let Some(line) = self.active_work_line(waywr_backend::execution::now()) {
-                lines.push(line);
-                lines.extend(self.worker_activity_lines());
-                lines.push(Line::from(""));
+        if let Some(line) = self.active_work_line(waywr_backend::execution::now()) {
+            lines.push(line);
+            if let Some(pending) = self.pending_coordinator() {
+                let activity = self.recent_activity(&pending["operation_id"], &pending["attempt_id"]);
+                if let Some(label) = activity.and_then(|a|a["label"].as_str()) {
+                    lines.push(Line::styled(Self::safe(label), Style::default().fg(Tone::for_theme(&self.journal.theme).muted)));
+                }
+                if let Some(usage) = activity.map(|a| &a["usage"]).filter(|u| u.is_object()) {
+                    lines.extend(Self::usage_lines(usage, Tone::for_theme(&self.journal.theme).muted));
+                } else {
+                    lines.push(Line::from("Coordinator · Usage pending"));
+                }
             }
+            lines.extend(self.worker_activity_lines());
+            lines.push(Line::from(""));
+        }
+        if self.pending_coordinator().is_none() || self.foreground_coordinator().is_some() {
             lines.extend(self.coordinator_activity_lines());
         }
         Text::from(lines)
@@ -5381,6 +5419,53 @@ mod tests {
         }
     }
     #[test]
+    fn everyday_live_activity_times_and_meters_each_current_operation() {
+        let mut app = worker_activity_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = json!({"version":1});
+        let now = waywr_backend::execution::now();
+        chat["turns"] = json!([{"subject_id":"discussion","status":"completed","runtime":{"usage":{"input":99999}}}]);
+        chat["development"]["workflows"][0]["pending"] =
+            json!({"operation_id":"coord","kind":"coordinate","started_at":now-65.});
+        chat["development"]["units"][0]["started_at"] = json!(now-130.);
+        chat["development"]["units"][1]["status"] = json!("submitted");
+        let update = json!({"task_id":"t-scope","active_only":true,"operations":[
+            {"stage":"coord","activity":{"label":"Reading project files","usage":{"input":1234,"output":56,"context_tokens":1490,"context_window":4096}}},
+            {"stage":"worker-storage","activity":{"label":"Running tests","usage":{"input":345,"output":12,"context_tokens":500,"context_window":1000}}}
+        ]});
+        app.apply_operation_list(&update);
+        let mut term = Terminal::new(TestBackend::new(100,30)).unwrap();
+        let mut screen = |app: &mut App| {
+            term.draw(|frame|app.render(frame,Duration::ZERO)).unwrap();
+            term.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>()
+        };
+        let visible = screen(&mut app);
+        for expected in ["1m ","2m ","Reading project files","Running tests","1234","345","2606","500"] {
+            assert!(visible.contains(expected), "Missing {expected} in Simple view");
+        }
+        assert!(!visible.contains("99999"));
+        app.set_view_mode(true);
+        let advanced = screen(&mut app);
+        for reading in ["1m ", "2m ", "Reading project files", "1234", "345", "2606", "500"] {
+            assert!(advanced.contains(reading), "Missing {reading} in Advanced view");
+        }
+        app.set_view_mode(false);
+        assert!(app.wants_worker_activity());
+        app.focus=Focus::Activity;
+        app.activity_changed=Instant::now()-Duration::from_secs(2);
+        app.dirty=false;
+        app.tick();
+        assert!(app.dirty, "Simple view must refresh the active timer without new messages");
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["units"][0]["status"]=json!("submitted");
+        assert!(app.wants_worker_activity(), "A coordinator working alone still needs telemetry");
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][0]["pending"]["operation_id"]=json!("next");
+        let waiting=screen(&mut app);
+        assert!(waiting.contains("Usage pending") && !waiting.contains("1234"));
+        app.journal.connection="reconnecting".into();
+        assert!(!screen(&mut app).contains("Coordinator working"));
+    }
+
+    #[test]
     fn everyday_status_follows_current_work_and_keeps_diagnostics_in_advanced() {
         let mut app = worker_activity_app();
         let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
@@ -5395,10 +5480,10 @@ mod tests {
             terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect::<String>()
         };
         let working = screen(&mut app);
-        assert!(!app.wants_worker_activity());
+        assert!(app.wants_worker_activity());
         assert!(working.contains("Worker · Python storage"), "{working}");
         assert!(working.contains("No input needed"));
-        assert!(!working.contains("Tokens in") && !working.contains("development.cleanup_intent"));
+        assert!(working.contains("Tokens in") && !working.contains("development.cleanup_intent"));
         assert!(!working.contains("Foreign worker"));
         app.set_view_mode(true);
         let details = screen(&mut app);

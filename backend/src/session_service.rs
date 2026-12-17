@@ -515,25 +515,37 @@ impl Service {
         let mut operations=Vec::new();
         if self.session.development(){
             let active_only=body["active_only"].as_bool().unwrap_or(false);
-            let active:std::collections::BTreeSet<String>=self.session.development_records("unit")?.into_iter()
-                .filter(|unit|unit["work_id"]==task_id && unit["status"]=="running")
-                .filter_map(|unit|unit["operation_id"].as_str().map(str::to_owned)).collect();
+            let db = self.session.workflow.connection()?;
+            let mut query = db.prepare("SELECT json_extract(record_json,'$.operation_id')
+                FROM development_records WHERE kind='unit' AND work_id=?1 AND json_extract(record_json,'$.status')='running'
+                UNION SELECT json_extract(record_json,'$.pending.operation_id') FROM development_records
+                WHERE kind='workflow' AND id=?1 AND json_extract(record_json,'$.status')='running'
+                AND json_extract(record_json,'$.pending.kind')='coordinate'").map_err(|e| e.to_string())?;
+            let active = query.query_map([task_id], |r| r.get::<_,Option<String>>(0)).map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?.into_iter().flatten()
+                .collect::<std::collections::BTreeSet<_>>();
             let root=self.session.workflow.state.join("session/development").join(task_id);
             if root.is_dir(){
-                let mut dirs=fs::read_dir(&root).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-                dirs.sort_by_key(|e|e.file_name());
-                for entry in dirs {
-                    let stage=entry.file_name().to_string_lossy().into_owned();
-                    if active_only && !active.contains(&stage){continue;}
-                    if !entry.path().join("operation.json").is_file(){continue;}
-                    let operation=read(&entry.path().join("operation.json"))?;
-                    if !entry.path().join("active-host-attempt.json").exists(){
+                let dirs = if active_only {
+                    active.iter().filter(|id| Path::new(id).file_name() == Some(id.as_str().as_ref()))
+                        .map(|id| root.join(id)).collect::<Vec<_>>()
+                } else {
+                    let mut dirs = fs::read_dir(&root).map_err(|e| e.to_string())?
+                        .map(|entry| entry.map(|e|e.path())).collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
+                    dirs.sort();
+                    dirs
+                };
+                for dir in dirs {
+                    let stage=dir.file_name().unwrap().to_string_lossy().into_owned();
+                    if !dir.join("operation.json").is_file(){continue;}
+                    let operation=read(&dir.join("operation.json"))?;
+                    if !dir.join("active-host-attempt.json").exists(){
                         operations.push(json!({"stage":stage,"attempt_id":null,"status":"prepared",
                             "output_available":false,"terminal":false,
                             "activity":{"status":"starting","label":"Starting · waiting for host attempt"}}));
                         continue;
                     }
-                    let attempt=Attempt::load(&self.session.workflow.state,&entry.path())?;
+                    let attempt=Attempt::load(&self.session.workflow.state,&dir)?;
                     let activity=if active.contains(&stage){crate::worker_activity::current(&attempt.directory)}else{Value::Null};
                     operations.push(json!({"stage":stage,"attempt_id":attempt.id,"provider":operation["provider"],"model":operation["model"],
                         "terminal":attempt.directory.join("receipt.json").exists(),
@@ -1554,7 +1566,21 @@ mod tests {
         assert!(list["operations"][0]["attempt_id"].is_string());
         assert_eq!(list["operations"][0]["activity"]["label"],"Running: cargo test");
         assert!(!list.to_string().contains("never display"));
-        assert_eq!(service.operation_list(&json!({"task_id":id})).unwrap()["operations"].as_array().unwrap().len(),3);
+        // The next coordinator call runs alongside the worker; historical stages stay excluded.
+        let work = json!({"work_id":id,"status":"running","pending":{"kind":"coordinate","operation_id":"coord"}});
+        db.execute("INSERT INTO development_records VALUES('workflow',?1,?1,?2)",rusqlite::params![id,work.to_string()]).unwrap();
+        let coord = state.join("session/development").join(id).join("coord");
+        operation::prepare_host(&state,&coord,&json!({"schema_version":1,"operation_kind":"development-coordinator",
+            "operation_id":"coord","task_id":id,"task_version":1,"run_id":id,"stage":"coordinate",
+            "role":"coordinator","provider":"fake","model":"fake","message":"fixture"}),key).unwrap();
+        let attempt=Attempt::create(&state,&coord,key,&service.config.runner,&service.session.release,service.generation).unwrap();
+        write(&attempt.directory.join("runtime-progress.json"), &json!({"activity":{"label":"Reading files"},
+            "usage":{"input":1234,"context_tokens":1500,"context_window":4096}}), false).unwrap();
+        let concurrent=service.operation_list(&json!({"task_id":id,"active_only":true})).unwrap();
+        assert_eq!(concurrent["operations"].as_array().unwrap().len(),2);
+        assert_eq!(concurrent["operations"][0]["stage"],"coord");
+        assert_eq!(concurrent["operations"][0]["activity"]["usage"]["input"],1234);
+        assert_eq!(service.operation_list(&json!({"task_id":id})).unwrap()["operations"].as_array().unwrap().len(),4);
         assert!(service.operation_list(&json!({"task_id":"other","active_only":true})).is_err());
         service.writer.shutdown().unwrap();
     }

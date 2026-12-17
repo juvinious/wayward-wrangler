@@ -676,10 +676,9 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
                 }
             }
         }
-        if (app.modal==Modal::Worker || app.wants_worker_activity()) && operation_request_id.is_none() &&
-            last_operation_fetch.elapsed()>=Duration::from_secs(1){
-            if let Some(task_id)=app.live.as_ref().and_then(|live|live.tasks.get(app.journal.selected_task))
-                .and_then(|task|task["task_id"].as_str()){
+        if operation_request_id.is_none() && last_operation_fetch.elapsed()>=Duration::from_secs(1) &&
+            (app.modal==Modal::Worker || app.wants_worker_activity()){
+            if let Some(task_id)=app.operation_list_task(app.modal!=Modal::Worker){
                 let id=command_id(&mut counter);
                 if commands_tx.try_send(("operation.list".into(),id.clone(),json!({"task_id":task_id,"active_only":app.modal!=Modal::Worker}))).is_ok(){
                     operation_request_id=Some(id);last_operation_fetch=Instant::now();
