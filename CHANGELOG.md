@@ -12,7 +12,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 - Moving an idle project keeps unsent drafts in the moved folder. Late client and service writes no longer recreate its former directory.
 
-- Use `/roles` to mix coordinator, worker and reviewer profiles and set **Max workers**. The default is two. Simple plan review shows the team and limit, and F6 shows the models used on assignments.
+- Use `/roles` to mix coordinator, worker and reviewer profiles and set **Max workers**. The default is two. The footer shows whether Space adds or removes the selected profile. Simple plan review shows the team and limit, and F6 shows the models used on assignments.
 
 - In Simple view, `/model` switches the coordinator model and thinking level in one review. `/thinking` changes the level alone. The header shows which model is active while a switch waits.
 

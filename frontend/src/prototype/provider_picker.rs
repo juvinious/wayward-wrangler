@@ -233,6 +233,25 @@ impl App {
         }
         self.mark();
     }
+    fn role_membership_hint(&self, role: &str) -> String {
+        let names = self.provider_names();
+        let Some(name) = names.get(self.provider_index % names.len().max(1)) else {
+            return "Add a profile in 1 Profiles".into();
+        };
+        // provider_names reads the same settings draft.
+        let prefs = &self.provider_edit.as_ref().unwrap()["preferences"];
+        if Self::role_default(prefs, role) == Some(name.as_str()) {
+            return if names.len() == 1 {
+                "Only profile · Add another in 1 Profiles to change the default".into()
+            } else {
+                "Choose another default to remove this profile".into()
+            };
+        }
+        let allowed = prefs["roles"][role]["allowed"].as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(name.as_str())));
+        let action = if allowed { "removes from" } else { "adds to" };
+        format!("Space {action} {}", Self::role_label(role))
+    }
     fn provider_footer(&self) -> String {
         if self.provider_picker.is_some() {
             return "Type to filter · ↑/↓ or Tab/Shift-Tab select · PgUp/PgDn page\nHome/End first/last · Enter choose · Ctrl-R refresh provider · Esc back".into();
@@ -240,10 +259,17 @@ impl App {
         if self.provider_typing {
             return "Editing · arrows/Home/End cursor · Enter accept · Esc cancel\nTab/Shift-Tab accept and move focus · S saves after leaving the editor".into();
         }
+        let role_hint;
         let local = match self.provider_section {
             0 => "A use saved model & share project context · ↑/↓ or Tab/Shift-Tab field · Enter choose/edit · Del remove profile · F models",
             1 if self.provider_row == waywr_backend::provider_selection::ROLES.len() => "↑/↓ row · ←/→ choose No limit or 1–16 workers",
-            1 => "↑/↓ row · ←/→ profile · Space allowed · Enter default · I inherit · W worker",
+            1 => {
+                let role = waywr_backend::provider_selection::ROLES[self.provider_row];
+                let action = self.role_membership_hint(role);
+                let inherit = if role == "coordinator" { "" } else { " · I inherit" };
+                role_hint = format!("{action}\n↑/↓ role · ←/→ profile · Enter set default{inherit} · W worker default");
+                &role_hint
+            }
             2 => "↑/↓ role · ←/→ profile · Space append/remove fallback",
             3 => "←/→ profile · Enter use model & share project context · I interrupt mode · C cancel switch",
             4 => "↑/↓ task · ←/→ profile · P pin · A allowed set · I inherit",

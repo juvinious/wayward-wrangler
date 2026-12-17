@@ -75,6 +75,11 @@ impl App {
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default()
     }
+    fn role_default<'a>(prefs: &'a Value, role: &str) -> Option<&'a str> {
+        prefs["roles"][role]["default"].as_str().or_else(|| {
+            prefs[if role == "coordinator" { "coordinator" } else { "worker_default" }].as_str()
+        })
+    }
     fn remove_profile(&mut self, name: &str) {
         let prefs = &mut self.provider_edit.as_mut().unwrap()["preferences"];
         let count = prefs["profiles"].as_object().unwrap().len();
@@ -522,8 +527,7 @@ impl App {
             }
             1 => {
                 for (i,role) in waywr_backend::provider_selection::ROLES.iter().enumerate() {
-                    let default = p["roles"][role]["default"].as_str().or_else(||
-                        p[if *role == "coordinator" {"coordinator"} else {"worker_default"}].as_str()).unwrap_or("unconfigured");
+                    let default = Self::role_default(p, role).unwrap_or("unconfigured");
                     let profile = &p["profiles"][default];
                     let allowed = p["roles"][role]["allowed"].as_array().map(|ids|
                         ids.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_else(||default.to_owned());
@@ -632,6 +636,28 @@ mod provider_ui_tests {
         app.input(Event::Key(KeyEvent::new(KeyCode::F(3),KeyModifiers::NONE)));
         app
     }
+    #[test]
+    fn roles_footer_explains_selected_profile_membership() {
+        let mut app = navigation_app();
+        let press = |app: &mut App, code| app.input(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        press(&mut app, KeyCode::Char('2'));
+        assert!(capture(&mut app, 80, 24, "roles-one-profile").contains("Add another in 1 Profiles"));
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('+'));
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Down);
+        for (key, hint) in [
+            (None, "Space adds to Worker"),
+            (Some(KeyCode::Char(' ')), "Space removes from Worker"),
+            (Some(KeyCode::Char(' ')), "Space adds to Worker"),
+            (Some(KeyCode::Left), "Choose another default to remove this profile"),
+        ] {
+            if let Some(key) = key { press(&mut app, key); }
+            let screen = capture(&mut app, 80, 24, "role-membership");
+            assert!(screen.contains(hint), "Missing role hint: {hint}");
+        }
+    }
+
     #[test]
     fn roles_form_saves_mixed_team_and_explicit_worker_limit() {
         let mut app = navigation_app();

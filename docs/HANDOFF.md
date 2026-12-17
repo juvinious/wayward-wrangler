@@ -16,7 +16,9 @@ including a different parent. Its draft, dirty worktree and history survived
 and both old paths stayed absent. Late writes and missing-database reconnects
 have focused regressions. See [moving a project](project-layout.md#moving-a-project-folder).
 
-`/roles` sets project worker limits and profile choices for each role. Simple
+`/roles` shows whether Space adds or removes the selected profile for the
+highlighted role, or how to replace its default. A rendered keyboard test covers
+both toggle directions and the single-profile case. Simple
 plan review shows role models and the approved limit. F6 shows which model took
 each assignment. See [team profiles](provider-selection.md#team-profiles-and-max-workers).
 
