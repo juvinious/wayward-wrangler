@@ -679,6 +679,10 @@ impl Service {
         if self.session.continuous()&&matches!(body["action"].as_str(),Some("withdraw_queued"|"continue_held"|"confirm_question_disposition")){return self.session.dialogue_command(body)}
         if self.session.scope_enabled() && !self.session.development() && !matches!(body["action"].as_str(),Some("submit_message"|"select_coordinator"|"cancel_conversation"|"stop_session"|"resume_session"|"answer_conversation"|"save_proposal_revision"|"authorize_scope")){return Ok(json!({"status":"rejected","code":"outside_increment","message":"Scope only: worker execution, admission and consultation are unavailable"}));}
         if self.session.development()&&body["action"].as_str().is_some_and(|a|a.starts_with("candidate.")){let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;return crate::candidate::command(&self.session,body)}
+        if self.session.development() && body["action"] == "delivery.manage" {
+            let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
+            return crate::deliverable::command(&self.session,body);
+        }
         if self.session.development()&&body["action"]=="project.setup" {return crate::project_workflow::command(&self.session,body)}
         if self.session.development() && matches!(body["action"].as_str(),Some("development.resume"|"development.steer"|"development.reply"|"development.cancel")) {let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;return self.session.development_command(body)}
         if crate::provider_selection::enabled(&self.session) && body["action"].as_str().is_some_and(|a|a.starts_with("providers.")){

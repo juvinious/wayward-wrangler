@@ -33,6 +33,7 @@ pub enum Modal {
     PlanReview,
     PlanChanges,
     ViewMode,
+    Deliverable,
     Question,
     QuestionConfirm,
     Queue,
@@ -75,6 +76,7 @@ struct Command {
     shortcut: &'static str,
 }
 const COMMANDS: &[Command] = &[
+    Command {name:"deliverable",description:"Manage a finished local delivery",shortcut:""},
     Command {name:"mode",description:"Choose Simple or Advanced view",shortcut:""},
     Command { name:"resume",description:"Resume this paused session",shortcut:"" },
     Command {name:"login",description:"Sign in to a model provider",shortcut:"F3 G"},
@@ -262,6 +264,7 @@ pub struct App {
     reviewed_plan: Option<String>,
     revision_editor: Composer,
     card_action: usize,
+    delivery_draft: Option<DeliveryDraft>,
     delivery_turn: Option<String>,
     finished_turns: VecDeque<String>,
     finished_inputs: VecDeque<String>,
@@ -387,7 +390,7 @@ impl App {
             live,
             pending_primary_task: None,
             submission_draft: None,
-            scope_edit:None,scope_editor:Composer::default(),scope_field:1,scope_ack:None,scope_step:0,conversation_subject:"discussion".into(),queue_index:0,login:None,restored_queue_input:None,last_queue_restore:None,conversation_revision_request:false,question_confirmation:None,project_edit:None,provider_edit:None,catalog_status:String::new(),provider_section:0,provider_index:0,provider_row:0,provider_field:0,provider_typing:false,provider_interrupt:false,provider_picker:None,provider_follow:true,provider_activation:None,coordinator_choice:None,
+            delivery_draft:None,scope_edit:None,scope_editor:Composer::default(),scope_field:1,scope_ack:None,scope_step:0,conversation_subject:"discussion".into(),queue_index:0,login:None,restored_queue_input:None,last_queue_restore:None,conversation_revision_request:false,question_confirmation:None,project_edit:None,provider_edit:None,catalog_status:String::new(),provider_section:0,provider_index:0,provider_row:0,provider_field:0,provider_typing:false,provider_interrupt:false,provider_picker:None,provider_follow:true,provider_activation:None,coordinator_choice:None,
         };
         if app.live.is_none() { app.schedule(); }
         if app.journal.effects == "subtle" {
@@ -608,7 +611,8 @@ impl App {
             "development.combined_checks" if body["question"]["kind"] == "check_prerequisite" =>
                 ("Waywr", format!("Check needs setup · {}", body["question"]["prompt"].as_str().unwrap_or("Open F9 for details."))),
             "development.combined_checks"=>("Waywr",format!("Combined checks {} · Inspect the command results and exact integration commit.",if body["checks"]["result"]["passed"]==true{"passed"}else{"failed"})),
-            "development.delivered"=>("Waywr",if body["delivery"]["kind"]=="github-pr"{format!("Delivery complete · PR merged: {} · local target {}. Inspect the exact merged/candidate commits and history.",body["delivery"]["url"],body["delivery"]["local_target"])}else{format!("Delivery complete · Combined checks passed and target {} advanced. Inspect the exact commit and request history.",body["main_branch"].as_str().unwrap_or("main"))}),
+            "delivery.managed"=>("Waywr",format!("{} · {} {}",body["target"].as_str().unwrap_or("Working branch"), match body["operation"].as_str(){Some("merge")=>"merged into",Some("rebase")=>"rebased onto",_=>"deleted after integration into"},body["destination"].as_str().unwrap_or("destination"))),
+            "development.delivered"=>("Waywr",if body["delivery"]["kind"]=="github-pr"{format!("Delivery complete · PR merged: {} · local target {}. Inspect the exact merged/candidate commits and history.",body["delivery"]["url"],body["delivery"]["local_target"])}else{format!("Delivery complete · Combined checks passed and target {} advanced. Open /deliverable to manage the working branch.",body["main_branch"].as_str().unwrap_or("main"))}),
             "development.promotion_intent"=>("Waywr",format!("Final checks accepted · {} completion queued.",body["kind"].as_str().unwrap_or("selected"))),
             "development.publication_wait"=>("Waywr",format!("PR awaiting checks/review · {}\nNormal GitHub gates apply; the local target has not advanced.",body["publication"]["pr"]["url"])),
             "development.resource_retired"=>("Waywr",format!("Owned resource retired · {}\nExact Git objects retained at {}. Receipts/history remain available.",body["path"],body["archive_ref"])),
@@ -1577,6 +1581,7 @@ impl App {
         }
     }
     fn enabled_reason(&self, name: &str) -> Option<&'static str> {
+        if name=="deliverable" {return self.delivery_unavailable();}
         if name=="roles" {return (self.development_view()["providers"]["schema_version"] != 1).then_some("Open a project with team profiles")}
         if name=="mode"{return (!self.continuous_mode()).then_some("Available in project conversation")}
         if name=="actions" {return (!self.development_mode()).then_some("No project development session")}
@@ -1657,6 +1662,7 @@ impl App {
         }
         if self.live.is_some() {
             match name {
+                "deliverable" => self.open_deliverable(),
                 "roles" => {
                     self.open(Modal::Settings);
                     self.provider_section = 1;
@@ -2352,6 +2358,7 @@ impl App {
             self.detach_now();return;
         }
         if self.modal==Modal::Login{self.login_key(event);return;}
+        if self.modal==Modal::Deliverable {self.deliverable_input(event);return;}
         if self.plan_input(&event){return;}
         if self.coordination_mode() && self.modal == Modal::None && self.focus == Focus::Composer
             && (self.draft_reply.is_none() || (self.journal.target != Target::ReplyFirst && self.composer.text().is_empty())) {
@@ -3769,6 +3776,7 @@ impl App {
     }
     fn modal_body(&self) -> (String, String) {
         if matches!(self.modal,Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges){return self.plan_body();}
+        if self.modal == Modal::Deliverable {return self.deliverable_body();}
         if self.modal == Modal::Actions {return self.actions_body();}
         if self.modal == Modal::Question && self.question_from_inbox { return self.inbox_question_body(); }
         if self.modal==Modal::Login{return self.login_body();}
@@ -3829,7 +3837,7 @@ impl App {
             Modal::History => self.input_history_body(),
             Modal::ScopeEditor=>("Edit saved scope".into(),"Use Tab to select a field, edit, save or discard. No model call.".into()),
             Modal::Queue|Modal::QuestionConfirm=>("Unavailable".into(),"This bound release does not expose continuous conversation controls.".into()),
-            Modal::None|Modal::Actions|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
+            Modal::None|Modal::Deliverable|Modal::Actions|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
         }
     }
     fn live_modal_body(&self) -> (String,String) {
@@ -3993,7 +4001,7 @@ impl App {
             Modal::History => self.input_history_body(),
             Modal::ScopeEditor=>("Edit saved scope".into(),"Use Tab to select a field, edit, save or discard. No model call.".into()),
             Modal::Queue|Modal::QuestionConfirm=>("Unavailable".into(),"Continuous conversation controls require the compatible release.".into()),
-            Modal::None|Modal::Status|Modal::Actions|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
+            Modal::None|Modal::Status|Modal::Deliverable|Modal::Actions|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
         }
     }
     fn render_modal(
@@ -4059,6 +4067,8 @@ impl App {
             let safe = Self::safe(&body);
             frame.render_stateful_widget(List::new(safe.lines()).highlight_symbol("› ")
                 .highlight_style(base.fg(accent).add_modifier(Modifier::REVERSED)), content, &mut state);
+        }else if self.modal==Modal::Deliverable && self.delivery_draft.as_ref().is_some_and(|d|matches!(d.step, DeliveryStep::Title|DeliveryStep::Body)){
+            self.scope_editor.area.set_style(base);frame.render_widget(&self.scope_editor.area,content);
         }else if self.modal==Modal::PlanChanges{
             frame.render_widget(paragraph,Rect::new(content.x,content.y,content.width,2));
             self.revision_editor.area.set_style(base);
@@ -4068,7 +4078,7 @@ impl App {
             let edit_rect=Rect::new(content.x,content.y+hint_h,content.width,content.height.saturating_sub(hint_h));
             self.scope_editor.area.set_style(base);self.scope_editor.area.set_cursor_style(if self.modal_action==1{base.add_modifier(Modifier::REVERSED)}else{base});frame.render_widget(&self.scope_editor.area,edit_rect);
         }else{frame.render_widget(paragraph.scroll((self.modal_scroll, 0)), content);}
-        let actions = if guided {self.plan_controls()} else if self.modal == Modal::Actions {
+        let actions = if self.modal==Modal::Deliverable {self.delivery_controls().into()} else if guided {self.plan_controls()} else if self.modal == Modal::Actions {
             self.inbox_controls().into()
         } else if self.modal == Modal::Question && self.question_from_inbox {
             if self.question_modal_key == self.pending_conversation_question().map(Self::question_key) {
@@ -6283,6 +6293,30 @@ mod tests {
     }
 
 
+    #[test]
+    fn ordinary_deliverable_reviews_the_branch_and_message_before_merge() {
+        let mut app=continuous_app();
+        let dev=&mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
+        *dev=json!({"workflows":[{"work_id":"t-scope","status":"delivered","delivery":{"kind":"checked-local","commit":"abc","target":"waywr-work"},"summary":{"text":"Added a tray."}}],"project_setup":{"observed":{"branches":{"main":"def","waywr-work":"abc"}}}});
+        app.command("deliverable");
+        assert_eq!(app.modal,Modal::Deliverable);
+        assert!(app.modal_body().1.contains("Added a tray."));
+        for _ in 0..4 {app.input(key(KeyCode::Enter));assert!(app.take_intent().is_none());}
+        assert!(app.modal_body().1.contains("into main (def)"));
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(msg))=app.take_intent()else{panic!("missing confirmed action")};
+        assert_eq!(msg["action"],"delivery.manage");
+        assert_eq!(msg["payload"]["destination_head"],"def");
+        assert_eq!(msg["payload"]["source_head"],"abc");
+        assert_eq!(msg["payload"]["body"],"Added a tray.");
+    }
+    #[test]
+    fn ordinary_deliverable_requires_finished_local_work() {
+        let mut app = continuous_app();
+        app.command("deliverable");
+        assert!(app.notice.contains("completed local delivery"), "{}",app.notice);
+        assert!(app.take_intent().is_none());
+    }
     #[test]fn closed_native_settings_never_offer_allowance_or_emit_authorization(){let mut a=continuous_app();let c=a.live.as_mut().unwrap().conversation.as_mut().unwrap();c["chat"]["status"]=json!("blocked");c["chat"]["profile"]["mode"]=json!("native");c["chat"]["reason"]=json!("Builtin plugin boundary unproven");a.open(Modal::Settings);a.input(key(KeyCode::Tab));assert_eq!(a.modal_action,0);let mut t=Terminal::new(TestBackend::new(100,36)).unwrap();t.draw(|f|a.render(f,Duration::ZERO)).unwrap();let screen=t.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();assert!(!screen.contains("Authorize six"));assert!(screen.contains("Native admission unavailable"));a.input(key(KeyCode::Enter));assert!(a.take_intent().is_none());}
 
     #[test]fn development_policy_drift_resets_review_and_payload_binds_exact_policy(){
@@ -6414,3 +6448,5 @@ include!("candidate_view.rs");
 include!("login_view.rs");
 
 include!("actions_view.rs");
+
+include!("deliverable_view.rs");

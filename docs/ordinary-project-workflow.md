@@ -14,26 +14,41 @@ identity. Existing project setup and approvals are not replaced by new defaults.
 F3 → 7 Project selects committed baseline/ref, named target, checked local or GitHub
 PR completion, human validation, retention and finite argv recipes. Scope approval
 shows and freezes those choices. Saving preferences does not authorize execution.
-New projects recommend committed HEAD, a detected default/upstream/current target,
-checked local delivery and no universal human validation gate; both validation
-settings are available in Details. The approval card calls out required human review. Ambiguous/missing baseline or target
-blocks execution with the specific setup choice needed.
+First-time interactive setup asks for the working branch (default `waywr-work`)
+and starting revision (default `HEAD`). In an empty folder Waywr initializes
+`main` with an empty commit and creates the working branch there. In an existing
+repository it creates the working branch at the chosen commit and leaves your
+checkout on its current branch. An existing working branch keeps its tip.
+Later plans start from that tip. Selecting `main` or `master` displays a warning
+because delivery will advance it directly. Existing projects retain their saved
+target. Change it under **F3 → 7 Project** for future approvals.
 
-For a new local project using HEAD, F5 in chat selects the project files and
-displayed target branch. F3 → 7 Project offers the full set of choices.
-Non-Git/unborn input requires explicit initial-file selection and the initial
-scope approval of a hashed source manifest. Changes after approval refuse import.
-Credential/state/dependency paths and symlinks are excluded. Existing files are never
-implicitly committed. Committed-base development excludes dirty edits and can proceed
-in isolated worktrees without stashing/resetting the primary checkout. Local delivery
-fast-forwards the named target. Unrelated untracked files stay in place. If the
-target checkout has staged or modified tracked files, or an incoming file would
-overwrite a local file, the main screen names the file and gives the next step.
-Press F9, select **Finish local delivery**, and press Enter for the affected
-branch and instructions. Move a conflicting untracked file outside the project
-to keep a copy. For tracked changes, review the edits and stash or commit them.
-Waywr rechecks automatically. A target with no checkout advances by
-compare-and-swap. A changed target commit requires checking the updated candidate.
+A folder with uncommitted initial files uses a hashed file list. Approval of
+the first plan authorizes that import. Changed inputs require a new review.
+Waywr excludes credential locations, application state, dependency directories
+and symlinks. Checked local delivery advances the working branch after the
+combined checks pass. If the checkout has staged edits or a conflicting file,
+F9 → **Finish local delivery** shows which file needs attention.
+
+## Manage a local delivery
+
+Open `/deliverable` after the coordinator and assignments finish. Review the
+delivered task and choose a local destination. The action applies to the
+working branch tip, which can include several deliveries.
+
+- **Merge into…** lets you edit the merge commit title and body. Confirm to
+  merge the work into the destination. If it already contains the work,
+  Waywr reports success without adding a commit.
+- **Rebase onto…** updates the working branch against the destination. You can
+  inspect and test the rebased result before choosing Merge. The delivery
+  record retains the commit that originally passed checks.
+- **Delete working branch…** removes the local branch once the destination
+  contains its tip. The checked delivery remains in history.
+
+Switch any checkout using the working branch to another branch before rebasing
+or deleting it. Waywr protects primary branches from these two operations.
+Conflicting changes leave both branch tips intact. If either tip moves while
+you review an action, reopen the command to review the current branches.
 
 ## Project knowledge and recipes
 

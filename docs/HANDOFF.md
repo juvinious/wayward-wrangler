@@ -1,6 +1,8 @@
 # Waywr handoff
 
-The current checkpoint adds **QA / Tester** as an independent role. The
+New projects default to `waywr-work` and offer local branch actions through `/deliverable`. Disposable Git tests exercise divergence, conflict, merge messages and branch retirement. See [local deliveries](ordinary-project-workflow.md#manage-a-local-delivery).
+
+The preceding checkpoint adds **QA / Tester** as an independent role. The
 coordinator can delegate verification on a submitted commit or the current
 integration head. F6 shows the revision, criterion and observed result.
 See [delegated verification](agents/task-profile-routing.md#delegated-verification)

@@ -49,6 +49,11 @@ a paused dispatch state; `waywr resume` explicitly resumes execution. Repeated
 `/exit` also closes an already paused view. Explicit selection uses `waywr --project DIR`;
 both `--project DIR` and `--project=DIR` are routed.
 
+On first setup, press Enter to accept `waywr-work` as the working branch and
+`HEAD` as its starting revision. New deliveries advance that branch. After
+delivery, open `/deliverable` to review the summary and merge into a local
+destination such as `main`. [Working with deliveries](docs/ordinary-project-workflow.md#manage-a-local-delivery)
+
 Linux with a systemd user manager, Node >=22.19, Git and util-linux `flock` is the
 current execution platform. Configure the selected provider's SDK authentication;
 no Codex/Claude executable is required. The model runtime is trusted same-UID code,

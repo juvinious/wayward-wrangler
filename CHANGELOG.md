@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- New projects deliver to `waywr-work` by default. Choose a starting revision at setup and use `/deliverable` to merge, rebase or retire the working branch locally.
+
 - Choose a QA / Tester profile in Roles. F6 shows the tested commit, check results and any prerequisite the tester identified.
 
 - Coordinator calls can wait or switch to an approved fallback after a confirmed provider limit. Oversized inputs can retry with paged evidence. Roles shows when a profile change takes effect.

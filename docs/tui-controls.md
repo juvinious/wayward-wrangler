@@ -119,3 +119,5 @@ Interruption is a request to stop one operation. Uncertain settlement still fenc
 replay, replacement or conflicting writes for that operation; it cannot prevent
 closing the UI. Whole-workflow cancellation and destructive resource removal are
 separate explicit actions. Neither detach nor a new message discards prior work.
+
+After local delivery, `/deliverable` opens branch actions. Use arrows or Tab to choose an action and destination, Enter to continue, and Esc to go back. Merge includes editable title and body steps before confirmation.

@@ -782,13 +782,13 @@ mod proposal_presentation_tests {
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| app.render(frame, Duration::ZERO)).unwrap();
         let screen: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
-        assert!(screen.contains("Use project files on branch main"), "{screen}");
+        assert!(screen.contains("Use project files on branch waywr-work"), "{screen}");
         app.input(key(KeyCode::F(5)));
         let Some(LiveIntent::Dialogue(command)) = app.take_intent() else { panic!("Missing setup choice") };
         assert_eq!(command["action"], "project.setup");
         assert_eq!(command["payload"]["expected_revision"], 3);
         assert_eq!(command["payload"]["settings"]["baseline_input"], "initialize-files");
-        assert_eq!(command["payload"]["settings"]["target"], "main");
+        assert_eq!(command["payload"]["settings"]["target"], "waywr-work");
         assert_eq!(command["payload"]["settings"]["retention"], "retain");
         assert_eq!(app.composer.text(), "my draft");
         assert!(app.take_intent().is_none());

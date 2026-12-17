@@ -21,15 +21,48 @@ fn selected(input:Option<String>,project:&Path,default:&Path)->io::Result<PathBu
         fs::create_dir_all(parent)?;Ok(parent.canonicalize()?.join(path.file_name().ok_or_else(||err("Path has no name"))?))
     }
 }
+fn prompt_project_defaults(project:&Path, input:&mut impl io::BufRead, output:&mut impl Write)->io::Result<(String,String)> {
+    use waywr_backend::project_workflow::{DEFAULT_WORK_BRANCH,primary_branch,valid_working_branch};
+    fn field(input:&mut impl io::BufRead, output:&mut impl Write,label:&str,default:&str)->io::Result<String>{
+        write!(output,"{label} [{default}]: ")?; output.flush()?;
+        let mut line=String::new();
+        if input.read_line(&mut line)? == 0 {return Err(err("Project setup cancelled"));}
+        Ok(if line.trim().is_empty(){default.to_owned()}else{line.trim().to_owned()})
+    }
+    let working=loop {
+        let name=field(input,output,"Working branch for deliveries",DEFAULT_WORK_BRANCH)?;
+        if !valid_working_branch(&name){writeln!(output,"Choose a valid local Git branch name.")?;continue;}
+        if primary_branch(&name) {
+            writeln!(output,"Warning: accepted deliveries will advance {name} directly.")?;
+            if !matches!(field(input,output,"Use this primary branch? yes/no","no")?.to_lowercase().as_str(),"y"|"yes"){continue;}
+        }
+        break name;
+    };
+    let observed=waywr_backend::project_workflow::detect(project);
+    let start=loop {
+        let rev=field(input,output,"Starting revision for a new working branch","HEAD")?;
+        if (!rev.starts_with('-') && !rev.chars().any(char::is_control)) &&
+           (observed["head"].is_null() && rev=="HEAD" || waywr_backend::development::git(project,&["rev-parse","--verify",&format!("{rev}^{{commit}}")]).is_ok()) { break rev; }
+        writeln!(output,"Choose an existing commit or ref (HEAD for a new repository).")?;
+    };
+    Ok((working,start))
+}
+
 fn init_project(project:&Path)->io::Result<()> {
     waywr_backend::project_layout::check(project).map_err(err)?;
+    use std::io::IsTerminal;
+    let (working,start)=if io::stdin().is_terminal() && io::stderr().is_terminal() {
+        prompt_project_defaults(project,&mut io::stdin().lock(),&mut io::stderr().lock())?
+    }else{(waywr_backend::project_workflow::DEFAULT_WORK_BRANCH.to_owned(),"HEAD".to_owned())};
     let preferences=waywr_backend::model_runtime::initial_preferences().map_err(err)?;
+    let baseline_input=waywr_backend::project_workflow::initialize_git(project,&working,&start).map_err(err)?;
     let root=project.join(".waywr");fs::create_dir_all(&root)?;
     let key=random_token().map_err(err)?;
-    write_bytes(&root.join("project.toml"),format!("schema_version = 2\nproject_key = \"{key}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 6\n").as_bytes(),true).map_err(err)?;
+
     write(&root.join("coordinator.json"),&preferences,true).map_err(err)?;
 
-    waywr_backend::project_workflow::initialize(project).map_err(err)?;
+    waywr_backend::project_workflow::initialize_with(project,&working,&start,baseline_input).map_err(err)?;
+    write_bytes(&root.join("project.toml"),format!("schema_version = 2\nproject_key = \"{key}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 6\n").as_bytes(),true).map_err(err)?;
     Ok(())
 }
 fn registry(args:&[String])->io::Result<PathBuf>{
@@ -690,6 +723,20 @@ mod registry_tests {
         other=ready.clone();other.ipc="/fixture/run/other.sock".into();
         assert!(previous_service_root(&other,"old-build",&arguments,&executable).is_err());
         assert!(previous_service_root(&ready,"wrong-build",&arguments,&executable).is_err());
+    }
+    #[test]
+    fn ordinary_init_prompts_for_branch_and_start_and_warns_about_primary() {
+        let d=tempfile::tempdir().unwrap();
+        let mut output=Vec::new();
+        let pair=prompt_project_defaults(d.path(),&mut &b"main\n\n\n\n"[..],&mut output).unwrap();
+        assert_eq!(pair,("waywr-work".into(),"HEAD".into()));
+        assert!(String::from_utf8(output).unwrap().contains("advance main directly"));
+        waywr_backend::project_workflow::initialize_git(d.path(),&pair.0,&pair.1).unwrap();
+        let observed=waywr_backend::project_workflow::detect(d.path());
+        assert_eq!(observed["branch"],"main");
+        assert!(observed["head"].is_string());
+        assert_eq!(observed["branches"]["waywr-work"],observed["head"]);
+        assert_eq!(observed["dirty"],"");
     }
     #[test]fn normal_init_has_live_profile_without_seeded_requests_or_fake_workflow(){
         let d=tempfile::tempdir().unwrap();init_project(d.path()).unwrap();let root=d.path().join(".waywr");let p=read(&root.join("coordinator.json")).unwrap();assert_eq!(p["schema_version"],3);assert_eq!(p["coordinator"],"default");assert!(waywr_backend::provider_selection::Preferences::parse(&p).is_ok());assert!(!root.join("workflow.toml").exists());assert!(!root.join("state/state.sqlite").exists());

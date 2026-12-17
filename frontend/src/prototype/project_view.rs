@@ -1,7 +1,7 @@
 const PROJECT_FIELDS: [(&str, &str); 11] = [
     ("baseline", "Starting commit"),
     ("baseline_input", "Starting files"),
-    ("target", "Target branch"),
+    ("target", "Working branch (delivery target)"),
     ("completion", "Finish work via"),
     ("human_validation", "Review before integration"),
     ("retention", "Worker checkouts"),
@@ -31,7 +31,7 @@ impl App {
             return None;
         }
         if settings["target"].is_null() {
-            settings["target"] = serde_json::json!(setup["observed"]["recommended_target"].as_str().unwrap_or("main"));
+            settings["target"] = serde_json::json!(setup["observed"]["recommended_target"].as_str().unwrap_or(waywr_backend::project_workflow::DEFAULT_WORK_BRANCH));
         }
         settings["baseline_input"] = serde_json::json!("initialize-files");
         Some(settings)
@@ -171,6 +171,10 @@ impl App {
                 text.push_str(&format!("• {blocker}\n"));
             }
         }
+        if draft["target"].as_str().is_some_and(waywr_backend::project_workflow::primary_branch) {
+            text.push_str("Warning: accepted deliveries will advance your primary branch directly.\n");
+        }
+        if draft["continue_on_target"] == true { text.push_str("Starting commit seeds a new branch. Later work continues from its tip.\n"); }
         for (i, (field, label)) in PROJECT_FIELDS.iter().enumerate() {
             let selected = self.provider_row == i;
             let value = &draft[*field];
