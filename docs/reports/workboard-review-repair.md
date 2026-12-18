@@ -32,5 +32,8 @@ regression reproduced the stalled submission, then dispatched a new attempt on
 the same local Git branch before integration. A simulated worker response
 submitted the corrected descendant. The test verified the first result stayed
 archived and a review of the prior commit could not authorize the replacement.
-The first live handover found an attached TUI. Live repair and resubmission
-are still pending.
+The first live handover found an attached TUI. After detach, the running
+service executable was confirmed at build `0a79cad`. An ordinary reply to the
+question saved by the old coordinator resumed the approved request. The service
+recorded the foundation assignment running under Opus on attempt 2 with repair
+parent `f57a43c`. Live resubmission and review were pending at this checkpoint.
