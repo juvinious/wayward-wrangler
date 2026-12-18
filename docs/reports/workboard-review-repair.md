@@ -69,3 +69,10 @@ entry. That finding led to the chat transcript change.
 After the transcript fix, the operator confirmed acceptance, verified delivery
 on `waywr-work`, and used `/deliverable` to merge the reviewed work into the
 local `main` branch.
+
+## Assignment sign-in recovery
+
+During the editor handbook follow-up, `editor-handbook-docs` paused for xAI
+sign-in at 10:29. At 10:30 the operator retried, and F6 showed the same
+handbook assignment running on `xai/grok-4.5` under its existing approval.
+The operator confirmed recovery while the worker was still writing the handbook.
