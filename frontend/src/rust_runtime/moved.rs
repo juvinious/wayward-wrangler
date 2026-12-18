@@ -100,7 +100,7 @@ pub(super) fn adopt_if_moved(project: &Path, state: &Path, args: &[String]) -> i
         }
         Ok(())
     };
-    super::super::rust_maintenance::stop_quiescent_verified(project, state, key, verify)
+    super::super::rust_maintenance::stop_quiescent_verified(project, state, key, false, verify)
         .map_err(|e| err(format!("Could not adopt the moved project: {e}")))?;
     let _service = FileLock::exclusive(&state.join("session/service.lock")).map_err(err)?;
     let _registry = FileLock::exclusive(&registry(args)?.join("registry.lock")).map_err(err)?;

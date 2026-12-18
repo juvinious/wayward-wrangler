@@ -296,10 +296,10 @@ fn handover_idle_service(ready:&Ready)->io::Result<Option<String>> {
         return Err(err("Previous service did not prove this project's state; service preserved"));
     }
     drop(peer);
-    if super::rust_maintenance::stop_quiescent_project(&ready.project,&ready.state,&ready.key).is_err(){
+    if let Err(reason) = super::rust_maintenance::stop_quiescent_project(&ready.project,&ready.state,&ready.key){
         // The UI speaks the existing wire contract. A busy owner is a connection
         // target, not an update error. Retain its exact release in IPC only.
-        eprintln!("waywr: Connected to the running project service; application replacement will occur when idle.");
+        eprintln!("waywr: Using the previous project service ({prior}). Update deferred: {reason}");
         return Ok(Some(prior.to_owned()));
     }
     // Owned units are transient --collect units. Never rewrite a persistent or

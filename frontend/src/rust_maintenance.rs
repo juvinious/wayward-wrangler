@@ -80,13 +80,69 @@ fn state_digest(state:&Path)->io::Result<String>{
     }
     Ok(waywr_backend::codec::lower_hex(hash.finalize().as_ref()))
 }
-pub(super) fn host_attempts_quiescent(state:&Path,key:&str)->io::Result<()> {
-    fn visit(dir:&Path,state:&Path,key:&str)->io::Result<()>{
+fn unit_properties(unit: &str) -> io::Result<String> {
+    let output = Command::new("systemctl").args(["--user", "show",
+        "--property=Id,ActiveState,SubState,MainPID,ControlGroup,InvocationID,Restart,ExitType,RemainAfterExit,CollectMode,Transient,WorkingDirectory,KillMode", unit]).output()?;
+    if !output.status.success() { return Err(err("Cannot verify exact host unit for release change")); }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+fn stop_unit(unit: &str) -> io::Result<()> {
+    let status = Command::new("systemctl").args(["--user", "stop", unit]).status()?;
+    if !status.success() { return Err(err(format!("Could not stop the helper in {unit}"))); }
+    Ok(())
+}
+fn check_attempt_unit(
+    attempt: &Path, unit: &str, receipt: Option<&Value>, settle_helpers: bool,
+    mut show: impl FnMut(&str) -> io::Result<String>, stop: impl FnOnce(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let text = show(unit)?;
+    let properties = text.lines().filter_map(|line| line.split_once('=')).collect::<std::collections::HashMap<_,_>>();
+    let get = |name| properties.get(name).copied().unwrap_or("");
+    if get("Id") != unit { return Err(err("Host unit identity differs from attempt")); }
+    if matches!(get("ActiveState"), "inactive" | "failed") { return check_observed_stop(&text, unit); }
+    let same_invocation = receipt.is_some_and(|r| {
+        let invocation = get("InvocationID");
+        invocation.len() == 32 && invocation.bytes().all(|b| b.is_ascii_hexdigit())
+            && r["unit"] == unit && r["invocation_id"] == invocation
+    });
+    let runner_exited = same_invocation && get("ActiveState") == "active" && get("MainPID") == "0"
+        && get("Restart") == "no" && get("ExitType") == "cgroup" && get("RemainAfterExit") == "yes"
+        && get("CollectMode") == "inactive";
+    if runner_exited && get("SubState") == "exited" && get("ControlGroup").is_empty() { return Ok(()); }
+    // Older runners could finish and record a failure while a spawned helper still
+    // occupied this invocation. Stop only the positively identified transient group.
+    if settle_helpers && runner_exited && get("SubState") == "running"
+        && get("Transient") == "yes" && get("KillMode") == "control-group"
+        && Path::new(get("WorkingDirectory")) == attempt
+        && Path::new(get("ControlGroup")).is_absolute() && Path::new(get("ControlGroup")).ends_with(unit)
+        && receipt.is_some_and(|r| r["status"] == "failed" && r["exit_code"].is_i64()
+            && r["error"] == "Worker descendants not quiescent; no synchronization")
+    {
+        stop(unit)?;
+        // A completed stop job must still be followed by an observation. An unknown
+        // or still-running unit continues to fence release replacement.
+        return check_observed_stop(&show(unit)?, unit);
+    }
+    Err(err(format!("Host attempt unit {unit} is active or unverified; release change refused")))
+}
+fn check_observed_stop(text: &str, unit: &str) -> io::Result<()> {
+    let properties: std::collections::HashMap<_,_> =
+        text.lines().filter_map(|line| line.split_once('=')).collect();
+    if properties.get("Id") != Some(&unit) || !matches!(properties.get("ActiveState"),Some(&"inactive" | &"failed"))
+        || !properties.get("ControlGroup").is_some_and(|group| group.is_empty()) || properties.get("MainPID") != Some(&"0")
+    { return Err(err(format!("Still waiting for the helper in {unit} to stop"))); }
+    Ok(())
+}
+pub(super) fn host_attempts_quiescent(state: &Path, key: &str) -> io::Result<()> {
+    check_host_attempts(state, key, false)
+}
+fn check_host_attempts(state: &Path, key: &str, settle_helpers: bool) -> io::Result<()> {
+    fn visit(dir:&Path,state:&Path,key:&str,settle_helpers:bool)->io::Result<()>{
         if !dir.is_dir(){return Ok(());}
         for entry in fs::read_dir(dir)?{
             let path=entry?.path();
             let kind=fs::symlink_metadata(&path)?.file_type();
-            if kind.is_dir(){visit(&path,state,key)?;continue;}
+            if kind.is_dir(){visit(&path,state,key,settle_helpers)?;continue;}
             if !kind.is_file(){return Err(err("Host evidence contains a link or special file"));}
             if path.file_name().is_some_and(|name|name=="intent.json") &&
                 path.parent().and_then(Path::parent).is_some_and(|parent|parent.file_name().is_some_and(|name|name=="attempts")){
@@ -109,38 +165,27 @@ pub(super) fn host_attempts_quiescent(state:&Path,key:&str)->io::Result<()> {
                     }
                     active.validated_receipt().map_err(err)?
                 }else{None};
-                let output=Command::new("systemctl").args(["--user","show",
-                    "--property=Id,ActiveState,SubState,MainPID,ControlGroup,InvocationID,Restart,ExitType,RemainAfterExit,CollectMode",unit]).output()?;
-                if !output.status.success(){return Err(err("Cannot verify exact host unit for release change"));}
-                let text=String::from_utf8_lossy(&output.stdout);
-                let properties=text.lines()
-                    .filter_map(|line|line.split_once('=')).collect::<std::collections::HashMap<_,_>>();
-                let get=|name|properties.get(name).copied().unwrap_or("");
-                if get("Id")!=unit{return Err(err("Host unit identity differs from attempt"));}
-                let empty=matches!(get("ActiveState"),"inactive"|"failed") ||
-                    (get("ActiveState")=="active" && get("SubState")=="exited" &&
-                     get("MainPID")=="0" && get("ControlGroup").is_empty() &&
-                     get("Restart")=="no" && get("ExitType")=="cgroup" &&
-                     get("RemainAfterExit")=="yes" && get("CollectMode")=="inactive" &&
-                     receipt.as_ref().is_some_and(|value|value["invocation_id"]==get("InvocationID")));
-                if !empty{
-                    return Err(err(format!("Host attempt unit {unit} is active or unverified; release change refused")));
-                }
+                let exact_name = receipt.as_ref().and_then(|r| {
+                    Some(format!("waywr-op-{key}-{}-{}.service",
+                        &sha256(r["operation_id"].as_str()?.as_bytes())[..16], r["attempt_id"].as_str()?))
+                });
+                let may_stop = settle_helpers && exact_name.as_deref() == Some(unit);
+                check_attempt_unit(attempt, unit, receipt.as_ref(), may_stop, unit_properties, stop_unit)?;
             }
         }
         Ok(())
     }
-    visit(&state.join("session/coordinator"),state,key)?;
-    visit(&state.join("session/development"),state,key)?;
-    visit(&state.join("runs"),state,key)
+    visit(&state.join("session/coordinator"),state,key,settle_helpers)?;
+    visit(&state.join("session/development"),state,key,settle_helpers)?;
+    visit(&state.join("runs"),state,key,settle_helpers)
 }
 /// Stop only a positively quiescent selected service under execution fencing.
 pub(super) fn stop_quiescent_project(project:&Path,state:&Path,key:&str)->io::Result<()> {
-    stop_quiescent_verified(project,state,key,|_| Ok(()))
+    stop_quiescent_verified(project,state,key,true,|_| Ok(()))
 }
-pub(super) fn stop_quiescent_verified(project:&Path,state:&Path,key:&str,verify:impl FnOnce(bool)->io::Result<()>)->io::Result<()> {
+pub(super) fn stop_quiescent_verified(project:&Path,state:&Path,key:&str,settle_helpers:bool,verify:impl FnOnce(bool)->io::Result<()>)->io::Result<()> {
     let _execution=FileLock::exclusive(&state.join("supervision/fence.lock")).map_err(err)?;
-    if state.join("state.sqlite").exists(){Session::open_existing(project,state,key,"upgrade-preflight").map_err(err)?.quiescent_for_release_change().map_err(err)?;host_attempts_quiescent(state,key)?;}
+    if state.join("state.sqlite").exists(){Session::open_existing(project,state,key,"upgrade-preflight").map_err(err)?.quiescent_for_release_change().map_err(err)?;check_host_attempts(state,key,settle_helpers)?;}
     let unit=format!("waywr-{key}.service");let status=Command::new("systemctl").args(["--user","show","--property=ActiveState","--value",&unit]).output()?;
     if !status.status.success(){return Err(err("Cannot establish selected service state; no stop attempted"))}
     let active=String::from_utf8_lossy(&status.stdout);
@@ -292,6 +337,61 @@ pub(super) fn require_recovery_contract(state:&Path,manifest:&Value)->io::Result
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test]
+    fn release_handover_settles_only_the_failed_attempts_leftover_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let unit = "waywr-op-fixture.service";
+        let invocation = "abc123".repeat(5) + "ab";
+        let running = format!("Id={unit}\nActiveState=active\nSubState=running\nMainPID=0\nControlGroup=/app.slice/{unit}\nInvocationID={invocation}\nRestart=no\nExitType=cgroup\nRemainAfterExit=yes\nCollectMode=inactive\nTransient=yes\nKillMode=control-group\nWorkingDirectory={}",dir.path().display());
+        let receipt = json!({"unit":unit,"invocation_id":invocation,"status":"failed","exit_code":0,
+            "error":"Worker descendants not quiescent; no synchronization"});
+        for (properties, evidence, allow) in [
+            (running.clone(), Some(&receipt), false),
+            (running.clone(), None, true),
+            (running.replace(&invocation,"other"), Some(&receipt), true),
+            (running.replace("MainPID=0","MainPID=67"), Some(&receipt), true),
+            (running.replace("WorkingDirectory=","OldDirectory="), Some(&receipt), true),
+            (running.replace("ActiveState=active","ActiveState=failed"), Some(&receipt), true),
+        ] {
+            assert!(check_attempt_unit(dir.path(),unit,evidence,allow,|_| Ok(properties.clone()),
+                |_| panic!("Active or unverified work must be preserved")).is_err());
+        }
+        let stopped = std::cell::Cell::new(false);
+        check_attempt_unit(dir.path(), unit, Some(&receipt), true, |name| {
+            assert_eq!(name,unit);
+            Ok(if stopped.get() { format!("Id={unit}\nActiveState=inactive\nSubState=dead\nControlGroup=\nMainPID=0") } else { running.clone() })
+        }, |name| { assert_eq!(name,unit); stopped.set(true); Ok(()) }).unwrap();
+        assert!(stopped.get());
+        assert!(check_attempt_unit(dir.path(),unit,Some(&receipt),true, |_| Ok(running.clone()), |_| Ok(())).is_err());
+    }
+    #[test]
+    #[ignore = "requires a user systemd manager"]
+    fn release_handover_collects_a_real_isolated_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("waywr-test-handover-{}.service", waywr_backend::execution::random_token().unwrap());
+        let started = Command::new("systemd-run").args(["--user", "--quiet", "--unit", &name,
+            "--working-directory"]).arg(dir.path()).args(["-p", "Type=exec", "-p", "ExitType=cgroup",
+                "-p", "RemainAfterExit=yes", "-p", "TimeoutStopSec=2s", "-p", "RuntimeMaxSec=30s",
+                "/bin/sh", "-c", "sleep 20 &"]).status().unwrap();
+        assert!(started.success());
+        let result = (|| -> io::Result<()> {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let properties = unit_properties(&name)?;
+                if properties.lines().any(|p| p == "MainPID=0") &&
+                    properties.lines().any(|p| p == "SubState=running") {
+                    let invocation = properties.lines().find_map(|p| p.strip_prefix("InvocationID=")).unwrap();
+                    let receipt = json!({"status":"failed","exit_code":0,"unit":name,"invocation_id":invocation,
+                        "error":"Worker descendants not quiescent; no synchronization"});
+                    return check_attempt_unit(dir.path(), &name, Some(&receipt), true, unit_properties, stop_unit);
+                }
+                if std::time::Instant::now() >= until { return Err(err("Fixture runner did not exit")); }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        })();
+        if result.is_err() { let _ = stop_unit(&name); }
+        result.unwrap();
+    }
     #[test] fn model_runtime_release_guard_preserves_shared_execution_semantics(){
         let root=tempfile::tempdir().unwrap();
         fs::write(root.path().join("model-runtime-v1.json"),b"{\"version\":1}").unwrap();

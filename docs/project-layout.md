@@ -42,6 +42,10 @@ compatible stopped project can reopen after that installation is removed. No
 historical approval, packet or receipt is relabelled. Idle-service handover verifies exact process/socket ownership and positive
 quiescence. Compatible busy owners remain attachable through the current UI;
 execution keeps its original service/attempt identities until idle replacement.
+During release handover the launcher can stop a leftover helper when the failed
+assignment receipt and the transient systemd invocation identify the same exited
+runner and attempt directory. It verifies the group has stopped before replacing
+the service. The original failure and the pending user question remain recorded.
 
 Normal startup renews obsolete provider settings/bindings, unsupported session
 formats or a stranded host attempt carrying unresolved uncertain.json. It stops

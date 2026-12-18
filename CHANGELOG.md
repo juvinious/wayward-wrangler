@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Reopening after an update cleans up a verified helper left by an older failed worker so the updated service can take over. When an update must wait, the launcher shows the reason.
+
 - Checked local work is available on the configured working branch while QA or a human walkthrough is pending. The TUI shows the branch and commit to test.
 
 - Workers, reviewers and QA testers can report partial work or a specific blocker. Waywr cleans up lingering assignment processes before collecting the result.

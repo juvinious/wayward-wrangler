@@ -83,4 +83,12 @@ the worker checkout open. A read-only host check matched the invocation and
 found a Node process running `main.js` in that checkout. The coordinator tried
 to continue the saved draft, then asked the operator to confirm settlement
 when the service rejected continuation. Sign-in and redispatch worked.
-Handbook submission and review remain pending.
+A later recovery assignment integrated the handbook. Combined checks passed at
+`54ed7e1`, and the coordinator saved a question requesting the browser walkthrough.
+
+After the next development update the launcher selected `b5be66f` while the
+Workboard service still ran `cc0ca80`. The working branch still pointed to
+`b3a7727`. The original failed worker's transient unit remained active with
+MainPID zero and matched its receipt's invocation and attempt directory. A
+separate systemd test reproduced that unit lifecycle and verified cleanup by
+the updated launcher. The live walkthrough was still pending at inspection.
