@@ -189,6 +189,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
     } // frozen operations must never be rewritten
     packet["recovery_contract"]=json!(1);
     packet["convergence_contract"]=json!(1);
+    if packet["operation_kind"] == "development-coordinator" { packet["submission_repair"] = json!(1); }
     crate::development::retain_convergence_contract(s)?;
     crate::development_recovery::retain_contract(s)?;
     let mut entries = vec![];

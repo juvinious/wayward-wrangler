@@ -40,7 +40,7 @@ fn development_paths(kind: &str) -> &'static [&'static str] {
             "/last_coordinator_result/evidence",
             "/evidence_context/state_file",
         ],
-        "unit" => &[
+        "unit" | "submission_revision" => &[
             "/worktree",
             "/resource_intent/path",
             "/evidence",

@@ -30,6 +30,15 @@ and symlinks. Checked local delivery advances the working branch after the
 combined checks pass. If the checkout has staged edits or a conflicting file,
 F9 → **Finish local delivery** shows which file needs attention.
 
+## Corrections before integration
+
+When review finds a defect in a submitted change, the coordinator can return the
+submission to its original assignment. The worker starts a new attempt on its
+submitted commit, with correction instructions and the same allowed paths. The
+first submission and its review remain available. The coordinator reviews the
+full replacement diff. If an independent reviewer was assigned, a passing
+review of the replacement commit is required before integration.
+
 ## Manage a local delivery
 
 Open `/deliverable` after the coordinator and assignments finish. Review the

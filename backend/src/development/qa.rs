@@ -215,13 +215,13 @@ pub(super) fn adopt(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::provider_selection as providers;
 
     // Use the real scheduler and command executor. Stand in only for the tester's
     // model response and the systemd host that publishes its receipt.
-    fn settle(service: &Service, work: &mut Value, unit: &Value, proposal: Option<Value>) {
+    pub(in crate::development) fn settle(service: &Service, work: &mut Value, unit: &Value, proposal: Option<Value>) {
         let s = &service.session;
         let op = strv(unit, "operation_id").unwrap();
         let dir = op_dir(s, strv(work, "work_id").unwrap(), op);
