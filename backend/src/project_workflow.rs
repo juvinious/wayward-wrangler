@@ -69,18 +69,30 @@ pub fn exclude_state(project: &Path) -> Result<(), String> {
     }
     write_bytes(&path, value.as_bytes(), false)
 }
+fn origin_default(project: &Path) -> Option<String> {
+    git(project, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .ok()?.strip_prefix("origin/").map(str::to_owned)
+}
+
+pub fn suggested_merge_target<'a>(observed: &'a Value, working: &str) -> &'a str {
+    observed["default_branch"].as_str()
+        .or_else(|| ["main", "master"].into_iter().find(|b| observed["branches"][*b].is_string()))
+        .or_else(|| observed["branch"].as_str().filter(|b| *b != working && valid_working_branch(b)))
+        .unwrap_or("main")
+}
+
+pub fn review_before_local_delivery(settings: &Value, default_branch: Option<&str>) -> bool {
+    settings["completion"] == "checked-local" && settings["target"].as_str().is_some_and(|working|
+        primary_branch(working) || Some(working) == settings["merge_target"].as_str() || Some(working) == default_branch)
+}
+
 pub fn detect(project: &Path) -> Value {
     let head = git(project, &["rev-parse", "--verify", "HEAD^{commit}"]).ok();
     let branch = git(project, &["branch", "--show-current"])
         .ok()
         .filter(|v| !v.is_empty());
     let upstream = git(project, &["rev-parse", "--abbrev-ref", "@{upstream}"]).ok();
-    let default = git(
-        project,
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .ok()
-    .and_then(|v| v.strip_prefix("origin/").map(str::to_owned));
+    let default = origin_default(project);
     let branches = git(project,&["for-each-ref","--format=%(refname:strip=2) %(objectname)","refs/heads/"]).unwrap_or_default();
     let branches: BTreeMap<_,_> = branches.lines().filter_map(|line| line.split_once(' ')).filter(|(name,_)| !name.starts_with("waywr/")).collect();
     json!({"head":head,"branch":branch,"recommended_target":DEFAULT_WORK_BRANCH,"default_branch":default,
@@ -98,12 +110,16 @@ pub fn initialize(project: &Path) -> Result<(), String> {
 }
 
 pub fn initialize_with(project: &Path, working: &str, start: &str, baseline_input: &str) -> Result<(), String> {
+    initialize_with_target(project, working, start, baseline_input, None)
+}
+
+pub fn initialize_with_target(project: &Path, working: &str, start: &str, baseline_input: &str, merge_target: Option<&str>) -> Result<(), String> {
     let path = project.join(".waywr/workflow.json");
     if path.exists() {
         return Ok(());
     }
     let detected = detect(project);
-    let settings = json!({"version":1,"baseline":start,"continue_on_target":true,"baseline_input":baseline_input,"target":working,"completion":"checked-local","human_validation":false,"retention":"retire-clean-owned","remote":null,"repository":null,"merge_method":"squash","generated_outputs":[],"command_recipes":detected["head"].as_str().map(|h|crate::project_knowledge::recipes(project,h)).unwrap_or_default(),"revision":1});
+    let settings = json!({"version":1,"baseline":start,"continue_on_target":true,"baseline_input":baseline_input,"target":working,"merge_target":merge_target.unwrap_or_else(||suggested_merge_target(&detected, working)),"completion":"checked-local","human_validation":false,"retention":"retire-clean-owned","remote":null,"repository":null,"merge_method":"squash","generated_outputs":[],"command_recipes":detected["head"].as_str().map(|h|crate::project_knowledge::recipes(project,h)).unwrap_or_default(),"revision":1});
     validate(&settings)?;
     write(&path, &settings, true)?;
     exclude_state(project)
@@ -160,6 +176,9 @@ pub fn validate(v: &Value) -> Result<(), String> {
             .is_none_or(|s| s.is_empty() || s.starts_with('-') || s.contains('\0'))
     {
         return Err("Invalid project setup; choose baseline input, target, completion and validation explicitly in F3 → Project".into());
+    }
+    if !v["merge_target"].is_null() && !v["merge_target"].as_str().is_some_and(valid_working_branch) {
+        return Err("Choose a valid local target branch for promotion".into());
     }
     if let Some(target) = v["target"].as_str() {
         if !valid_working_branch(target) {
@@ -286,6 +305,9 @@ pub fn policy(s: &Session) -> Result<Option<Value>, String> {
         ],
     )
     .ok();
+    if v["completion"] == "checked-local" {
+        v["human_validation"] = json!(review_before_local_delivery(&v, origin_default(&s.project).as_deref()));
+    }
     let target = v["target"].as_str().map(str::to_owned);
     let target_head = target.as_ref().and_then(|t| {
         git(
@@ -826,7 +848,7 @@ mod tests {
             assert_eq!(out["status"], "accepted");
             let effective = policy(&s).unwrap().unwrap();
             assert_eq!(effective["baseline_commit"], head);
-            assert_eq!(effective["human_validation"], validation);
+            assert_eq!(effective["human_validation"], false, "Local review gates promotion to the target");
             assert_eq!(effective["ready"], true);
             p = settings(&s).unwrap().unwrap();
         }
@@ -836,6 +858,21 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+    #[test]
+    fn ordinary_delivery_separates_working_branch_from_promotion_target() {
+        let (_dir, s) = crate::provider_selection::recovery_tests::fixture();
+        repo(&s.project);
+        initialize(&s.project).unwrap();
+        let mut saved = settings(&s).unwrap().unwrap();
+        assert_eq!(saved["merge_target"], "trunk");
+        assert_eq!(policy(&s).unwrap().unwrap()["human_validation"], false);
+        saved["human_validation"] = json!(true); // A previous preference for pre-delivery review.
+        for target in ["trunk","main","master","waywr-work"] {
+            saved["target"] = json!(target);
+            write(&s.project.join(".waywr/workflow.json"), &saved, false).unwrap();
+            assert_eq!(policy(&s).unwrap().unwrap()["human_validation"], target != "waywr-work");
+        }
     }
     #[test]
     fn ordinary_new_target_creation_reconciles_exact_intent_without_switching_primary() {

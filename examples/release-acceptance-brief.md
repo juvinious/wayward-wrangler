@@ -71,6 +71,7 @@ including a title containing a comma and quotation marks. Record the result
 on the tested commit. If the check finds a defect, fix it and repeat the check
 on the repaired revision.
 
-Run the combined checks and build. Present the candidate for human browser
-review before local delivery to `waywr-work`. Leave `main` at the starting
-commit so the user can review the delivery separately.
+Run the combined checks and build, then deliver the checked commit to
+`waywr-work`. Give the user the commit, branch and README startup instructions
+for browser review from that branch. The user decides whether to merge the
+delivery into `main`.

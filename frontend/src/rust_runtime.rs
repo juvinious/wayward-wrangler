@@ -21,7 +21,7 @@ fn selected(input:Option<String>,project:&Path,default:&Path)->io::Result<PathBu
         fs::create_dir_all(parent)?;Ok(parent.canonicalize()?.join(path.file_name().ok_or_else(||err("Path has no name"))?))
     }
 }
-fn prompt_project_defaults(project:&Path, input:&mut impl io::BufRead, output:&mut impl Write)->io::Result<(String,String)> {
+fn prompt_project_defaults(project:&Path, input:&mut impl io::BufRead, output:&mut impl Write)->io::Result<(String,String,String)> {
     use waywr_backend::project_workflow::{DEFAULT_WORK_BRANCH,primary_branch,valid_working_branch};
     fn field(input:&mut impl io::BufRead, output:&mut impl Write,label:&str,default:&str)->io::Result<String>{
         write!(output,"{label} [{default}]: ")?; output.flush()?;
@@ -45,15 +45,22 @@ fn prompt_project_defaults(project:&Path, input:&mut impl io::BufRead, output:&m
            (observed["head"].is_null() && rev=="HEAD" || waywr_backend::development::git(project,&["rev-parse","--verify",&format!("{rev}^{{commit}}")]).is_ok()) { break rev; }
         writeln!(output,"Choose an existing commit or ref (HEAD for a new repository).")?;
     };
-    Ok((working,start))
+    let suggested = waywr_backend::project_workflow::suggested_merge_target(&observed, &working);
+    let target = loop {
+        let name = field(input, output, "Target branch for a later confirmed merge", suggested)?;
+        if valid_working_branch(&name) { break name; }
+        writeln!(output, "Choose a valid local target branch name.")?;
+    };
+    Ok((working,start,target))
 }
 
 fn init_project(project:&Path)->io::Result<()> {
     waywr_backend::project_layout::check(project).map_err(err)?;
     use std::io::IsTerminal;
-    let (working,start)=if io::stdin().is_terminal() && io::stderr().is_terminal() {
-        prompt_project_defaults(project,&mut io::stdin().lock(),&mut io::stderr().lock())?
-    }else{(waywr_backend::project_workflow::DEFAULT_WORK_BRANCH.to_owned(),"HEAD".to_owned())};
+    let (working,start,merge_target)=if io::stdin().is_terminal() && io::stderr().is_terminal() {
+        let (work, start, target) = prompt_project_defaults(project,&mut io::stdin().lock(),&mut io::stderr().lock())?;
+        (work, start, Some(target))
+    }else{(waywr_backend::project_workflow::DEFAULT_WORK_BRANCH.to_owned(),"HEAD".to_owned(),None)};
     let preferences=waywr_backend::model_runtime::initial_preferences().map_err(err)?;
     let baseline_input=waywr_backend::project_workflow::initialize_git(project,&working,&start).map_err(err)?;
     let root=project.join(".waywr");fs::create_dir_all(&root)?;
@@ -61,7 +68,7 @@ fn init_project(project:&Path)->io::Result<()> {
 
     write(&root.join("coordinator.json"),&preferences,true).map_err(err)?;
 
-    waywr_backend::project_workflow::initialize_with(project,&working,&start,baseline_input).map_err(err)?;
+    waywr_backend::project_workflow::initialize_with_target(project,&working,&start,baseline_input,merge_target.as_deref()).map_err(err)?;
     write_bytes(&root.join("project.toml"),format!("schema_version = 2\nproject_key = \"{key}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 6\n").as_bytes(),true).map_err(err)?;
     Ok(())
 }
@@ -728,8 +735,8 @@ mod registry_tests {
     fn ordinary_init_prompts_for_branch_and_start_and_warns_about_primary() {
         let d=tempfile::tempdir().unwrap();
         let mut output=Vec::new();
-        let pair=prompt_project_defaults(d.path(),&mut &b"main\n\n\n\n"[..],&mut output).unwrap();
-        assert_eq!(pair,("waywr-work".into(),"HEAD".into()));
+        let pair=prompt_project_defaults(d.path(),&mut &b"main\n\n\n\n\n"[..],&mut output).unwrap();
+        assert_eq!(pair,("waywr-work".into(),"HEAD".into(),"main".into()));
         assert!(String::from_utf8(output).unwrap().contains("advance main directly"));
         waywr_backend::project_workflow::initialize_git(d.path(),&pair.0,&pair.1).unwrap();
         let observed=waywr_backend::project_workflow::detect(d.path());

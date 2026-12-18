@@ -618,7 +618,7 @@ impl App {
                 ("Waywr", format!("Check needs setup · {}", body["question"]["prompt"].as_str().unwrap_or("Open F9 for details."))),
             "development.combined_checks"=>("Waywr",format!("Combined checks {} · Inspect the command results and exact integration commit.",if body["checks"]["result"]["passed"]==true{"passed"}else{"failed"})),
             "delivery.managed"=>("Waywr",format!("{} · {} {}",body["target"].as_str().unwrap_or("Working branch"), match body["operation"].as_str(){Some("merge")=>"merged into",Some("rebase")=>"rebased onto",_=>"deleted after integration into"},body["destination"].as_str().unwrap_or("destination"))),
-            "development.delivered"=>("Waywr",if body["delivery"]["kind"]=="github-pr"{format!("Delivery complete · PR merged: {} · local target {}. Inspect the exact merged/candidate commits and history.",body["delivery"]["url"],body["delivery"]["local_target"])}else{format!("Delivery complete · Combined checks passed and target {} advanced. Open /deliverable to manage the working branch.",body["main_branch"].as_str().unwrap_or("main"))}),
+            "development.delivered"=>("Waywr",if body["delivery"]["kind"]=="github-pr"{format!("Delivery complete · PR merged: {} · local target {}. Inspect the exact merged/candidate commits and history.",body["delivery"]["url"],body["delivery"]["local_target"])}else{format!("Delivery complete · Combined checks passed. Review the result on {}. Open /deliverable when ready to merge.",body["main_branch"].as_str().unwrap_or("main"))}),
             "development.promotion_intent"=>("Waywr",format!("Final checks accepted · {} completion queued.",body["kind"].as_str().unwrap_or("selected"))),
             "development.publication_wait"=>("Waywr",format!("PR awaiting checks/review · {}\nNormal GitHub gates apply; the local target has not advanced.",body["publication"]["pr"]["url"])),
             "development.resource_retired"=>("Waywr",format!("Owned resource retired · {}\nExact Git objects retained at {}. Receipts/history remain available.",body["path"],body["archive_ref"])),
@@ -6448,12 +6448,12 @@ mod tests {
     fn ordinary_deliverable_reviews_the_branch_and_message_before_merge() {
         let mut app=continuous_app();
         let dev=&mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
-        *dev=json!({"workflows":[{"work_id":"t-scope","status":"delivered","delivery":{"kind":"checked-local","commit":"abc","target":"waywr-work"},"summary":{"text":"Added a tray."}}],"project_setup":{"observed":{"branches":{"main":"def","waywr-work":"abc"}}}});
+        *dev=json!({"workflows":[{"work_id":"t-scope","status":"delivered","delivery":{"kind":"checked-local","commit":"abc","target":"waywr-work"},"summary":{"text":"Added a tray."}}],"project_setup":{"settings":{"merge_target":"stable"},"observed":{"branches":{"main":"old","stable":"def","waywr-work":"abc"}}}});
         app.command("deliverable");
         assert_eq!(app.modal,Modal::Deliverable);
         assert!(app.modal_body().1.contains("Added a tray."));
         for _ in 0..4 {app.input(key(KeyCode::Enter));assert!(app.take_intent().is_none());}
-        assert!(app.modal_body().1.contains("into main (def)"));
+        assert!(app.modal_body().1.contains("into stable (def)"));
         app.input(key(KeyCode::Enter));
         let Some(LiveIntent::Dialogue(msg))=app.take_intent()else{panic!("missing confirmed action")};
         assert_eq!(msg["action"],"delivery.manage");
@@ -6479,7 +6479,12 @@ mod tests {
     }
     #[test]fn ordinary_project_setup_choices_save_without_authorizing_work(){
         let mut app=scope_app();app.provider_section=6;app.project_edit=Some(json!({"version":1,"revision":0,"baseline":"HEAD","baseline_input":"committed","target":"trunk","completion":"checked-local","human_validation":false,"retention":"retire-clean-owned","command_recipes":[]}));
-        app.provider_row=1;app.provider_key(KeyEvent::new(KeyCode::Right,KeyModifiers::NONE));assert_eq!(app.project_draft()["baseline_input"],"initialize-files");app.provider_row=4;app.provider_key(KeyEvent::new(KeyCode::Right,KeyModifiers::NONE));assert_eq!(app.project_draft()["human_validation"],true);app.provider_key(KeyEvent::new(KeyCode::Char('s'),KeyModifiers::NONE));
+        app.provider_row=1;app.provider_key(KeyEvent::new(KeyCode::Right,KeyModifiers::NONE));assert_eq!(app.project_draft()["baseline_input"],"initialize-files");app.provider_row=PROJECT_FIELDS.iter().position(|(field,_)| *field=="merge_target").unwrap();
+        app.provider_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
+        app.scope_editor.input(Event::Paste("stable".into()));
+        app.provider_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
+        assert_eq!(app.project_draft()["merge_target"],"stable");
+        app.provider_key(KeyEvent::new(KeyCode::Char('s'),KeyModifiers::NONE));
         let Some(LiveIntent::Dialogue(v))=app.take_intent()else{panic!("Missing setup save")};assert_eq!(v["action"],"project.setup");assert_eq!(v["payload"]["expected_revision"],0);assert_eq!(v["payload"]["settings"]["target"],"trunk");assert!(app.take_intent().is_none());
         let text=App::proposal_card_text(&json!({"proposal":{"title":"Existing project","objective":"Normal scope","deliverables":[]},"identity":{"base":{"revision":1}},"policy":{"project_workflow":{"baseline":"HEAD","baseline_input":"committed","target":"trunk","completion":"checked-local","human_validation":true,"retention":"retain","ready":true}}}));assert!(text.contains("trunk"));assert!(text.contains("You review the result before integration"));
     }

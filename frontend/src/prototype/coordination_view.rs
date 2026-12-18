@@ -217,7 +217,10 @@ impl App {
                 workflow["remote"].as_str().unwrap_or("?"),
                 workflow["merge_method"].as_str().unwrap_or("?")));
         } else {
-            text.push_str(&format!("Build, check and integrate locally on {target}.\n"));
+            text.push_str(&format!("Build, check and deliver to the working branch {target}.\n"));
+            if let Some(destination) = workflow["merge_target"].as_str().filter(|d| *d != target) {
+                text.push_str(&format!("Merge into {destination} when you confirm in /deliverable.\n"));
+            }
         }
         if workflow["human_validation"] == true {
             text.push_str("You review the result before integration.\n");

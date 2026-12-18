@@ -24,8 +24,8 @@ pending-actions flow has isolated TUI coverage and awaits feedback in ordinary u
 - **Present gap:** the remaining proposed coverage is delivery of a substantial
   web application, including browser inspection of the checked candidate.
 - **Acceptance:** an actual coordinator proposes, the human approves the presented
-  scope/policy, real workers implement, exact reviews/checks run, the human inspects
-  the candidate and Waywr completes local delivery. Verify the resulting app.
+  scope/policy, real workers implement, exact reviews/checks run, and Waywr delivers
+  to the working branch. The human verifies the delivered app there.
 - **Exclusions:** model-response fixtures, agents outside Waywr doing its assigned
   application work, operator project changes, cloud deployment, remote Git writes,
   global installations and an all-provider benchmark/fault-injection campaign.
@@ -40,8 +40,8 @@ pending-actions flow has isolated TUI coverage and awaits feedback in ordinary u
 3. Obtain the user's role/model choices and explicit permission to use existing
    provider authentication for this run. Do not read/copy credential bodies or
    another project's context. Any usage limit is the user's, not a new product cap.
-4. In normal setup select committed HEAD, local `waywr-work` delivery and required human
-   validation. Approve finite check/build recipes `["sh","scripts/check.sh"]` and
+4. In normal setup select committed HEAD, `waywr-work` as the working branch and `main` as
+   the target for a later confirmed merge. Approve finite check/build recipes `["sh","scripts/check.sh"]` and
    `["sh","scripts/build.sh"]` with the scope; these need not exist at initialization.
    The coordinator/workers must create them. Source validation permits explicit
    bounded recipes without pretending a blank project already has a package manifest.
@@ -62,10 +62,10 @@ and confirm work continues without duplicate dispatch. Send one clarification
 already within scope (for example URL-persisted filters and matching CSV export).
 Do not inject crashes or force a manufactured bad review just to add coverage.
 
-At candidate presentation, use normal checkout/feedback/accept controls. Real
-findings return through candidate feedback or reviewer findings, then get rechecked
-at the resulting exact revision. A human performs browser validation and explicitly
-accepts the candidate; accepted local delivery must point to that checked result.
+After checked local delivery, verify the commit on `waywr-work` and run the
+browser walkthrough from that branch. Record real findings and request a
+follow-up for any repairs. The operator decides whether to promote the result
+with `/deliverable`. Local trial completion does not require a merge into `main`.
 Inspect the QA assignment in F6 for the tested commit, criterion and outcome.
 If an assignment encounters a real sign-in refusal, exercise F9 and record
 whether the same assignment resumes. Otherwise leave live sign-in recovery open.

@@ -11,17 +11,21 @@ Git `info/exclude` for Waywr state instead of editing tracked `.gitignore`.
 Root, nested directory and linked-worktree attachment resolve one canonical project
 identity. Existing project setup and approvals are not replaced by new defaults.
 
-F3 → 7 Project selects committed baseline/ref, named target, checked local or GitHub
-PR completion, human validation, retention and finite argv recipes. Scope approval
+F3 → 7 Project selects the baseline, working branch, local merge target,
+completion method, retention and finite argv recipes. Scope approval
 shows and freezes those choices. Saving preferences does not authorize execution.
 First-time interactive setup asks for the working branch (default `waywr-work`)
-and starting revision (default `HEAD`). In an empty folder Waywr initializes
+and starting revision (default `HEAD`), then suggests a target for a confirmed
+merge using the repository’s default branch or local branch names. In an empty folder Waywr initializes
 `main` with an empty commit and creates the working branch there. In an existing
 repository it creates the working branch at the chosen commit and leaves your
 checkout on its current branch. An existing working branch keeps its tip.
 Later plans start from that tip. Selecting `main` or `master` displays a warning
 because delivery will advance it directly. Existing projects retain their saved
-target. Change it under **F3 → 7 Project** for future approvals.
+working branch. For local delivery directly to the configured target, `main`,
+`master` or the known origin default branch, Waywr requires human acceptance
+before advancing it. When using a separate working branch, review the checked
+result there and confirm the merge separately.
 
 A folder with uncommitted initial files uses a hashed file list. Approval of
 the first plan authorizes that import. Changed inputs require a new review.
@@ -54,7 +58,7 @@ again with identical files, Waywr reports the blocker to the coordinator.
 ## Manage a local delivery
 
 Open `/deliverable` after the coordinator and assignments finish. Review the
-delivered task and choose a local destination. The action applies to the
+delivered task and review the preselected target branch or choose another local destination. The action applies to the
 working branch tip, which can include several deliveries.
 
 - **Merge into…** lets you edit the merge commit title and body. Confirm to

@@ -1,9 +1,10 @@
-const PROJECT_FIELDS: [(&str, &str); 11] = [
+const PROJECT_FIELDS: [(&str, &str); 12] = [
     ("baseline", "Starting commit"),
     ("baseline_input", "Starting files"),
-    ("target", "Working branch (delivery target)"),
+    ("target", "Working branch (receives checked work)"),
+    ("merge_target", "Target branch (confirmed merge)"),
     ("completion", "Finish work via"),
-    ("human_validation", "Review before integration"),
+    ("human_validation", "Human review"),
     ("retention", "Worker checkouts"),
     ("generated_outputs", "Generated output folders"),
     ("remote", "Git remote"),
@@ -77,6 +78,8 @@ impl App {
                                 return;
                             }
                         }
+                    } else if field == "merge_target" && value.trim().is_empty() {
+                        Value::Null
                     } else {
                         serde_json::json!(value)
                     };
@@ -110,6 +113,11 @@ impl App {
                 }
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
+                if field == "human_validation" && self.project_draft()["completion"] == "checked-local" {
+                    self.notice = "For local delivery, the working and target branches determine when review happens.".into();
+                    self.mark();
+                    return;
+                }
                 let v = &mut self.project_edit.as_mut().unwrap()[field];
                 let options: &[&str] = match field {
                     "baseline_input" => &["committed", "initialize-files"],
@@ -163,6 +171,11 @@ impl App {
         }
         self.mark();
     }
+    fn requires_target_review(&self, draft: &Value) -> bool {
+        let observed = &self.development_view()["project_setup"]["observed"];
+        waywr_backend::project_workflow::review_before_local_delivery(draft, observed["default_branch"].as_str())
+    }
+
     fn project_body(&self) -> (String, String) {
         let draft = self.project_draft();
         let mut text = String::from("Choose how this project starts and where finished work goes.\n\n");
@@ -180,6 +193,12 @@ impl App {
             let value = &draft[*field];
             let display = if self.provider_typing && selected {
                 self.scope_editor.text()
+            } else if *field == "human_validation" && draft["completion"] == "checked-local" {
+                if self.requires_target_review(&draft) { "Before direct delivery".into() }
+                else { "At merge into the target branch".into() }
+            } else if *field == "merge_target" && value.is_null() {
+                let observed = &self.development_view()["project_setup"]["observed"];
+                format!("Auto ({})", waywr_backend::project_workflow::suggested_merge_target(observed, draft["target"].as_str().unwrap_or("")))
             } else if let Some(items) = value.as_array() {
                 if items.is_empty() { "None".into() } else { format!("{} configured · Enter to edit", items.len()) }
             } else {

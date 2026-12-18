@@ -102,7 +102,9 @@ impl App {
         if branches.is_empty() {
             return;
         }
+        let configured = self.development_view()["project_setup"]["settings"]["merge_target"].as_str();
         let destination = [
+            configured,
             observed["default_branch"].as_str(),
             Some("main"),
             Some("master"),
@@ -118,6 +120,7 @@ impl App {
             .and_then(|live| live.tasks.iter().find(|t| t["task_id"] == work["work_id"]))
             .and_then(|t| t["title"].as_str())
             .unwrap_or("Integrate local delivery");
+        let missing_target = configured.filter(|name| *name != branch && observed["branches"][*name].is_null()).map(str::to_owned);
         self.delivery_draft = Some(DeliveryDraft {
             step: DeliveryStep::Action,
             action: 0,
@@ -145,6 +148,9 @@ impl App {
                 .collect(),
         });
         self.open(Modal::Deliverable);
+        if let Some(name) = missing_target {
+            self.notice = format!("Target branch {name} is missing locally. Choose a destination or edit F3 → Project.");
+        }
     }
 
     fn deliverable_body(&self) -> (String, String) {
