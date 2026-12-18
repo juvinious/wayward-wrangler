@@ -24,3 +24,13 @@ submission once its writer is settled, preserve the original review evidence,
 and return a new submission for review. Check that a stale revision or an
 unsettled writer prevents dispatch and that the delivery branch advances only
 after the repaired result passes the ordinary gates.
+
+## Repair checkpoint
+
+Build `0a79cad` adds the coordinator's repair action. The isolated service
+regression reproduced the stalled submission, then dispatched a new attempt on
+the same local Git branch before integration. A simulated worker response
+submitted the corrected descendant. The test verified the first result stayed
+archived and a review of the prior commit could not authorize the replacement.
+The first live handover found an attached TUI. Live repair and resubmission
+are still pending.

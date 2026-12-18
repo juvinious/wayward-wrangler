@@ -16,8 +16,9 @@ view modes and the delivery bell. The operator approved Workboard v1.
 Opus submitted the foundation and Codex requested a repair before integration.
 The service now supports returning the frozen submission to its original owner.
 An isolated scheduler test exercises repair dispatch, resubmission, preserved
-evidence and fresh review. The live request still needs to resume on the updated
-service.
+evidence and fresh review. Preview `0a79cad` is built. Workboard's first handover
+found an attached TUI and kept the old service. After detach, reopen with the
+preview, confirm the service changed, and answer the existing coordinator question.
 See the [trial checkpoint](reports/workboard-review-repair.md) and
 [trial procedure](agents/release-acceptance.md).
 F9 sign-in recovery still needs ordinary verification when credentials are needed.
