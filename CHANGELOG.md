@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- The coordinator can continue a stopped implementation worker from its saved files using the same approved profile.
+
 - The coordinator can send a submitted change back to its worker for repair before integration.
 
 - Name profiles in F3 and freely edit role membership before saving. Removing a role’s default selects its next profile. Save highlights any empty role.

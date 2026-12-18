@@ -100,6 +100,9 @@ fn id(v: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(&git_bytes(root,args)?).trim_end().to_owned())
+}
+fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -114,20 +117,19 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+    Ok(out.stdout)
 }
 fn workspace_snapshot(root: &Path) -> Result<Value, String> {
     let status = git(root, &["status", "--porcelain", "--untracked-files=all"])?;
     let diff = git(root, &["diff", "--binary", "HEAD"])?;
     let mut untracked = Vec::new();
-    for path in git(root, &["ls-files", "--others", "--exclude-standard"])?.lines() {
+    let listed = git_bytes(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    for name in listed.split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+        let path = std::str::from_utf8(name).map_err(|_| "Cannot snapshot a non-UTF-8 filename")?;
         let file = root.join(path);
-        if fs::symlink_metadata(&file)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
+        if !fs::symlink_metadata(&file).map_err(|e| e.to_string())?.is_file()
         {
-            return Err("Untracked symlink retained; reconcile capacity continuation".into());
+            return Err("Untracked non-regular file retained; reconcile before continuation".into());
         }
         untracked.push(json!({"path":path,"sha256":execution::hash_file(&file)?}));
     }
@@ -681,23 +683,25 @@ impl Session {
         }
         for (kind, id, value, event_kind) in records {
             if let Some(previous)=row(&self.project,&tx,kind,id)? {
-                if kind == "unit" && event_kind == "development.submission_returned" {
-                    let repair = &value["repair"];
-                    if previous["status"] != "submitted" || previous["work_id"] != work["work_id"]
-                        || repair["source_operation"] != operation || repair["source_sha256"] != hash(&previous)? {
-                        return Err("Submission changed before repair; reassess the current revision".into());
+                if kind == "unit" && matches!(event_kind.as_str(), "development.submission_returned" | "development.worker_continued") {
+                    let (source, status, archive_kind) = if event_kind == "development.worker_continued" {
+                        (&value["saved_work"], "failed", "failed_worker_revision")
+                    } else { (&value["repair"], "submitted", "submission_revision") };
+                    if previous["status"] != status || previous["work_id"] != work["work_id"]
+                        || source["source_operation"] != operation || source["source_sha256"] != hash(&previous)? {
+                        return Err("Assignment changed before continuation; reassess the current revision".into());
                     }
                     let archive = format!("{id}-r{}", previous["attempt_revision"]);
-                    if row(&self.project, &tx, "submission_revision", &archive)?.is_some() {
-                        return Err("Submission revision already archived".into());
+                    if row(&self.project, &tx, archive_kind, &archive)?.is_some() {
+                        return Err("Assignment revision already archived".into());
                     }
-                    save(&self.project, &tx, "submission_revision", &archive, &previous)?;
+                    save(&self.project, &tx, archive_kind, &archive, &previous)?;
                 } else if kind!="unit" || event_kind!="development.assignment_retired" || value["status"]!="superseded"
                     || value["retirement"]["source_operation"]!=operation || value["retirement"]["assignment_sha256"]!=hash(&previous)?
                     || !matches!(previous["status"].as_str(),Some("planned"|"ready")) || previous["work_id"]!=work["work_id"] {
                     return Err("Decision target already exists or changed; preserve and reconcile".into());
                 }
-            } else if matches!(event_kind.as_str(), "development.assignment_retired" | "development.submission_returned") {return Err("Retirement target disappeared; preserve and reconcile".into());}
+            } else if matches!(event_kind.as_str(), "development.assignment_retired" | "development.submission_returned" | "development.worker_continued") {return Err("Assignment disappeared before the decision was saved".into());}
             save(&self.project,&tx, kind, id, value)?;
             let (seq,_)=event(&tx,event_kind,Some(key),value)?;
             if kind=="candidate"{let mut presented=value.clone();presented["event_seq"]=json!(seq);presented["at"]=json!(now());save(&self.project,&tx,kind,id,&presented)?;}
@@ -969,6 +973,8 @@ struct Decision {
 }
 mod qa;
 mod assignment_auth;
+mod continuation;
+use continuation::{continue_worker, saved_worker_snapshot, verify_saved_checkout};
 
 pub fn result_schema(packet: &Value) -> Value {
     if packet["operation_kind"] == "conversation" {
@@ -1007,6 +1013,9 @@ pub fn result_schema(packet: &Value) -> Value {
         schema["properties"]["evidence_requests"]=crate::development_context::request_schema();schema["required"].as_array_mut().unwrap().push(json!("evidence_requests"));
     }
     if packet["ordinary_project_contract"]==1{schema["properties"]["action"]["enum"].as_array_mut().unwrap().extend([json!("candidate"),json!("refresh_target")]);schema["properties"]["delivery"]=crate::candidate::delivery_schema();schema["required"].as_array_mut().unwrap().push(json!("delivery"));}
+    if packet["worker_continuation"] == 1 {
+        schema["properties"]["action"]["enum"].as_array_mut().unwrap().push(json!("continue_worker"));
+    }
     if packet["submission_repair"] == 1 {
         schema["properties"]["action"]["enum"].as_array_mut().unwrap().push(json!("repair"));
     }
@@ -1057,7 +1066,7 @@ pub fn validate_result(v: &Value, p: &Value) -> Result<(), String> {
     if d.schema_version != 1
         || !matches!(
             d.action.as_str(),
-            "assign" | "integrate" | "check" | "complete" | "wait" | "decision" | "retrieve" | "retire" | "repair" | "candidate" | "refresh_target"
+            "assign" | "integrate" | "check" | "complete" | "wait" | "decision" | "retrieve" | "retire" | "repair" | "continue_worker" | "candidate" | "refresh_target"
         )
         || d.tasks.len() > 16
         || d.assistant_text.len() > 32768
@@ -1065,6 +1074,11 @@ pub fn validate_result(v: &Value, p: &Value) -> Result<(), String> {
         return Err("Invalid coordinator decision".into());
     }
     if matches!(d.action.as_str(),"candidate"|"refresh_target")&&p["ordinary_project_contract"]!=1{return Err("Ordinary candidate actions unavailable in this frozen packet".into())}
+    if d.action == "continue_worker" && (p["worker_continuation"] != 1 || d.units.len() != 1
+        || d.reason.trim().is_empty() || !d.tasks.is_empty() || !d.checks.is_empty()
+        || !d.resolved_obligations.is_empty()) {
+        return Err("Continue worker requires one stopped implementation assignment and instructions".into());
+    }
     if d.action == "repair" && (p["submission_repair"] != 1 || d.units.len() != 1
         || d.reason.trim().is_empty() || !d.tasks.is_empty() || !d.checks.is_empty()
         || !d.resolved_obligations.is_empty()) {
@@ -1129,8 +1143,8 @@ pub(crate) fn worker_write_roots(packet:&Value)->Result<Vec<PathBuf>,String>{
     }
     Ok(roots)
 }
-const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. When submission_repair is 1, use action repair for a correction before integration: units contains the original submitted implementation name, reason tells its worker what to fix and verify. This starts a fresh attempt on its submitted commit. Review the replacement before integration. Retire obsolete unlaunched duplicates if eligible. Use separate assignments for work after integration. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
-const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Disclose test doubles/stubs as remaining obligations; production behavior may not silently use them. If assignment.continuation_snapshot is present, this is a fresh revision after a positively settled capacity refusal: inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When assignment.repair is present, start from its commit, address its instructions and submit a new descendant commit. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
+const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. When worker_continuation is 1 and a failed implementation has retained partial work, choose continue_worker with its name in units and instructions in reason. The service verifies local settlement, the saved checkout and its original profile before dispatching a fresh attempt. Partial edits still need submission and review. When submission_repair is 1, use action repair for a correction before integration: units contains the original submitted implementation name, reason tells its worker what to fix and verify. This starts a fresh attempt on its submitted commit. Review the replacement before integration. Retire obsolete unlaunched duplicates if eligible. Use separate assignments for work after integration. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
+const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Disclose test doubles/stubs as remaining obligations; production behavior may not silently use them. If assignment.saved_work is present, follow its instructions on the retained checkout. For any continuation, inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When assignment.repair is present, start from its commit, address its instructions and submit a new descendant commit. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
 pub fn instruction(packet:&Value)->&'static str {
     if packet["operation_kind"] == "conversation" && packet["selected_context"]["interaction"]["version"]==1 {
         crate::coordination::DISCUSSION
@@ -1206,8 +1220,12 @@ pub(crate) fn failed_coordinator_reply(s: &Session, work: &Value) -> Result<Opti
     if pending["kind"] != "coordinate" { return Ok(None); }
     let key = strv(work, "work_id")?;
     let op = strv(pending, "operation_id")?;
+    Ok(settled_missing_result(s,key,op,"development-coordinator")?.map(|(receipt,_)| receipt))
+}
+
+fn settled_missing_result(s: &Session, key: &str, op: &str, kind: &str) -> Result<Option<(Value,Value)>, String> {
     if [key, op].iter().any(|id| Path::new(id).file_name().and_then(|n| n.to_str()) != Some(*id)) {
-        return Err("Invalid pending coordinator identity".into());
+        return Err("Invalid development operation identity".into());
     }
     let directory = op_dir(s, key, op);
     if !directory.join("active-host-attempt.json").is_file() { return Ok(None); }
@@ -1221,13 +1239,13 @@ pub(crate) fn failed_coordinator_reply(s: &Session, work: &Value) -> Result<Opti
     let proof = read(&attempt.directory.join("completion.json"))?;
     if attempt.intent()?["project_key"] != s.key || done["packet_sha256"] != hash(&packet)?
         || packet["operation_id"] != op || packet["run_id"] != key || packet["development"] != true
-        || packet["operation_kind"] != "development-coordinator" || packet["execution"]["runtime"]["protocol"] != 1
+        || packet["operation_kind"] != kind || packet["execution"]["runtime"]["protocol"] != 1
         || packet["execution"]["profile"] != "development-profiles-v1" || proof["provider_selection_v1"] != true
         || proof["category"] != "uncertain" || proof["settled"] != true || proof["known_completion"] != false
         || proof["capabilities_valid"] != true || proof["action_valid"] != false || proof["no_model_request_sent"] != false {
         return Ok(None);
     }
-    Ok(Some(done))
+    Ok(Some((done,packet)))
 }
 fn bump(w: &mut Value) {
     w["revision"] = json!(w["revision"].as_u64().unwrap_or(0) + 1)
@@ -1331,15 +1349,19 @@ fn return_submission(work: &Value, unit: &Value, packet: &Value, op: &str, reaso
         || unit["receipt"]["operation_id"] != unit["operation_id"] || unit["supersede_pending"] == true {
         return Err("Repair requires the exact settled implementation submission in the current scope".into());
     }
-    let mut next = unit.clone();
-    // The full original base and path grant remain the bounds of the replacement submission.
+    let mut next = fresh_worker_revision(unit)?;
     next["repair"] = json!({"commit":commit,"instructions":reason,"source_operation":op,"source_sha256":unit_hash});
+    Ok(next)
+}
+
+fn fresh_worker_revision(unit: &Value) -> Result<Value,String> {
+    let mut next = unit.clone();
     next["attempt_revision"] = json!(unit["attempt_revision"].as_u64().ok_or("Missing attempt revision")?
         .checked_add(1).ok_or("Attempt revision exhausted")?);
     next["status"] = json!("ready");
     for field in ["result_commit","receipt","evidence","attempt_id","operation_id","submission","review_diff",
         "diff","review_diff_provenance","runtime_usage","started_at","recovery","continuation_snapshot",
-        "evidence_context","capacity_refusal","retry_at","worker_report","retained_input_snapshot"] {
+        "evidence_context","capacity_refusal","retry_at","worker_report","retained_input_snapshot","failure_signature","saved_work"] {
         next.as_object_mut().unwrap().remove(field);
     }
     Ok(next)
@@ -1924,7 +1946,7 @@ impl Service {
                         } else {
                             u["status"] = json!("failed");
                             u["retained_input_snapshot"] =
-                                if u["role"]=="review"{Value::Null}else{workspace_snapshot(Path::new(strv(u, "worktree")?))?};
+                                if u["role"]=="review"{Value::Null}else{saved_worker_snapshot(Path::new(strv(u, "worktree")?))?};
                             u["failure_signature"] =
                                 json!(hash(&json!([done["status"], done["error"]]))?);
                         }
@@ -2240,6 +2262,10 @@ hash(&json!([
                 let execution=if crate::provider_selection::enabled(s){
                     let requested=u["fallback_profile"].as_str().or(u["requested_profile"].as_str()).filter(|v|!v.is_empty());
                     let (mut execution,mut selection)=crate::provider_selection::execution(s,&role,&u["profile_override"],requested,&w["policy"],u["routing_reason"].as_str().unwrap_or("role default"))?;
+                    if u["continuation_snapshot"]["index_sha256"].is_string()
+                        && selection["profile_sha256"] != u["saved_work"]["profile_sha256"] {
+                        return Err("The saved worker profile changed before dispatch".into());
+                    }
                     if u["fallback_profile"].is_string(){
                         selection["source"]=json!("settled capacity fallback");selection["reason"]=json!("Explicit capacity refusal inside approved alternatives; retained partial work checked");
                         selection["previous_attempt"]=json!({"operation_id":u["operation_id"],"attempt_id":u["attempt_id"],"packet_sha256":u["receipt"]["packet_sha256"]});execution["selection"]=selection.clone();
@@ -2275,13 +2301,16 @@ hash(&json!([
                 if repair_commit.is_some() && !tree.is_dir() {
                     return Err("Submitted repair checkout is missing; reconcile its original branch before launch".into());
                 }
+                if u["continuation_snapshot"]["index_sha256"].is_string() {
+                    verify_saved_checkout(s,w,u,&u["continuation_snapshot"])?;
+                }
                 ensure_tree(s, &tree, strv(u, "branch")?, strv(u, "base_commit")?)?;
                 let expected_head = repair_commit.unwrap_or(strv(u,"base_commit")?);
                 if u["continuation_snapshot"].is_null()&&u["receipt"].is_null()&&git(&tree,&["rev-parse","HEAD"])?!=expected_head{return Err("Fresh assignment checkout differs from its frozen base; preserve and reconcile before launch".into())}
                 if u["resource_intent"].is_object(){u["resource_owned"]=json!(true);}
 
                 if u["continuation_snapshot"].is_object() {
-                    if workspace_snapshot(&tree)? != u["continuation_snapshot"] {
+                    if u["continuation_snapshot"]["index_sha256"].is_null() && workspace_snapshot(&tree)? != u["continuation_snapshot"] {
                         return Err("Capacity continuation input changed after the settled refusal; preserve and reconcile before relaunch".into());
                     }
                 } else {
@@ -2740,14 +2769,16 @@ hash(&json!([
                     ));
                     w["last_context_sha256"] = Value::Null;
                 }
-                "repair" => {
+                "repair" | "continue_worker" => {
                     validate_result(&result, &frozen_packet)?;
                     let all = units(s, w)?;
                     let target = &decision.units[0];
                     let unit = all.iter().find(|u| u["name"] == *target || u["unit_id"] == *target)
-                        .ok_or("Unknown repair target")?;
-                    let next = return_submission(w, unit, &frozen_packet, op, &decision.reason)?;
-                    records.push(("unit".into(), strv(unit,"unit_id")?.into(), next, "development.submission_returned".into()));
+                        .ok_or("Unknown worker assignment")?;
+                    let (next, event) = if decision.action == "continue_worker" {
+                        (continue_worker(s,w,&all,unit,&frozen_packet,op,&decision.reason)?, "development.worker_continued")
+                    } else { (return_submission(w, unit, &frozen_packet, op, &decision.reason)?, "development.submission_returned") };
+                    records.push(("unit".into(), strv(unit,"unit_id")?.into(), next, event.into()));
                     w["last_context_sha256"] = Value::Null;
                 }
                 "retire" => {
@@ -5054,6 +5085,95 @@ mod recovery_progress_tests{
     }
     fn ready(s:&Session,w:&Value,name:&str,profile:&str)->Value{
         json!({"unit_id":format!("{}-{name}",w["work_id"].as_str().unwrap()),"work_id":w["work_id"],"request_id":w["request_id"],"name":name,"title":name,"instructions":"Existing authorized fixture assignment","role":"implementation","requested_profile":profile,"status":"planned","paths":[format!("{name}.txt")],"start_after":[],"accept_after":[],"attempt_revision":1,"branch":format!("waywr/{}/tasks/{name}/work",w["work_id"].as_str().unwrap()),"worktree":worktree_path(s,w["work_id"].as_str().unwrap(),name).unwrap(),"base_commit":null})
+    }
+    #[test]
+    fn coordinator_continues_settled_worker_from_saved_files() {
+        let (_root, service, mut work) = super::tests::fixture();
+        let s = &service.session;
+        let key = strv(&work, "work_id").unwrap().to_owned();
+        let mut unit = ready(s, &work, "ui", "codex");
+        unit["requirement_base"] = work["scope_base"].clone();
+        unit["requirement_generation"] = work["requirement_generation"].clone();
+        unit["paths"] = json!(["ui.txt", "asset.txt"]);
+        let id = strv(&unit, "unit_id").unwrap();
+        s.development_save("unit", id, &unit, "fixture.ready").unwrap();
+        service.start_development_units(&work).unwrap();
+        let running = s.development_record("unit", id).unwrap().unwrap();
+        let tree = Path::new(strv(&running, "worktree").unwrap());
+        fs::write(tree.join("ui.txt"), "partly implemented").unwrap();
+        git(tree, &["add", "ui.txt"]).unwrap();
+        fs::write(tree.join("asset.txt"), "draft asset").unwrap();
+        let old_op = strv(&running, "operation_id").unwrap();
+        let dir = op_dir(s, &key, old_op);
+        let packet = read(&dir.join("packet.json")).unwrap();
+        let attempt = Attempt::create(&s.workflow.state,&dir,&s.key,&std::env::current_exe().unwrap(),
+            &s.release,service.generation).unwrap();
+        let receipt = json!({"schema_version":2,"attempt_id":attempt.id,"operation_id":old_op,
+            "unit":attempt.unit,"packet_sha256":hash(&packet).unwrap(),"runner":{"fixture":true},
+            "invocation_id":"fixture","status":"failed","exit_code":3,"result_sha256":null});
+        for (file, data) in [
+            ("claim.json",json!({"runner":{"fixture":true},"invocation_id":"fixture"})),
+            ("spawn-committed.json",json!({"attempt_id":attempt.id})),
+            ("completion.json",json!({"provider_selection_v1":true,"category":"uncertain",
+                "known_completion":false,"settled":true,"action_valid":false,
+                "no_model_request_sent":false,"capabilities_valid":true})),
+            ("receipt.json",receipt.clone()),
+        ] { write(&attempt.directory.join(file),&data,true).unwrap(); }
+        write(&dir.join("invocation-reservation.json"),&json!({"attempt_id":attempt.id}),true).unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        let failed = s.development_record("unit",id).unwrap().unwrap();
+        assert_eq!(failed["status"],"failed");
+        let pending = work["pending"].clone();
+        let op = strv(&pending,"operation_id").unwrap();
+        let coordinator = read(&op_dir(s,&key,op).join("packet.json")).unwrap();
+        assert!(result_schema(&coordinator)["properties"]["action"]["enum"].as_array().unwrap().contains(&json!("continue_worker")));
+        assert_eq!(coordinator["units"][0]["has_saved_work"],true);
+        let result = json!({"schema_version":1,"action":"continue_worker","units":["ui"],
+            "tasks":[],"checks":[],"resolved_obligations":[],"reason":"Inspect the saved UI and finish the asset.",
+            "assistant_text":"Continuing the UI assignment from its saved files.",
+            "context_summary":"A stopped worker left staged source and a draft asset.","release_evidence":[],"evidence_requests":[]});
+        validate_result(&result,&coordinator).expect("coordinator can request a fresh attempt on saved work");
+        assert!(validate_result(&result,&json!({})).is_err(), "old decisions lack this action");
+        let legacy = workspace_snapshot(tree).unwrap();
+        assert!(verify_saved_checkout(s,&work,&failed,&legacy).is_err(), "old snapshots cannot prove staged content");
+        git(tree, &["reset","--quiet","HEAD","--","ui.txt"]).unwrap();
+        let unstaged_legacy = workspace_snapshot(tree).unwrap();
+        assert!(verify_saved_checkout(s,&work,&failed,&unstaged_legacy).is_ok());
+        git(tree, &["add","ui.txt"]).unwrap();
+        let request = || continue_worker(s,&work,&[],&failed,&coordinator,op,"Finish the asset");
+        fs::write(tree.join("asset.txt"),"changed after failure").unwrap();
+        assert!(request().unwrap_err().contains("files have changed"));
+        fs::write(tree.join("asset.txt"),"draft asset").unwrap();
+        write(&attempt.directory.join("uncertain.json"),&json!({"settled":false}),true).unwrap();
+        assert!(request().unwrap_err().contains("settled local failure"));
+        fs::remove_file(attempt.directory.join("uncertain.json")).unwrap();
+        let competing = json!({"unit_id":"other","name":"other","paths":["asset.txt"],"status":"running"});
+        assert!(continue_worker(s,&work,&[competing],&failed,&coordinator,op,"Finish").unwrap_err().contains("overlap"));
+        let mut repeated = failed.clone();
+        repeated["saved_work"] = json!({"snapshot_sha256":hash(&failed["retained_input_snapshot"]).unwrap()});
+        let mut fresh = coordinator.clone();
+        fresh["units"][0]["source_record"]["sha256"] = json!(hash(&repeated).unwrap());
+        assert!(continue_worker(s,&work,&[],&repeated,&fresh,op,"Again").unwrap_err().contains("without changing"));
+        qa::tests::settle(&service,&mut work,&pending,Some(result.clone()));
+        service.start_development_units(&work).unwrap();
+        let resumed = s.development_record("unit",id).unwrap().unwrap();
+        assert_eq!(resumed["status"],"running");
+        assert_eq!(resumed["attempt_revision"],2);
+        assert_ne!(resumed["operation_id"],old_op);
+        assert_eq!(resumed["selection"]["profile_sha256"],running["selection"]["profile_sha256"]);
+        assert_eq!(saved_worker_snapshot(tree).unwrap(),failed["retained_input_snapshot"]);
+        let archived = s.development_record("failed_worker_revision",&format!("{id}-r1")).unwrap().unwrap();
+        assert_eq!(archived,failed);
+        let new_dir = op_dir(s,&key,strv(&resumed,"operation_id").unwrap());
+        assert_eq!(read(&new_dir.join("packet.json")).unwrap()["assignment"]["saved_work"]["instructions"],result["reason"]);
+        assert_eq!(read(&attempt.directory.join("receipt.json")).unwrap(),receipt);
+        let finished = super::tests::commit_files(tree, &[("ui.txt","finished UI")]);
+        qa::tests::settle(&service,&mut work,&resumed,Some(json!({"schema_version":1,"summary":"Finished UI",
+            "commit":finished,"checks":[],"remaining_obligations":[]})));
+        let submitted = s.development_record("unit",id).unwrap().unwrap();
+        assert_eq!(submitted["status"],"submitted");
+        assert_eq!(submitted["result_commit"],finished);
+        assert_ne!(work["head"],finished);
     }
     #[test]
     fn ordinary_worker_sign_in_waits_for_one_operator_decision_across_reopen() {

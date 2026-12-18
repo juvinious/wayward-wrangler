@@ -20,8 +20,13 @@ evidence and fresh review. After the operator detached, Workboard adopted
 `0a79cad`. The saved question was answered in the TUI and Codex dispatched
 Opus attempt 2 on the original submission. The repaired foundation reached
 integration at `7601276`. The UI worker then stopped before submission with
-partial files in its checkout. The existing repair action requires a submitted
-commit. The live request is waiting; CSV QA and human browser acceptance remain open.
-See the [trial checkpoint](reports/workboard-review-repair.md) and
-[trial procedure](agents/release-acceptance.md).
+partial files in its checkout.
+
+The coordinator now has a continuation action for a locally settled worker
+failure with saved edits. An isolated Git regression covers fresh dispatch
+under the original profile, retained failure evidence and a new
+submission for review. Ordinary Workboard continuation, CSV QA and browser acceptance
+are pending. Reopen with the updated preview and let the operator answer the
+existing inbox question. See the [trial checkpoint](reports/workboard-review-repair.md)
+and [trial procedure](agents/release-acceptance.md).
 F9 sign-in recovery still needs ordinary verification when credentials are needed.

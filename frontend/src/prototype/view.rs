@@ -601,6 +601,7 @@ impl App {
             "development.review_outcome"=>("Waywr",Self::review_outcome_text(body)),
             "development.coordinator_reserved"=>("Waywr","Coordinator reviewing progress; independent workers continue.".into()),
             "development.started"|"development.authorized"=>("Waywr","Development authorized · Tasks can run under the approved scope and operating policy.".into()),
+            "development.worker_continued"=>("Waywr",format!("Continuing from saved work · {}",body["title"].as_str().or(body["name"].as_str()).unwrap_or("task"))),
             "development.assignment_retired"=>("Waywr",format!("Obsolete assignment retired · {}\n{}\nOriginal evidence and obligations retained.",body["title"].as_str().or(body["name"].as_str()).unwrap_or("task"),body["retirement"]["reason"].as_str().unwrap_or("Coordinator adapted the plan"))),
             "development.result_branch_updated"=>("Waywr",format!("Combined task branch · {}\nPreview checkout: {}\nMain advances only after delivery gates pass.",body["result_branch"].as_str().unwrap_or("pending"),body["integration_worktree"].as_str().unwrap_or("Inspect"))),
             "development.assignment_planned"=>("Waywr",format!("Task planned · {}",body["title"].as_str().or_else(||body["name"].as_str()).unwrap_or("task"))),

@@ -39,6 +39,18 @@ first submission and its review remain available. The coordinator reviews the
 full replacement diff. If an independent reviewer was assigned, a passing
 review of the replacement commit is required before integration.
 
+## Continue from saved worker files
+
+If an implementation worker stops before submitting, the coordinator can
+continue its assignment from the files it left behind. Waywr checks that the
+local attempt ended, the checkout still matches the saved work, and the same
+profile still has permission to edit those paths. The TUI shows **Continuing
+from saved work** when the coordinator takes this action. The worker inspects
+the files and submits a commit for the usual review and checks.
+
+If the files changed after the worker stopped, or the continued worker stops
+again with identical files, Waywr reports the blocker to the coordinator.
+
 ## Manage a local delivery
 
 Open `/deliverable` after the coordinator and assignments finish. Review the

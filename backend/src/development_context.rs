@@ -189,7 +189,10 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
     } // frozen operations must never be rewritten
     packet["recovery_contract"]=json!(1);
     packet["convergence_contract"]=json!(1);
-    if packet["operation_kind"] == "development-coordinator" { packet["submission_repair"] = json!(1); }
+    if packet["operation_kind"] == "development-coordinator" {
+        packet["submission_repair"] = json!(1);
+        packet["worker_continuation"] = json!(1);
+    }
     crate::development::retain_convergence_contract(s)?;
     crate::development_recovery::retain_contract(s)?;
     let mut entries = vec![];
@@ -478,6 +481,11 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
         let mut summaries = Vec::with_capacity(all.len());
         for unit in &all {
             let mut summary = compact_unit(unit)?;
+            if unit["status"] == "failed" && unit["role"] == "implementation" {
+                let retained = &unit["retained_input_snapshot"];
+                summary["has_saved_work"] = json!(retained.is_object() &&
+                    (retained["head"] != unit["base_commit"] || retained["status"].as_str().is_some_and(|v| !v.is_empty())));
+            }
             if unit["role"] == "review" {
                 if let Some(findings) = crate::review_findings::attributed_blocking_findings(unit, &all) {
                     summary["effective_requires_changes"] = json!(!findings.is_empty());

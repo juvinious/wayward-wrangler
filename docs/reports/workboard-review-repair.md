@@ -46,3 +46,14 @@ and new UI, asset and script files. The runtime gave a generic provider error;
 the specific cause is unknown. The coordinator asked how to resume from those
 files. This case requires a fresh attempt on retained partial input. The
 submitted-commit repair action does not cover it.
+
+## Continuation from partial files
+
+The new regression first failed with “Invalid coordinator decision” after the
+service recorded a worker failure in a disposable Git project. The continuation
+uses the existing checkout, starts a fresh operation with the original profile,
+and archives the failed assignment in the same transaction. The fixture
+simulates the local runner receipt and model replies. It exercises staged
+and untracked files, a changed asset, competing ownership, an uncertain local
+attempt, and a second failure with identical input. The live Workboard inbox
+question still belongs to the operator. No chat reply is part of this change.
