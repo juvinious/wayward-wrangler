@@ -100,23 +100,18 @@ pub fn direct_approval(text: &str) -> bool {
             | "yes approve"
     )
 }
+fn asks_for_explanation(text: &str) -> bool {
+    ["what ", "why ", "how ", "could ", "would ", "should ", "can you ",
+        "please explain", "explain ", "i wonder"].iter().any(|prefix| text.starts_with(prefix))
+}
 pub fn clear_answer(text: &str) -> bool {
     let t = normalized(text);
     !t.is_empty()
         && t.len() <= 16384
         && !text.contains(['?', '`', '>'])
         && !text.trim_start().starts_with(['\"', '\''])
+        && !asks_for_explanation(&t)
         && ![
-            "what ",
-            "why ",
-            "how ",
-            "could ",
-            "would ",
-            "should ",
-            "can you ",
-            "please explain",
-            "explain ",
-            "i wonder",
             "if ",
             "suppose ",
             "for example",
@@ -675,14 +670,23 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
             }
             if route == "submit_message"
                 && open.is_empty()
-                && clear_answer(text)
-                && !new_work(text)
+                && context["development_question"].is_object()
                 && interpret_actions
             {
                 let raw:Option<String>=tx.query_row("SELECT w.record_json FROM dialogue_subjects d JOIN development_records w ON w.kind='workflow' AND w.id=d.task_id WHERE d.subject_id=?1",[&owner],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
                 if let Some(raw) = raw {
                     let work = decode(raw)?;
-                    if work["status"] == "attention"
+                    // Free-form feedback belongs to the one question the user saw.
+                    // Named service actions retain their own response contracts.
+                    let wording = normalized(text);
+                    let free_reply = current.is_none() && context["candidate"].is_null()
+                        && context["provider_card_id"].is_null()
+                        && matches!(work["question"]["kind"].as_str(), None | Some("confirmation"))
+                        && !new_work(text) && !text.contains('?') && !asks_for_explanation(&wording)
+                        && !["suppose ", "for example", "the transcript", "user:", "assistant:"]
+                            .iter().any(|prefix| wording.starts_with(prefix));
+                    if (free_reply || (clear_answer(text) && !new_work(text)))
+                        && work["status"] == "attention"
                         && !work["question"].is_null()
                         && context["development_question"]["work_id"] == work["work_id"]
                         && context["development_question"]["question_sha256"]

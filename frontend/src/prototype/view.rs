@@ -38,6 +38,7 @@ pub enum Modal {
     QuestionConfirm,
     Queue,
     Actions,
+    InboxReply,
     Consultation,
     Steering,
     Review,
@@ -272,6 +273,8 @@ pub struct App {
     draft_replies:std::collections::BTreeMap<String,Value>,
     history_reply:Option<Value>,
     inbox_selection: Option<RequestKey>,
+    inbox_reply_pending: std::collections::BTreeMap<String, String>,
+    inbox_inline: bool,
     inbox_details: bool,
     question_from_inbox: bool,
     question_modal_key:Option<Value>,
@@ -363,6 +366,8 @@ impl App {
             draft_reply:None,draft_replies:Default::default(),
             history_reply:None,
             inbox_selection: None,
+            inbox_reply_pending: Default::default(),
+            inbox_inline: false,
             inbox_details: false,
             question_from_inbox: false,
             question_modal_key:None,
@@ -992,6 +997,7 @@ impl App {
         self.mark();
     }
     fn open(&mut self, modal: Modal) {
+        self.inbox_inline = false;
         if modal == Modal::Actions {
             self.inbox_selection = self.pending_actions().first().map(|a| a.key.clone());
             self.inbox_details = false;
@@ -1838,7 +1844,8 @@ impl App {
         }
         if self.modal == Modal::Question && self.question_from_inbox {
             if key.code == KeyCode::Esc {
-                self.modal = Modal::Actions;
+                self.modal = if self.inbox_inline {Modal::None} else {Modal::Actions};
+                self.inbox_inline = false;
                 self.question_from_inbox = false;
                 self.inbox_details = false;
                 self.modal_scroll = 0;
@@ -2360,6 +2367,9 @@ impl App {
             (k.code==KeyCode::Char('q') || (k.code==KeyCode::Char('d')&&self.modal==Modal::None&&self.composer.text().is_empty())){
             self.detach_now();return;
         }
+        if self.modal == Modal::None && matches!(&event, Event::Key(k) if k.code == KeyCode::Left
+            && k.kind == KeyEventKind::Press && k.modifiers == KeyModifiers::SHIFT) && self.open_notification() { return; }
+        if self.modal==Modal::InboxReply{self.inbox_reply_input(event);return;}
         if self.modal==Modal::Login{self.login_key(event);return;}
         if self.modal==Modal::Deliverable {self.deliverable_input(event);return;}
         if self.plan_input(&event){return;}
@@ -3072,6 +3082,8 @@ impl App {
         let pending_count = pending.len();
         let delivery_banner = pending.first().is_some_and(|a| a.key.0 == RequestKind::DeliveryFiles);
         let recheck_banner = pending.first().is_some_and(|a| a.key.0 == RequestKind::Recheck);
+        let direct_reply = pending_count == 1 && pending.first().is_some_and(|a|
+            matches!(a.key.0, RequestKind::Reply | RequestKind::Question | RequestKind::Confirmation));
         let question_preview = pending.first().filter(|a| a.shows_attention_banner())
             .and_then(|a| a.description.trim().lines().next().map(|p| (a.title, Self::safe(p))));
         let empty_session = empty_session && !needs_setup && !approve_plan && pending_count == 0;
@@ -3220,7 +3232,9 @@ impl App {
                 "Make it available, then press F9 → Run checks again"
             } else if delivery_banner {
                 "F9  File instructions · Waywr rechecks automatically"
-            } else if self.focus == Focus::Activity { "Enter  Open inbox" } else { "F9  Open inbox" };
+            } else if direct_reply { "Shift+← reply here · F9  Open inbox" }
+            else if pending_count > 1 { "Shift+← or F9  Open inbox" }
+            else if self.focus == Focus::Activity { "Enter  Open inbox" } else { "F9  Open inbox" };
             Self::draw_line(frame, Rect::new(0,activity_y+1+question_rows,screen.width,1), hint, base.fg(accent));
         } else if needs_setup {
             Self::draw_line(frame, Rect::new(0,activity_y,screen.width,1), format!("Set up this project · {title}"), base.fg(attention));
@@ -3469,7 +3483,9 @@ impl App {
             self.render_menu(frame, editor_rect, base, accent);
         }
         if self.modal != Modal::None {
-            self.render_modal(frame, screen, base, accent, attention);
+            let anchor = (self.inbox_inline && matches!(self.modal, Modal::InboxReply|Modal::Question)).then(||
+                Rect::new(0, separator_y, screen.width, screen.height.saturating_sub(separator_y)));
+            self.render_modal(frame, screen, base, accent, anchor);
         }
         if self.journal.effects == "subtle" {
             if let Some(effect) = self.effect.as_mut() {
@@ -3781,6 +3797,10 @@ impl App {
         if matches!(self.modal,Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges){return self.plan_body();}
         if self.modal == Modal::Deliverable {return self.deliverable_body();}
         if self.modal == Modal::Actions {return self.actions_body();}
+        if self.modal == Modal::InboxReply {
+            let prompt = self.selected_inbox_request().map_or("This question changed. Return to the inbox to review it.", |a| a.description);
+            return ("Reply to coordinator".into(), prompt.into());
+        }
         if self.modal == Modal::Question && self.question_from_inbox { return self.inbox_question_body(); }
         if self.modal==Modal::Login{return self.login_body();}
         if self.modal==Modal::Help&&self.continuous_mode(){
@@ -3840,7 +3860,7 @@ impl App {
             Modal::History => self.input_history_body(),
             Modal::ScopeEditor=>("Edit saved scope".into(),"Use Tab to select a field, edit, save or discard. No model call.".into()),
             Modal::Queue|Modal::QuestionConfirm=>("Unavailable".into(),"This bound release does not expose continuous conversation controls.".into()),
-            Modal::None|Modal::Deliverable|Modal::Actions|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
+            Modal::None|Modal::Deliverable|Modal::Actions|Modal::InboxReply|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
         }
     }
     fn live_modal_body(&self) -> (String,String) {
@@ -4004,7 +4024,7 @@ impl App {
             Modal::History => self.input_history_body(),
             Modal::ScopeEditor=>("Edit saved scope".into(),"Use Tab to select a field, edit, save or discard. No model call.".into()),
             Modal::Queue|Modal::QuestionConfirm=>("Unavailable".into(),"Continuous conversation controls require the compatible release.".into()),
-            Modal::None|Modal::Status|Modal::Deliverable|Modal::Actions|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
+            Modal::None|Modal::Status|Modal::Deliverable|Modal::Actions|Modal::InboxReply|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
         }
     }
     fn render_modal(
@@ -4013,7 +4033,7 @@ impl App {
         screen: Rect,
         base: Style,
         accent: Color,
-        _attention: Color,
+        anchor: Option<Rect>,
     ) {
         if self.provider_settings(){self.render_provider_modal(frame,screen,base,accent);return;}
         let (title, body) = self.modal_body();
@@ -4023,13 +4043,14 @@ impl App {
         } else {
             screen.height - 2
         });
-        let rect = Rect::new(
+        let rect = anchor.unwrap_or_else(|| Rect::new(
             (screen.width - width) / 2,
             (screen.height - height) / 2,
             width,
             height,
-        );
+        ));
         self.modal_rect=rect;
+        if anchor.is_some() && self.modal == Modal::Question { self.scroll_to_inbox_answer(); }
         frame.render_widget(Clear, rect);
         let block = Block::default()
             .borders(Borders::ALL)
@@ -4059,8 +4080,12 @@ impl App {
             )))
             .wrap(Wrap { trim: false })
             .style(base);
-        self.modal_scroll_limit = paragraph.line_count(content.width)
-            .saturating_sub(content.height as usize)
+        let text_lines = paragraph.line_count(content.width);
+        let prompt_h = if self.modal != Modal::InboxReply {content.height}
+            else if anchor.is_some() && self.selected_inbox_request().is_some() {0}
+            else {text_lines.min((content.height / 2) as usize) as u16};
+        self.modal_scroll_limit = text_lines
+            .saturating_sub(prompt_h as usize)
             .min(u16::MAX as usize) as u16;
         self.modal_scroll = self.modal_scroll.min(self.modal_scroll_limit);
         if self.modal == Modal::Actions && !self.inbox_details && self.inbox_selection.is_some() {
@@ -4072,6 +4097,18 @@ impl App {
                 .highlight_style(base.fg(accent).add_modifier(Modifier::REVERSED)), content, &mut state);
         }else if self.modal==Modal::Deliverable && self.delivery_draft.as_ref().is_some_and(|d|matches!(d.step, DeliveryStep::Title|DeliveryStep::Body)){
             self.scope_editor.area.set_style(base);frame.render_widget(&self.scope_editor.area,content);
+        }else if self.modal==Modal::InboxReply {
+            let confirmation = self.inbox_selection.as_ref().is_some_and(|k|k.0==RequestKind::Confirmation)
+                && self.selected_inbox_request().is_some();
+            frame.render_widget(paragraph.scroll((self.modal_scroll,0)),Rect::new(content.x,content.y,content.width,prompt_h));
+            if confirmation {
+                let choices = ["Approve","Decline","Custom reply"].iter().enumerate().map(|(i,label)|
+                    if self.modal_action==i {format!("› [{label}]")}else{format!("  {label} ")}).collect::<Vec<_>>().join(" ");
+                Self::draw_line(frame,Rect::new(content.x,content.y+prompt_h,content.width,1),choices,base.fg(accent));
+            }
+            let pad = prompt_h.saturating_add(1).min(content.height);
+            self.scope_editor.area.set_style(base);
+            if !confirmation || self.modal_action == 2 {frame.render_widget(&self.scope_editor.area,Rect::new(content.x,content.y+pad,content.width,content.height-pad));}
         }else if self.modal==Modal::PlanChanges{
             frame.render_widget(paragraph,Rect::new(content.x,content.y,content.width,2));
             self.revision_editor.area.set_style(base);
@@ -4083,12 +4120,18 @@ impl App {
         }else{frame.render_widget(paragraph.scroll((self.modal_scroll, 0)), content);}
         let actions = if self.modal==Modal::Deliverable {self.delivery_controls().into()} else if guided {self.plan_controls()} else if self.modal == Modal::Actions {
             self.inbox_controls().into()
+        } else if self.modal == Modal::InboxReply {
+            if self.inbox_selection.as_ref().is_some_and(|k|self.inbox_reply_pending.values().any(|slot|*slot==Self::inbox_reply_slot(&k.1))) { "Sending reply… · Esc back" }
+            else if self.selected_inbox_request().is_none() { "Question changed · Esc back" }
+            else if self.journal.connection != "connected" { "Reconnecting · draft saved · Esc back" }
+            else if self.inbox_selection.as_ref().is_some_and(|k|k.0==RequestKind::Confirmation) {
+                "Tab choose · Enter send · Type a custom reply · Esc back"
+            } else { "Enter send · Ctrl-J new line · Esc back" }.into()
         } else if self.modal == Modal::Question && self.question_from_inbox {
+            let back = if self.inbox_inline { "Esc chat" } else { "Esc inbox" };
             if self.question_modal_key == self.pending_conversation_question().map(Self::question_key) {
-                "↑/↓ choose · Enter send answer · Esc inbox"
-            } else {
-                "Esc inbox"
-            }.into()
+                format!("↑/↓ choose · Enter send answer · {back}")
+            } else { back.into() }
         } else if self.modal==Modal::Login{
             "Up/Down choose · Enter continue · Ctrl-B browser · Esc cancel/back · Ctrl-Q leave".into()
         }else if self.modal == Modal::History {
@@ -4161,7 +4204,7 @@ impl App {
                 inner.width,
                 1,
             ),
-            if guided || self.modal == Modal::Actions || (self.modal == Modal::Question && self.question_from_inbox){""}else if self.modal==Modal::Login{"PRIVATE SIGN-IN · credentials stay outside project state"}else if self.chat().is_some(){"PROJECT SERVICE · conversation and decisions are durable"}else if self.live.is_some(){"SIMULATED SERVICE · actions go through durable project IPC"}else{"SIMULATED DEMO · actions affect this isolated journal only"},
+            if self.modal == Modal::InboxReply { &self.notice } else if guided || self.modal==Modal::Actions || (self.modal == Modal::Question && self.question_from_inbox){""}else if self.modal==Modal::Login{"PRIVATE SIGN-IN · credentials stay outside project state"}else if self.chat().is_some(){"PROJECT SERVICE · conversation and decisions are durable"}else if self.live.is_some(){"SIMULATED SERVICE · actions go through durable project IPC"}else{"SIMULATED DEMO · actions affect this isolated journal only"},
             base,
         );
     }
@@ -5628,20 +5671,73 @@ mod tests {
         assert_eq!(app.modal, Modal::Actions);
         assert_eq!(app.composer.text(), "unfinished answer");
         assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Char('d')));
         app.input(key(KeyCode::Enter));
-        assert_eq!(app.modal, Modal::None);
-        assert_eq!(app.journal.target, Target::ReplyFirst);
+        assert_ne!(app.modal, Modal::None, "Details → Enter should show a focused reply editor");
+        terminal.draw(|f| app.render(f,Duration::ZERO)).unwrap();
+        let screen = terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();
+        assert!(screen.contains("Write your reply") && screen.contains("Enter send"), "{screen}");
         assert!(app.take_intent().is_none());
         app.input(Event::Paste("Ready to retry".into()));
+        app.input(key(KeyCode::Esc));
+        assert!(app.modal_body().1.contains(prompt));
+        app.input(key(KeyCode::Enter));
+        terminal.draw(|f| app.render(f,Duration::ZERO)).unwrap();
+        let screen = terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();
+        assert!(screen.contains("Ready to retry"));
+        let question = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][1]["question"];
+        question["prompt"] = json!("A different question");
+        app.input(key(KeyCode::Enter));
+        assert!(app.take_intent().is_none(), "An old answer must never be sent to a new question");
+        let work = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][1];
+        work["question"]["prompt"] = json!(prompt);
+        work["revision"] = json!(18);
         app.input(key(KeyCode::Enter));
         let Some(LiveIntent::Dialogue(reply)) = app.take_intent() else { panic!("Missing reply") };
         assert_eq!(reply["action"], "development.reply");
-        assert_eq!(reply["payload"]["revision"], 17);
+        assert_eq!(reply["payload"]["revision"], 18);
+        assert_eq!(reply["payload"]["text"], "Ready to retry");
+        app.inbox_reply_queued("development.reply","test-reply");
+        app.input(key(KeyCode::Enter));
+        assert!(app.take_intent().is_none());
+        app.inbox_reply_result("test-reply",&json!({"status":"accepted"}));
+        assert_eq!(app.modal,Modal::None);
         assert!(reply["payload"]["question_sha256"].is_string());
         assert_eq!(app.composer.text(), "unfinished answer");
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][1]["question"] = Value::Null;
         app.input(key(KeyCode::F(9)));
         assert!(app.modal_body().1.contains("No pending actions"));
+    }
+    #[test]
+    fn shift_left_answers_the_notification_in_chat_or_opens_the_request_list() {
+        let mut app = continuous_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = json!({"version":1,"requests":[{"subject_id":"discussion","task_id":"t-scope"}]});
+        chat["development"] = json!({"workflows":[{"work_id":"t-scope","revision":3,"status":"attention",
+            "question":{"kind":"confirmation","prompt":"Use the smaller icon for the tray?"}}]});
+        app.input(Event::Paste("my unsent discussion".into()));
+        let shortcut = || Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        app.input(shortcut());
+        assert_ne!(app.modal,Modal::None,"Shift+Left should open the unanswered notification");
+        let mut terminal = Terminal::new(TestBackend::new(90,30)).unwrap();
+        terminal.draw(|f|app.render(f,Duration::ZERO)).unwrap();
+        assert!(app.modal_rect.y>=20,"a single answer belongs at the chat input");
+        let screen=terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();
+        for label in ["Approve","Decline","Custom reply"] {assert!(screen.contains(label),"{screen}");}
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Right));
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(response)) = app.take_intent() else {panic!("Missing answer")};
+        assert_eq!(response["payload"]["text"],"Decline");
+        app.input(key(KeyCode::Esc));
+        assert_eq!(app.modal,Modal::None);
+        assert_eq!(app.composer.text(),"my unsent discussion");
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["questions"]=json!([{"status":"open",
+            "question_id":"q","scope":{"subject_id":"discussion","question_revision":1},"prompt":"Which color?"}]);
+        app.input(shortcut());
+        assert_eq!(app.modal,Modal::Actions);
+        assert!(app.modal_body().0.contains("(2)"));
+        assert!(app.take_intent().is_none());
     }
     #[test]
     fn actions_lists_outstanding_items_for_the_current_request() {

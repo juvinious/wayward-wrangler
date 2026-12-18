@@ -112,13 +112,15 @@ type `/mode` and choose **Advanced**. Choose **Simple** to return to guided
 review. Follow-up plans use the same flow and retain the earlier delivery in
 project history.
 
-When the coordinator needs your help, the question appears above the composer.
-Keep typing or press **F9** to open the inbox for this topic. Use **↑/↓** to
-choose a request, **Enter** to open it, or **D** to read the full explanation.
-For a planning question, choose an option or write your own answer and press
-Enter to send. For a blocked check, Enter opens a separate reply so your
-unfinished chat message is still there when you return. `/actions` also opens
-the inbox.
+When the coordinator asks a question, Waywr rings the terminal bell and shows
+the question above the composer. Press **Shift+←** to answer in place. You can
+choose an offered answer or type your own. For a proposed fix, choose **Approve**,
+**Decline** or **Custom reply**, then press **Enter**. **Esc** returns to your
+chat draft.
+
+When several requests are waiting, **Shift+←** opens the inbox. **F9** or
+`/actions` opens it any time. Use **↑/↓** to select a request, **D** for its
+details and **Enter** to act on it.
 
 F6 inspects tasks. `/discuss` switches the conversation to the inspected request.
 

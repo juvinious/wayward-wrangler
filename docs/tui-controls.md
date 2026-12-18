@@ -17,6 +17,7 @@ and execution approvals. Browsing never grants authority or executes work.
 | Mouse wheel | Over conversation: scroll three lines per notch, keep the reading anchor through new output, and return to following latest at the bottom. Over a popup: scroll its content; provider/model pickers move their highlight without applying. Outside those regions: ignore. Focus, composer text and actions are unchanged. |
 | Main composer | Up/Down moves within multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter inserts a newline; F2 is the fallback. Enter sends idle input or steers an active coordinator; Alt+Enter queues a follow-up. Ctrl-C/Esc clears nonempty input or interrupts with empty input. Tab/Shift-Tab changes focus. |
 | Request inbox | F9 or `/actions` opens pending requests for the current topic. Up/Down, Tab/Shift-Tab or the wheel selects a row. Page keys move a page, Home/End selects the first/last request. Enter opens the selection. D shows its full text and reason. Esc backs out. |
+| Answer a notification | Shift+← opens a single coordinator question in the chat area. Type a reply, or use the offered choices. For a proposed change, Tab/Shift-Tab cycles through Approve, Decline and Custom reply. Enter sends. Esc restores your chat draft. Multiple pending requests open the inbox. |
 | Missing check dependency | The main screen names the dependency and blocked command. After setup, press F9, select **Run checks again**, and press Enter. D opens details. |
 | Local delivery | When local edits block delivery, the main screen names the file. Press F9, select **Finish local delivery**, and press Enter to read the instructions. Waywr rechecks the checkout automatically. |
 | Answer from the inbox | For a planning question, Up/Down selects an option or “Write an answer”. Enter submits and Esc returns to the inbox. For **Retry coordinator**, Enter requests one fresh decision. For a free-text workflow question, type in the separate reply composer and press Enter. Opening a request leaves the chat draft in place. |
@@ -30,10 +31,10 @@ and execution approvals. Browsing never grants authority or executes work.
 | Leave | Ctrl-Q from any overlay/editor; Ctrl-D with empty input; `/detach`, `/exit`, `/quit`. Save local draft and leave immediately without confirmation or settlement wait, including disconnected state. |
 | Interrupt / pause | Visible Interrupt action or `/interrupt` stops only the foreground coordinator directly. Show Stopping until settlement; typing and leaving remain available. `/pause` separately stops new dispatch; `/resume` continues it. |
 
-Both views ring the terminal bell once when the project delivers work while the
-TUI is open. You can leave the terminal tab in the background. Your terminal’s
-bell settings determine whether you hear a sound or see an indicator. Opening
-an already delivered project is quiet.
+Both views ring the terminal bell when a new coordinator question arrives or
+work is delivered while the TUI is open. Your terminal’s bell settings determine
+whether you hear a sound or see an indicator in a background tab. Opening a
+project with an existing question or delivery is quiet.
 
 Mouse capture is enabled only while the TUI runs and is restored on leave or
 startup failure. Other mouse events do not act as clicks or change focus. Terminal

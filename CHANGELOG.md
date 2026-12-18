@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- New coordinator questions ring the terminal bell. Shift+← opens an answer in chat or the inbox for multiple requests. A proposed change offers Approve, Decline and a custom reply.
+
 - The coordinator can continue a stopped implementation worker from its saved files using the same approved profile.
 
 - The coordinator can send a submitted change back to its worker for repair before integration.

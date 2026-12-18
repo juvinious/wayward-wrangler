@@ -303,7 +303,13 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
     let event_key = key.clone();
     let event_release = release.clone();
     let initial_cursor = snapshot.body.get("cursor").and_then(Value::as_u64).unwrap_or(0);
-    let mut delivery_cursor = initial_cursor;
+    let mut alert_cursor = initial_cursor;
+    let mut last_question = std::collections::BTreeMap::new();
+    for work in snapshot.body["conversation"]["development"]["workflows"].as_array().into_iter().flatten() {
+        if work["question"].is_object() && let Some(id) = work["work_id"].as_str() {
+            last_question.insert(id.to_owned(),work["question"].clone());
+        }
+    }
     thread::spawn(move||event_subscription::run(event_stream,event_socket,event_key,event_release,initial_cursor,event_revision,event_mutations,updates_tx));
 
     let mut _guard=TerminalGuard::enter()?;
@@ -401,9 +407,9 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
                     let mut payload=json!({"command_id":id,"action":value["action"],"payload":value["payload"]});
                     if action=="resume_session" || (action=="answer_conversation" && !app.coordination_mode()){payload["expected_state_revision"]=json!(revision.load(Ordering::SeqCst));}
                     match enqueue_mutation(&outbox_dir,&commands_tx,id.clone(),payload){
-                        Ok(())=>{app.provider_command_started(action,&id);app.interrupt_command_started(action,&id);if action=="conversation.steer"{app.message_submitted();}
+                        Ok(())=>{app.inbox_reply_queued(action,&id);app.provider_command_started(action,&id);app.interrupt_command_started(action,&id);if action=="conversation.steer"{app.message_submitted();}
                             if !matches!(action,"coordination.present"|"candidate.present"){app.notice=match action{"cancel_conversation"=>"Stopping coordinator · keep drafting or Ctrl-Q to leave","conversation.steer"=>"Steering pending · applies at the next agent boundary",_=>"Sending · delivery pending"}.into();}},
-                        Err(e)=>{if action=="cancel_conversation"{app.interrupt_not_sent();}if action=="conversation.steer"&&!e.to_string().contains("saved for reconciliation")&&let Some(draft)=original{app.composer=Composer::from_draft(draft);}app.notice=format!("Delivery needs attention: {e}");}
+                        Err(e)=>{if e.to_string().contains("saved for reconciliation"){app.inbox_reply_queued(action,&id);}if action=="cancel_conversation"{app.interrupt_not_sent();}if action=="conversation.steer"&&!e.to_string().contains("saved for reconciliation")&&let Some(draft)=original{app.composer=Composer::from_draft(draft);}app.notice=format!("Delivery needs attention: {e}");}
                     }
                 },
                 scope_intent @ (LiveIntent::SaveScope(_)|LiveIntent::AuthorizeScope(_))=>{
@@ -698,20 +704,33 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
         while let Ok(update)=updates_rx.try_recv() {
             // The subscription reads ordered pages. On reconnect it starts again
             // at the snapshot cursor, so check the intervening retained events too.
-            let delivery_events = match update.kind.as_str() {
+            let alert_events = match update.kind.as_str() {
                 "events_result" => update.body["events"].as_array(),
                 "snapshot" if update.request_id == "reconnected-snapshot" =>
                     update.body["recent_events"].as_array(),
                 _ => None,
             };
-            for event in delivery_events.into_iter().flatten() {
-                if let Some(seq) = event["seq"].as_u64() {
-                    if seq > delivery_cursor && event["type"] == "development.delivered" {
-                        let mut output = stdout().lock();
-                        output.write_all(b"\x07")?;
-                        output.flush()?;
-                        delivery_cursor = seq;
+            for event in alert_events.into_iter().flatten() {
+                let Some(seq) = event["seq"].as_u64().filter(|seq| *seq > alert_cursor) else { continue };
+                alert_cursor = seq;
+                let body = &event["body"];
+                let ring = match event["type"].as_str() {
+                    Some("development.delivered" | "conversation.question") => true,
+                    Some("development.coordinator_decision" | "development.attention" | "development.combined_checks")
+                        if body["question"]["prompt"].is_string() => {
+                        body["work_id"].as_str().is_some_and(|work|
+                            last_question.insert(work.to_owned(),body["question"].clone()).as_ref() != Some(&body["question"]))
                     }
+                    Some("development.answer") => {
+                        if let Some(work) = event["task_id"].as_str() {last_question.remove(work);}
+                        false
+                    }
+                    _ => false,
+                };
+                if ring {
+                    let mut output = stdout().lock();
+                    output.write_all(b"\x07")?;
+                    output.flush()?;
                 }
             }
             let detail_reply=detail_request_id.as_deref()==Some(update.request_id.as_str());
@@ -789,7 +808,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
                 },
                 "task.result"=>app.apply_detail(update.body),
                 "error"=>{
-                    if update.body["code"]!="service_unavailable"{app.provider_command_result(&update.request_id,&update.body);app.interrupt_command_result(&update.request_id,&update.body);}
+                    if update.body["code"]!="service_unavailable"{app.inbox_reply_result(&update.request_id,&update.body);app.provider_command_result(&update.request_id,&update.body);app.interrupt_command_result(&update.request_id,&update.body);}
                     if detail_reply {app.pending_action_failed();}
                     if matches!(update.body["code"].as_str(),Some("service_unavailable"|"resync_required")) {
                         app.journal.connection="reconnecting".into();
@@ -798,6 +817,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
                         update.body["message"].as_str().unwrap_or("Inspect this project's service"));
                 },
                 "command_result"=>{
+                    app.inbox_reply_result(&update.request_id,&update.body);
                     app.provider_command_result(&update.request_id,&update.body);
                     app.interrupt_command_result(&update.request_id,&update.body);
                     if app.scope_edit.as_ref().is_some_and(|e|e["pending_command_id"].as_str()==Some(update.request_id.as_str())){

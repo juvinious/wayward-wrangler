@@ -192,6 +192,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
     if packet["operation_kind"] == "development-coordinator" {
         packet["submission_repair"] = json!(1);
         packet["worker_continuation"] = json!(1);
+        packet["human_confirmation"] = json!(1);
     }
     crate::development::retain_convergence_contract(s)?;
     crate::development_recovery::retain_contract(s)?;

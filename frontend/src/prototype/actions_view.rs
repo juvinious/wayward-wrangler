@@ -7,6 +7,7 @@ enum RequestKind {
     Recheck,
     DeliveryFiles,
     Reply,
+    Confirmation,
     Question,
     Setup,
     Plan,
@@ -29,7 +30,7 @@ impl PendingAction<'_> {
     fn shows_attention_banner(&self) -> bool {
         matches!(
             self.key.0,
-            RequestKind::SignIn | RequestKind::DeliveryFiles | RequestKind::Recheck | RequestKind::Retry | RequestKind::Reply
+            RequestKind::SignIn | RequestKind::DeliveryFiles | RequestKind::Recheck | RequestKind::Retry | RequestKind::Confirmation | RequestKind::Reply
                 | RequestKind::Question
                 | RequestKind::Provider
                 | RequestKind::Candidate
@@ -69,13 +70,17 @@ impl App {
             let (kind, title, instruction, answer) = match work["question"]["kind"].as_str() {
                 Some("coordinator_retry") => (RequestKind::Retry, "Retry coordinator", "Enter requests one fresh decision.", Some("retry")),
                 Some("check_prerequisite") => (RequestKind::Recheck, "Run checks again", "Press Enter after setup to rerun the saved checks.", Some("recheck")),
+                Some("confirmation") => (RequestKind::Confirmation, "Proposed change", "Press Enter to approve, decline or write a custom reply.", None),
                 _ => (RequestKind::Reply, "Coordinator asks", "Press Enter to write a reply.", None),
             };
             let payload = if let Some(text) = answer {
                 serde_json::json!({"work_id":work["work_id"],"revision":work["revision"],"coordination_version":1,
                     "question_sha256":waywr_backend::codec::canonical_sha256(&work["question"]).unwrap_or_default(),"text":text})
             } else {
-                serde_json::json!([work["work_id"], work["revision"]])
+                let mut question = serde_json::json!({"work_id":work["work_id"],
+                    "question_sha256":waywr_backend::codec::canonical_sha256(&work["question"]).unwrap_or_default()});
+                if !self.coordination_mode() { question["revision"] = work["revision"].clone(); }
+                question
             };
             actions.push(PendingAction {
                 key: RequestKey(kind, payload),
@@ -258,7 +263,7 @@ impl App {
             (RequestKind::DeliveryFiles, true) => "↑/↓ scroll · Esc inbox",
             (RequestKind::SignIn, true) => "Enter sign in · Esc inbox",
             (RequestKind::AuthRetry | RequestKind::AuthFallback, true) => "Enter continue · Esc inbox",
-            (RequestKind::Reply | RequestKind::Question, true) => "↑/↓ scroll · Enter answer · Esc inbox",
+            (RequestKind::Confirmation | RequestKind::Reply | RequestKind::Question, true) => "↑/↓ scroll · Enter answer · Esc inbox",
             (RequestKind::Setup, true) => "↑/↓ scroll · Enter settings · Esc inbox",
             (RequestKind::Plan, true) => "↑/↓ scroll · Enter review plan · Esc inbox",
             (RequestKind::Candidate | RequestKind::Provider, true) => "↑/↓ scroll · Enter reply in chat · Esc inbox",
@@ -335,6 +340,109 @@ impl App {
             .min(u16::MAX as usize) as u16;
     }
 
+    fn inbox_reply_slot(question: &Value) -> String {
+        format!("subject:inbox-reply:{}:{}", question["work_id"].as_str().unwrap_or(""),
+            question["question_sha256"].as_str().unwrap_or(""))
+    }
+
+    fn selected_inbox_request(&self) -> Option<PendingAction<'_>> {
+        self.pending_actions().into_iter().find(|a| Some(&a.key) == self.inbox_selection.as_ref())
+    }
+
+    fn open_notification(&mut self) -> bool {
+        let actions = self.pending_actions();
+        if actions.is_empty() { return false; }
+        let direct = actions.len() == 1 && matches!(actions[0].key.0,
+            RequestKind::Reply | RequestKind::Question | RequestKind::Confirmation);
+        self.open(Modal::Actions);
+        if direct {
+            self.inbox_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
+            self.inbox_inline = true;
+        }
+        true
+    }
+
+    fn inbox_reply_input(&mut self, event: Event) {
+        if matches!(event, Event::Resize(..)) { self.mark(); return; }
+        if let Event::Key(k) = &event && k.kind != KeyEventKind::Release {
+            match k.code {
+                KeyCode::PageUp => self.modal_scroll = self.modal_scroll.saturating_sub(6),
+                KeyCode::PageDown => self.modal_scroll = self.modal_scroll.saturating_add(6).min(self.modal_scroll_limit),
+                _ => {}
+            }
+            if matches!(k.code, KeyCode::PageUp | KeyCode::PageDown) { self.mark(); return; }
+        }
+        if matches!(&event, Event::Key(k) if k.code == KeyCode::Esc && k.kind == KeyEventKind::Press) {
+            self.modal = if self.inbox_inline { Modal::None } else { Modal::Actions };
+            self.inbox_inline = false;
+            self.modal_scroll = 0;
+            self.mark();
+            return;
+        }
+        let Some(key) = self.inbox_selection.as_ref() else { return };
+        let slot = Self::inbox_reply_slot(&key.1);
+        if self.inbox_reply_pending.values().any(|pending| pending == &slot) { return; }
+        let confirmation = key.0 == RequestKind::Confirmation;
+        if confirmation && let Event::Key(k) = &event && k.kind != KeyEventKind::Release {
+            let step = match k.code {
+                KeyCode::Tab => 1, KeyCode::BackTab => 2,
+                KeyCode::Right if self.modal_action != 2 => 1,
+                KeyCode::Left if self.modal_action != 2 => 2,
+                _ => 0,
+            };
+            if step > 0 { self.modal_action = (self.modal_action + step) % 3; self.mark(); return; }
+        }
+        if matches!(&event, Event::Key(k) if k.code == KeyCode::Enter && !k.modifiers.contains(KeyModifiers::SHIFT)) {
+            let text = match (confirmation, self.modal_action) {
+                (true,0) => "Approve".into(), (true,1) => "Decline".into(), _ => self.scope_editor.text(),
+            };
+            if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press)
+                && !text.trim().is_empty() && self.journal.connection == "connected"
+                && self.selected_inbox_request().is_some() {
+                let mut payload = key.1.clone();
+                payload["text"] = Value::String(text);
+                if self.coordination_mode() {
+                    payload["coordination_version"] = 1.into();
+                    payload["revision"] = self.selected_development_workflow().unwrap()["revision"].clone();
+                }
+                self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"development.reply","payload":payload})));
+            }
+            return;
+        }
+        if !matches!(event, Event::Paste(_) | Event::Key(_)) || matches!(event, Event::Key(k) if k.code == KeyCode::F(2)) {return;}
+        match self.scope_editor.input(event) {
+            EditResult::Changed => {
+                if confirmation { self.modal_action = 2; }
+                let draft = self.scope_editor.snapshot();
+                if draft.text.is_empty() { self.journal.drafts.remove(&slot); }
+                else { self.journal.drafts.insert(slot,draft); }
+            }
+            EditResult::Refused(reason) => self.notice = reason.into(),
+            _ => {}
+        }
+        self.mark();
+    }
+
+    pub fn inbox_reply_queued(&mut self, action: &str, id: &str) {
+        if action == "development.reply" && self.modal == Modal::InboxReply
+            && let Some(key) = self.inbox_selection.as_ref() {
+            self.inbox_reply_pending.insert(id.into(),Self::inbox_reply_slot(&key.1));
+            self.mark();
+        }
+    }
+
+    pub fn inbox_reply_result(&mut self, id: &str, result: &Value) {
+        let Some(slot) = self.inbox_reply_pending.remove(id) else {return};
+        if result["status"] == "accepted" {
+            self.journal.drafts.remove(&slot);
+            if self.modal == Modal::InboxReply && self.inbox_selection.as_ref().is_some_and(|k|Self::inbox_reply_slot(&k.1)==slot) {
+                self.modal = Modal::None;
+            }
+        }
+
+        self.mark();
+    }
+
     fn inbox_key(&mut self, key: KeyEvent) {
         let actions = self.pending_actions();
         let selected = actions
@@ -389,12 +497,13 @@ impl App {
                         self.scroll_to_inbox_answer();
                         return;
                     }
-                    RequestKind::Reply => {
-                        self.modal = Modal::None;
-                        self.set_target(Target::ReplyFirst);
-                        if self.coordination_mode() && self.composer.text().is_empty() {
-                            self.draft_reply = Some(self.coordination_context("inbox"));
-                        }
+                    RequestKind::Reply | RequestKind::Confirmation => {
+                        let slot = Self::inbox_reply_slot(&key.1);
+                        self.scope_editor = Composer::from_draft(self.journal.drafts.get(&slot).cloned().unwrap_or_default());
+                        self.scope_editor.area.set_placeholder_text("Write your reply…");
+                        self.notice.clear();
+                        self.open(Modal::InboxReply);
+                        if key.0 == RequestKind::Confirmation && !self.scope_editor.text().is_empty() { self.modal_action = 2; }
                     }
                     RequestKind::Setup => {
                         self.open(Modal::Settings);

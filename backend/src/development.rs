@@ -729,7 +729,8 @@ impl Session {
         if body["action"]=="development.steer"&&crate::candidate::writes_held(&work){return Err("Use candidate feedback or end validation before changing requirements; the validation checkout is preserved".into())}
         if body["action"] == "development.reply" {
             let stable_question=crate::coordination::enabled(self)&&body["payload"]["coordination_version"]==1&&body["payload"]["question_sha256"]==hash(&work["question"])?;
-            if work["status"] != "attention" || (!stable_question&&body["payload"]["revision"] != work["revision"]) || work["question"].is_null() {
+            if (body["payload"]["question_sha256"].is_string() && body["payload"]["question_sha256"] != hash(&work["question"])?)
+                || work["status"] != "attention" || (!stable_question&&body["payload"]["revision"] != work["revision"]) || work["question"].is_null() {
                 return Err("No current coordinator question at this exact revision".into());
             }
             let text=strv(&body["payload"],"text")?;
@@ -1013,6 +1014,9 @@ pub fn result_schema(packet: &Value) -> Value {
         schema["properties"]["evidence_requests"]=crate::development_context::request_schema();schema["required"].as_array_mut().unwrap().push(json!("evidence_requests"));
     }
     if packet["ordinary_project_contract"]==1{schema["properties"]["action"]["enum"].as_array_mut().unwrap().extend([json!("candidate"),json!("refresh_target")]);schema["properties"]["delivery"]=crate::candidate::delivery_schema();schema["required"].as_array_mut().unwrap().push(json!("delivery"));}
+    if packet["human_confirmation"] == 1 {
+        schema["properties"]["action"]["enum"].as_array_mut().unwrap().push(json!("confirm"));
+    }
     if packet["worker_continuation"] == 1 {
         schema["properties"]["action"]["enum"].as_array_mut().unwrap().push(json!("continue_worker"));
     }
@@ -1066,7 +1070,7 @@ pub fn validate_result(v: &Value, p: &Value) -> Result<(), String> {
     if d.schema_version != 1
         || !matches!(
             d.action.as_str(),
-            "assign" | "integrate" | "check" | "complete" | "wait" | "decision" | "retrieve" | "retire" | "repair" | "continue_worker" | "candidate" | "refresh_target"
+            "assign" | "integrate" | "check" | "complete" | "wait" | "decision" | "confirm" | "retrieve" | "retire" | "repair" | "continue_worker" | "candidate" | "refresh_target"
         )
         || d.tasks.len() > 16
         || d.assistant_text.len() > 32768
@@ -1074,6 +1078,10 @@ pub fn validate_result(v: &Value, p: &Value) -> Result<(), String> {
         return Err("Invalid coordinator decision".into());
     }
     if matches!(d.action.as_str(),"candidate"|"refresh_target")&&p["ordinary_project_contract"]!=1{return Err("Ordinary candidate actions unavailable in this frozen packet".into())}
+    if d.action == "confirm" && (p["human_confirmation"] != 1 || d.assistant_text.trim().is_empty()
+        || !d.units.is_empty() || !d.tasks.is_empty() || !d.checks.is_empty() || !d.resolved_obligations.is_empty()) {
+        return Err("Confirmation requires one proposed choice without execution actions".into());
+    }
     if d.action == "continue_worker" && (p["worker_continuation"] != 1 || d.units.len() != 1
         || d.reason.trim().is_empty() || !d.tasks.is_empty() || !d.checks.is_empty()
         || !d.resolved_obligations.is_empty()) {
@@ -1143,7 +1151,7 @@ pub(crate) fn worker_write_roots(packet:&Value)->Result<Vec<PathBuf>,String>{
     }
     Ok(roots)
 }
-const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. When worker_continuation is 1 and a failed implementation has retained partial work, choose continue_worker with its name in units and instructions in reason. The service verifies local settlement, the saved checkout and its original profile before dispatching a fresh attempt. Partial edits still need submission and review. When submission_repair is 1, use action repair for a correction before integration: units contains the original submitted implementation name, reason tells its worker what to fix and verify. This starts a fresh attempt on its submitted commit. Review the replacement before integration. Retire obsolete unlaunched duplicates if eligible. Use separate assignments for work after integration. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
+const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. Use available in-scope recovery actions yourself. When human_confirmation is 1, use confirm for a concrete in-scope change that needs a human choice. Describe the proposed change in assistant_text; the person can approve, decline or suggest changes. For missing information use decision. Read their answer in workflow.answers and respect a decline. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. When worker_continuation is 1 and a failed implementation has retained partial work, choose continue_worker with its name in units and instructions in reason. The service verifies local settlement, the saved checkout and its original profile before dispatching a fresh attempt. Partial edits still need submission and review. When submission_repair is 1, use action repair for a correction before integration: units contains the original submitted implementation name, reason tells its worker what to fix and verify. This starts a fresh attempt on its submitted commit. Review the replacement before integration. Retire obsolete unlaunched duplicates if eligible. Use separate assignments for work after integration. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
 const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Disclose test doubles/stubs as remaining obligations; production behavior may not silently use them. If assignment.saved_work is present, follow its instructions on the retained checkout. For any continuation, inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When assignment.repair is present, start from its commit, address its instructions and submit a new descendant commit. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
 pub fn instruction(packet:&Value)->&'static str {
     if packet["operation_kind"] == "conversation" && packet["selected_context"]["interaction"]["version"]==1 {
@@ -2877,10 +2885,12 @@ hash(&json!([
                         return Err("Coordinator requested wait without an outstanding producer; revise the approach".into());
                     }
                 }
-                "decision" => {
+                "decision" | "confirm" => {
+                    if decision.action == "confirm" { validate_result(&result,&frozen_packet)?; }
                     w["status"] = json!("attention");
                     w["attention"] = json!(decision.reason);
                     w["question"] = json!({"prompt":decision.assistant_text,"reason":decision.reason,"source_operation":op,"scope_base":w["scope_base"]});
+                    if decision.action == "confirm" { w["question"]["kind"] = json!("confirmation"); }
                     if crate::provider_selection::enabled(s){w["recovery"]=recovery::observe(w,Cause::ProductDecision,&key,op,&decision.reason,json!({"question":w["question"]}))?;recovery::retain_contract(s)?;}
                 }
                 _ => return Err("Unknown coordinator action".into()),
@@ -3962,6 +3972,46 @@ mod tests {
         let mut required = packet;
         required["evidence_pages"] = json!([{"data": "x".repeat(crate::native_contract::PACKET_LIMIT + 1)}]);
         assert_eq!(s.conversation_reserve(turn, &required, "conversation").unwrap()["status"], "accepted");
+    }
+    #[test]
+    fn coordinator_can_request_confirmation_and_receive_a_decline() {
+        let (_root, service, work) = fixture();
+        let s = &service.session;
+        let id = strv(&work, "work_id").unwrap();
+        let mut saved = s.development_record("workflow", id).unwrap().unwrap();
+        let pending = saved["pending"].clone();
+        let decision = json!({"schema_version":1,"action":"confirm","assistant_text":"Use the smaller icon?",
+            "reason":"Choose a size before implementation.","units":[],"checks":[],"resolved_obligations":[],
+            "tasks":[],"evidence_requests":[],"release_evidence":[],"context_summary":"Waiting for icon size."});
+        qa::tests::settle(&service, &mut saved, &pending, Some(decision));
+        let waiting = s.development_record("workflow", id).unwrap().unwrap();
+        assert_eq!(waiting["question"]["kind"], "confirmation");
+        let command = json!({"command_id":"decline-size","action":"development.reply","payload":{
+            "work_id":id,"revision":waiting["revision"],"question_sha256":hash(&waiting["question"]).unwrap(),"text":"Decline"}});
+        assert_eq!(s.development_command(&command).unwrap()["status"], "accepted");
+        let answered = s.development_record("workflow", id).unwrap().unwrap();
+        assert_eq!(answered["answers"][0]["text"], "Decline");
+        assert_eq!(answered["authorization"], waiting["authorization"]);
+    }
+    #[test]
+    fn notification_chat_answers_the_current_workflow_question_in_the_users_words() {
+        let (_root,service,mut work)=fixture();
+        let s=&service.session;
+        let key=strv(&work,"work_id").unwrap().to_owned();
+        work["status"]=json!("attention");
+        work["question"]=json!({"prompt":"How should we proceed?"});
+        s.development_save("workflow",&key,&work,"fixture.question").unwrap();
+        let text="Go ahead, but keep the existing colors.";
+        let command=json!({"command_id":"chat-feedback","action":"coordination.submit","payload":{
+            "subject_id":"discussion","text":text,"interaction":{"version":1,"subject_id":"discussion",
+            "development_question":{"work_id":key,"question_sha256":hash(&work["question"]).unwrap()},
+            "provenance":{"kind":"typed","deliberate_submission":true}}}});
+        assert_eq!(crate::coordination::command(s,&command).unwrap()["route"], "development.reply");
+        crate::coordination::pump(s).unwrap();
+        let saved=s.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(saved["answers"][0]["text"],text);
+        assert_eq!(saved["status"],"running");
+        assert_eq!(saved["authorization"],work["authorization"]);
     }
     #[test]
     fn live_planning_is_project_neutral_and_question_reply_preserves_authority() {

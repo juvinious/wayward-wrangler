@@ -62,6 +62,19 @@ class RustPtyTest(unittest.TestCase):
                 publish("development.delivered", "reconnect-target")
                 wait_for(b"reconnect-target")
                 self.assertEqual(output.count(b"\x07"), 2, "reconnect should ring for the missed delivery only")
+                with fixture.lock:
+                    fixture.events.append({"seq": len(fixture.events) + 1, "type": "conversation.question",
+                                           "body": {"question_id": "q1", "question": "Which theme?"}})
+                publish("development.unit_integrated", "after-question")
+                wait_for(b"after-question")
+                self.assertEqual(output.count(b"\x07"), 3, "a new coordinator question should ring once")
+                question = {"work_id": "task-1", "question": {"kind": "confirmation", "prompt": "Use the smaller icon?"}}
+                with fixture.lock:
+                    for kind in ("development.coordinator_decision", "development.attention"):
+                        fixture.events.append({"seq": len(fixture.events) + 1, "type": kind, "body": question})
+                publish("development.unit_integrated", "after-confirmation")
+                wait_for(b"after-confirmation")
+                self.assertEqual(output.count(b"\x07"), 4, "repeated observations of one question should sound once")
             finally:
                 process.terminate()
                 process.wait(timeout=3)
