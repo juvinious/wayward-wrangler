@@ -18,8 +18,10 @@ The service now supports returning the frozen submission to its original owner.
 An isolated scheduler test exercises repair dispatch, resubmission, preserved
 evidence and fresh review. After the operator detached, Workboard adopted
 `0a79cad`. The saved question was answered in the TUI and Codex dispatched
-Opus attempt 2 on the original submission. Next verify the corrected commit,
-independent review, delegated CSV QA and human browser acceptance.
+Opus attempt 2 on the original submission. The repaired foundation reached
+integration at `7601276`. The UI worker then stopped before submission with
+partial files in its checkout. The existing repair action requires a submitted
+commit. The live request is waiting; CSV QA and human browser acceptance remain open.
 See the [trial checkpoint](reports/workboard-review-repair.md) and
 [trial procedure](agents/release-acceptance.md).
 F9 sign-in recovery still needs ordinary verification when credentials are needed.

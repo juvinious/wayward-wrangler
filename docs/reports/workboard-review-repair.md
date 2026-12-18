@@ -37,3 +37,12 @@ service executable was confirmed at build `0a79cad`. An ordinary reply to the
 question saved by the old coordinator resumed the approved request. The service
 recorded the foundation assignment running under Opus on attempt 2 with repair
 parent `f57a43c`. Live resubmission and review were pending at this checkpoint.
+
+The foundation was subsequently repaired at `57a283c` and integrated at
+`7601276`. The next blocker arose during UI implementation. The local runner
+published a failure receipt after a provider request, with no complete response,
+valid result or submitted commit. Its checkout retained modified tracked files
+and new UI, asset and script files. The runtime gave a generic provider error;
+the specific cause is unknown. The coordinator asked how to resume from those
+files. This case requires a fresh attempt on retained partial input. The
+submitted-commit repair action does not cover it.
