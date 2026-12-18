@@ -76,3 +76,11 @@ During the editor handbook follow-up, `editor-handbook-docs` paused for xAI
 sign-in at 10:29. At 10:30 the operator retried, and F6 showed the same
 handbook assignment running on `xai/grok-4.5` under its existing approval.
 The operator confirmed recovery while the worker was still writing the handbook.
+
+The retry subsequently returned a completed model response and exited with
+code 0. The runner recorded a failed receipt because a descendant still had
+the worker checkout open. A read-only host check matched the invocation and
+found a Node process running `main.js` in that checkout. The coordinator tried
+to continue the saved draft, then asked the operator to confirm settlement
+when the service rejected continuation. Sign-in and redispatch worked.
+Handbook submission and review remain pending.
