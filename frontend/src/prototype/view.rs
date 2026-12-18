@@ -480,7 +480,18 @@ impl App {
         if let Some(messages)=body["conversation"]["messages"].as_array(){
             for item in messages{
                 let Some(seq)=item["seq"].as_u64() else{continue};
-                if self.journal.messages.iter().any(|message|message.seq==seq){continue;}
+                if let Some(existing) = self.journal.messages.iter_mut().find(|m| m.seq == seq) {
+                    // An older candidate input can share its original intent's timeline slot.
+                    if existing.speaker == "Waywr" && item["role"] == "user"
+                        && item["message_id"].as_str().is_some_and(|id| id.starts_with("input-")) {
+                        existing.speaker = "You".into();
+                        existing.text = item["text"].as_str().unwrap_or("").into();
+                        existing.at = item["at"].as_f64();
+                        existing.activity = None;
+                        existing.detail_only = false;
+                    }
+                    continue;
+                }
                 let speaker=match item["role"].as_str(){Some("user")=>"You",
                     Some("consultant")=>"Consultant",_=>"Coordinator"};
                 self.journal.messages.push(super::scenario::Message{at:item["at"].as_f64(),seq,speaker:speaker.into(),
@@ -522,7 +533,7 @@ impl App {
         let Some(live)=self.live.as_mut() else { return; };
         let Some(seq)=event["seq"].as_u64() else { return; };
         let kind = event["type"].as_str().unwrap_or("event");
-        let detail_only = matches!(kind, "development.cleanup_intent" | "development.resource_intent"
+        let detail_only = matches!(kind, "development.candidate_action_intent" | "development.cleanup_intent" | "development.resource_intent"
             | "development.resource_retired" | "development.result_branch_updated"
             | "development.coordinator_reserved" | "development.integration_intent"
             | "development.dependency_notification" | "development.dependency_combined");
@@ -600,7 +611,17 @@ impl App {
             "providers.task_override"=>("Waywr",format!("Task profile override saved · {} · Unreserved attempts only.",body["title"].as_str().unwrap_or("task"))),
             "development.candidate_ready"=>("Waywr",Self::candidate_text(body)),
             "development.candidate_on_branch"=>("Waywr",format!("Ready to review on {} · commit {}. Acceptance is still pending.",body["branch"].as_str().unwrap_or("?"),body["commit"].as_str().unwrap_or("?"))),
-            "development.candidate_feedback"=>("Waywr",format!("Candidate {} · {}\n{}",body["action"],body["commit"],body["text"])),
+            "development.candidate_feedback" => {
+                let label = match body["action"].as_str() {
+                    Some("candidate.accept") => "Candidate accepted",
+                    Some("candidate.feedback") => "Candidate feedback recorded",
+                    Some("candidate.checkout") => "Candidate checked out",
+                    Some("candidate.include") => "Candidate changes included",
+                    Some("candidate.end_validation") => "Candidate validation ended",
+                    _ => "Candidate updated",
+                };
+                ("Waywr", format!("{label} · {}", body["commit"].as_str().unwrap_or("unknown commit")))
+            },
             "development.recovery"|"development.recovery_resolved"|"development.reassessment"=>("Waywr",waywr_backend::development_recovery::presentation(&body["recovery"])),
             "development.qa_started"=>("Waywr",format!("Tester selecting checks · {}",body["title"].as_str().unwrap_or("Verification"))),
             "development.qa_checks_queued"=>("Waywr",format!("Running tester checks · {}",body["title"].as_str().unwrap_or("Verification"))),
@@ -2968,6 +2989,10 @@ impl App {
         let tone = Tone::for_theme(&self.journal.theme);
         let safe = Self::safe(&m.text);
         if m.speaker.starts_with("You") {
+            if m.at.is_some() {
+                lines.push(Line::styled(format!("• {} · You", Self::activity_time(m.at, waywr_backend::execution::now())),
+                    Style::default().fg(tone.accent).add_modifier(Modifier::BOLD)));
+            }
             let background = match self.journal.theme.as_str() {
                 "light" => Color::Rgb(220, 225, 233),
                 "mono" => Color::Reset,
@@ -4490,16 +4515,49 @@ mod tests {
         assert_eq!(app.composer.text(), "/answer");
     }
     #[test]
+    fn typed_acceptance_shows_the_saved_time_and_a_separate_result() {
+        let mut app = continuous_app();
+        let at = 1700000000.0;
+        app.apply_event(&json!({"seq":501,"at":at,"type":"conversation.message","body":{"role":"user","text":"Accept Candidate"}}));
+        app.apply_event(&json!({"seq":502,"at":at+1.0,"type":"development.candidate_feedback","body":{"action":"candidate.accept","commit":"abc","text":"Accept Candidate"}}));
+        let user = app.journal.messages.iter().find(|m|m.seq==501).unwrap();
+        let display = app.message_text(user,100).to_string();
+        assert!(display.contains(&App::activity_time(Some(at),waywr_backend::execution::now())));
+        assert!(display.contains("> Accept Candidate"));
+        let result = app.journal.messages.iter().find(|m|m.seq==502).unwrap();
+        assert!(result.text.contains("Candidate accepted"));
+        assert!(!result.text.contains("Accept Candidate"));
+    }
+
+    #[test]
+    fn reopening_replaces_the_old_intent_row_with_the_original_chat_message() {
+        let mut app = continuous_app();
+        let snapshot = json!({
+            "recent_events":[
+                {"seq":501,"at":1000.0,"type":"development.candidate_action_intent","task_id":"work","body":{}},
+                {"seq":502,"at":1001.0,"type":"development.candidate_feedback","task_id":"work","body":{"action":"candidate.accept","commit":"abc"}}],
+            "conversation":{"messages":[{"seq":501,"at":1000.0,"message_id":"input-retained","task_id":"work","role":"user","text":"Looks Good"}]}});
+        app.apply_snapshot(&snapshot);
+        app.apply_snapshot(&snapshot);
+        let rows:Vec<_> = app.journal.messages.iter().filter(|m| m.seq>=501).collect();
+        assert_eq!(rows.len(),2);
+        assert_eq!((rows[0].speaker.as_str(),rows[0].text.as_str(),rows[0].at),("You","Looks Good",Some(1000.0)));
+        assert!(app.visible_message(rows[0]));
+        assert!(rows[1].text.starts_with("Candidate accepted"));
+        assert!(app.take_intent().is_none());
+    }
+
+    #[test]
     fn user_rows_are_left_aligned_highlighted_and_coordinator_results_grouped() {
         let mut app = App::new(tempfile::tempdir().unwrap().path().to_path_buf()).unwrap();
         app.journal.submit("first line\nsecond line".into());
         let message = app.journal.messages.iter().find(|m| m.speaker.starts_with("You")).unwrap();
         let text = app.message_text(message, 40);
-        assert!(text.lines[0].spans[0].content.starts_with("> first line"));
-        assert!(text.lines[1].spans[0].content.starts_with("  second line"));
-        assert_eq!(text.lines[0].style.bg, Some(Color::Rgb(74,77,84)));
+        assert!(text.lines[1].spans[0].content.starts_with("> first line"));
+        assert!(text.lines[2].spans[0].content.starts_with("  second line"));
         assert_eq!(text.lines[1].style.bg, Some(Color::Rgb(74,77,84)));
-        assert_eq!(text.lines[0].spans[0].content.len(), 40);
+        assert_eq!(text.lines[2].style.bg, Some(Color::Rgb(74,77,84)));
+        assert_eq!(text.lines[1].spans[0].content.len(), 40);
         let result = App::result_lines("one\ntwo", 40, Tone::for_theme("dark"));
         assert!(result[0].spans[0].content.starts_with("  └ "));
         assert!(result[1].spans[0].content.starts_with("    "));

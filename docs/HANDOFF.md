@@ -1,17 +1,14 @@
 # Waywr handoff
 
-Reopening a presented, checked candidate from an earlier workflow now compares
-the saved approval with the local working branch. Waywr offers **Review on
-working branch** when the branch can advance, recognizes a commit already there,
-and names a missing or moved branch. Placement leaves acceptance pending.
-New checked-local requests use the separate working and merge targets.
-[Project workflow](ordinary-project-workflow.md#candidate-and-resource-lifecycle) · [Controls](tui-controls.md)
+The operator reports that Workboard passed the README walkthrough, recorded
+acceptance for `b3a77279` and delivered to `waywr-work`. The trial required
+repairs during execution. [Trial checkpoint](reports/workboard-review-repair.md)
 
-A disposable Git project and service database cover branch placement, stale
-commands, repeat submission, and a missing ref. The TUI regression exercises
-reattach, defer and reopen without a chat message. No live provider was needed.
+Typed candidate actions now appear in chat with the user's wording and the
+recorded time. The service restores older accepted candidate inputs from their
+saved action records. SQLite and TUI regressions cover duplicate submission,
+action ordering and reopening. [Project workflow](ordinary-project-workflow.md#candidate-and-resource-lifecycle)
 
-Next live check is reopening Workboard at its pending browser review and
-reviewing from the working branch. Workboard's last reported candidate was
-`b3a77279`. Assignment sign-in recovery also awaits ordinary verification.
-[Trial checkpoint](reports/workboard-review-repair.md) · [Trial procedure](agents/release-acceptance.md) · [Profile controls](provider-selection.md)
+Next live check is the restored acceptance in Workboard's chat. Assignment
+sign-in recovery still awaits ordinary verification.
+[Trial procedure](agents/release-acceptance.md) · [Profile controls](provider-selection.md)

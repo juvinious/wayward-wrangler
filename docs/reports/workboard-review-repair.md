@@ -57,3 +57,11 @@ simulates the local runner receipt and model replies. It exercises staged
 and untracked files, a changed asset, competing ownership, an uncertain local
 attempt, and a second failure with identical input. The live Workboard inbox
 question still belongs to the operator. No chat reply is part of this change.
+
+## Operator verification
+
+The operator ran the application from `waywr-work`, followed the README
+walkthrough and confirmed it worked. Waywr recorded candidate acceptance for
+`b3a77279` and reported local delivery to that branch. The operator also
+reported that the typed acceptance appeared only inside a service activity
+entry. That finding led to the chat transcript change.

@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Chat shows your timestamped candidate acceptance or feedback in your own words, followed by the action result. Reopening restores earlier candidate responses from saved records.
+
 - Configure a working branch for checked local deliveries and a separate target for confirmed merges. Review finished work from the working branch.
 - Reopening an older request awaiting acceptance offers to place its checked commit on the working branch for review. Waywr recognizes a commit already there and explains when the branch has moved.
 

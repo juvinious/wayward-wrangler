@@ -25,8 +25,57 @@ pub fn schema(s: &Session) -> Result<(), String> {
  CREATE TABLE IF NOT EXISTS coordination_dispositions(subject_id TEXT NOT NULL,base_sha256 TEXT NOT NULL,record_json TEXT NOT NULL,PRIMARY KEY(subject_id,base_sha256));").map_err(|e|e.to_string())?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
     bind_saved_followups(&tx, s)?;
+    restore_candidate_transcript(&tx, s)?;
     tx.commit().map_err(|e| e.to_string())
 }
+// Older releases retained the exact chat input and action intent, but only
+// indexed the receipt for display. Reuse the intent's sequence and timestamp.
+fn restore_candidate_transcript(tx: &Transaction<'_>, s: &Session) -> Result<(), String> {
+    let first = tx.execute(
+        "INSERT OR IGNORE INTO session_metadata(name,value) VALUES('candidate_transcript_v1','true')", []
+    ).map_err(|e| e.to_string())?;
+    if first == 0 { return Ok(()); }
+
+    let mut query = tx.prepare(
+        "SELECT i.command_id, json_extract(i.record_json,'$.text'), e.seq, e.task_id
+         FROM session_events result
+         JOIN coordination_inputs i ON i.command_id=json_extract(result.body,'$.input_id')
+         JOIN session_events e ON e.seq=(
+             SELECT intent.seq FROM session_events intent
+             WHERE intent.seq < result.seq AND intent.type='development.candidate_action_intent'
+               AND json_extract(intent.body,'$.action')=json_extract(i.record_json,'$.route')
+               AND json_extract(intent.body,'$.payload')=json_extract(i.record_json,'$.effect.payload')
+             ORDER BY intent.seq DESC LIMIT 1)
+         WHERE result.type='conversation.input_result' AND json_extract(result.body,'$.route') LIKE 'candidate.%'
+           AND json_extract(result.body,'$.outcome.status')='accepted'
+           AND json_extract(i.record_json,'$.provenance.deliberate_submission')=1
+           AND json_extract(i.record_json,'$.text')=json_extract(i.record_json,'$.effect.payload.text')"
+    ).map_err(|e|e.to_string())?;
+    let rows = query.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,
+        r.get::<_,i64>(2)?,r.get::<_,Option<String>>(3)?))).map_err(|e|e.to_string())?;
+    for row in rows {
+        let (input, text, seq, task) = row.map_err(|e|e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO conversation_messages VALUES(?1,1,?2,?3,'user',?4,?5,?6,NULL)",
+            params![input_message_id(&input),s.key,seq,text,sha256(text.as_bytes()),task]).map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
+fn input_message_id(input: &str) -> String {
+    format!("input-{}", &sha256(input.as_bytes())[..24])
+}
+
+fn save_action_message(tx: &Transaction<'_>, s: &Session, subject: &str, task: Option<&str>,
+    input: &str, text: &str, kind: &str, provenance: &Value) -> Result<String, String> {
+    let msg = input_message_id(input);
+    let (seq, _) = event(tx, "conversation.message", task, &json!({"message_id":msg,
+        "role":"user","text":text,"subject_id":subject,"kind":kind,"provenance":provenance}))?;
+    tag_subject(tx, seq, subject, "user")?;
+    tx.execute("INSERT INTO conversation_messages VALUES(?1,1,?2,?3,'user',?4,?5,?6,NULL)",
+        params![msg,s.key,seq,text,sha256(text.as_bytes()),task]).map_err(|e|e.to_string())?;
+    Ok(msg)
+}
+
 pub fn tag_subject(
     tx: &Transaction<'_>,
     seq: i64,
@@ -430,27 +479,9 @@ pub fn approval_source(
     {
         return Err("No direct user approval of a presented card".into());
     }
-    let msg = format!("input-{}", &sha256(input.as_bytes())[..24]);
     let text = original["text"].as_str().unwrap();
-    let (seq, _) = event(
-        tx,
-        "conversation.message",
-        current["identity"]["base"]["task_id"].as_str(),
-        &json!({"message_id":msg,"role":"user","text":text,"subject_id":subject,"kind":"direct proposal approval","provenance":original["provenance"]}),
-    )?;
-    tag_subject(tx, seq, subject, "user")?;
-    tx.execute(
-        "INSERT INTO conversation_messages VALUES(?1,1,?2,?3,'user',?4,?5,?6,NULL)",
-        params![
-            msg,
-            s.key,
-            seq,
-            text,
-            sha256(text.as_bytes()),
-            current["identity"]["base"]["task_id"].as_str()
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    let msg = save_action_message(tx, s, subject, current["identity"]["base"]["task_id"].as_str(),
+        input, text, "direct proposal approval", &original["provenance"])?;
     Ok(Some(
         json!({"input_command":input,"message_id":msg,"text_sha256":sha256(text.as_bytes()),"provenance":original["provenance"],"presented_card":current["identity"],"card_id":current["card_id"]}),
     ))
@@ -554,6 +585,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
             let context = &p["interaction"];
             let revision_note = p["request_revision"] == true;
             let interpret_actions = !revision_note && !quoted(text, provenance);
+            let task_id = known.as_ref().and_then(|(_, task)| task.clone());
             let mut owner = subject.to_owned();
             let mut followup = Value::Null;
             let mut terminal = false;
@@ -779,6 +811,13 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
                     let requested=match normalized(text).as_str(){"looks good"|"accept candidate"|"candidate accepted"=>Some("candidate.accept"),"check out candidate"|"checkout candidate"=>Some("candidate.checkout"),"include committed changes"=>Some("candidate.include"),"end validation"=>Some("candidate.end_validation"),_ if text.to_ascii_lowercase().starts_with("candidate feedback:")=>Some("candidate.feedback"),_=>None};
                     if let Some(action)=requested.filter(|_|!matches!(work["status"].as_str(),Some("delivered"|"cancelled"|"cancelling"))){if candidate["candidate_id"]==work["candidate"]["candidate_id"]&&candidate["commit"]==work["head"]&&work["candidate"]["presented"]==true{route=action.into();payload=json!({"work_id":work["work_id"],"candidate_id":candidate["candidate_id"],"commit":candidate["commit"],"text":text});}else{route="clarify_approval".into();payload=json!({"reason":"Review the current candidate; this input targets an older or unpresented commit"});}}
                 }
+            }
+            // Discussion, answers and scope approval already have dedicated transcript writers.
+            // Other chat actions need their own user row even when execution is delayed or refused.
+            if !matches!(route.as_str(), "submit_message" | "answer_conversation" | "authorize_scope" | "development.reply") {
+                let task = task_id.as_deref().filter(|_| owner == subject);
+                save_action_message(&tx, s, &owner, task, body["command_id"].as_str().unwrap(),
+                    text, &route, provenance)?;
             }
             let mut effect = json!({"command_id":format!("interaction-{}",&sha256(body["command_id"].as_str().unwrap().as_bytes())[..24]),"action":route,"payload":payload});
             if matches!(route.as_str(), "stop_session" | "resume_session") {
@@ -1301,6 +1340,62 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(work["scope_base"], card["identity"]["base"]);
     }
+    #[test]
+    fn old_acceptance_reopens_at_its_original_event_without_replaying_it() {
+        let (_dir, s) = fixture();
+        let mut conn = s.workflow.connection().unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM session_metadata WHERE name='candidate_transcript_v1'", []).unwrap();
+        let payload = json!({"work_id":"work","candidate_id":"card","commit":"sha","text":"accept candidate"});
+        let input = json!({"text":"accept candidate","provenance":{"deliberate_submission":true},
+            "route":"candidate.accept","effect":{"payload":payload}});
+        tx.execute("INSERT INTO coordination_inputs VALUES('old-input','discussion',?1)",[encode(&input).unwrap()]).unwrap();
+        let (intent, _) = event(&tx, "development.candidate_action_intent", Some("work"),
+            &json!({"action":"candidate.accept","payload":payload})).unwrap();
+        event(&tx, "conversation.input_result", None, &json!({"input_id":"old-input","route":"candidate.accept",
+            "outcome":{"status":"accepted"}})).unwrap();
+        tx.commit().unwrap();
+        let before:i64 = conn.query_row("SELECT max(seq) FROM session_events",[],|r|r.get(0)).unwrap();
+        let reopened = Session::open(&s.project, &s.workflow.state, &s.key, &s.release).unwrap();
+        schema(&reopened).unwrap();
+        let snapshot = reopened.conversation_snapshot().unwrap();
+        let rows:Vec<_> = snapshot["messages"].as_array().unwrap().iter().filter(|m|m["seq"]==intent).collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["role"], "user");
+        assert_eq!(rows[0]["text"], "accept candidate");
+        let recorded_at: f64 = conn.query_row("SELECT at FROM request_history_events WHERE seq=?1", [intent], |r| r.get(0)).unwrap();
+        assert_eq!(rows[0]["at"].as_f64(), Some(recorded_at));
+        assert!(rows[0]["turn_id"].is_null());
+        assert_eq!(before, conn.query_row("SELECT max(seq) FROM session_events",[],|r|r.get::<_,i64>(0)).unwrap());
+    }
+
+    #[test]
+    fn typed_candidate_action_is_in_chat_before_dispatch() {
+        let (_dir, s) = fixture();
+        let card = seed(&s);
+        present(&s, &card);
+        input(&s, "approve-fixture", "approve", json!(card));
+        pump(&s).unwrap();
+        let mut work = s.development_record("workflow", "fixture-task").unwrap().unwrap();
+        let candidate = json!({"candidate_id":"review","commit":work["head"],"presented":true});
+        work["candidate"] = candidate.clone();
+        s.development_save("workflow", "fixture-task", &work, "fixture.candidate").unwrap();
+        let text = "Accept Candidate";
+        let send = json!({"command_id":"review-input","action":"coordination.submit","payload":{
+            "subject_id":"discussion","text":text,"interaction":{"version":1,"subject_id":"discussion",
+            "candidate":candidate,"provenance":{"kind":"typed","deliberate_submission":true}}}});
+        let result = command(&s, &send).unwrap();
+        assert_eq!(result["route"], "candidate.accept");
+        assert_eq!(command(&s, &send).unwrap(), result);
+        let snapshot = s.conversation_snapshot().unwrap();
+        let messages: Vec<_> = snapshot["messages"].as_array().unwrap().iter()
+            .filter(|m| m["role"] == "user" && m["text"] == text).collect();
+        assert_eq!(messages.len(), 1, "The submitted words belong in the transcript before the action runs");
+        assert!(messages[0]["at"].is_number());
+        assert_eq!(messages[0]["task_id"], "fixture-task");
+        assert!(messages[0]["turn_id"].is_null());
+    }
+
     #[test]
     fn coordination_exact_presented_approval_is_once_only_and_preserves_source() {
         let (_r, s) = fixture();

@@ -125,7 +125,8 @@ clean exact governing checkout and detaches it, freeing the branch for ordinary
 checkout through the TUI. Dirty or competing ownership refuses without overwrite.
 The service holds governing writes during validation; independent workers continue.
 `accept candidate` or `looks good` accepts only the exact presented candidate bound
-to that input. `candidate feedback: …` returns scoped feedback to coordination.
+to that input. Chat shows your timestamped message and then the result. Both
+appear again when you reopen the project. `candidate feedback: …` returns scoped feedback to coordination.
 Clear source-bound feedback in normal chat can also be classified by the live
 coordinator through existing steering output; it becomes exact candidate feedback,
 not a new approval or an unbound generation change.
