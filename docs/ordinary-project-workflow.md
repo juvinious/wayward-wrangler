@@ -24,8 +24,12 @@ Later plans start from that tip. Selecting `main` or `master` displays a warning
 because delivery will advance it directly. Existing projects retain their saved
 working branch. For local delivery directly to the configured target, `main`,
 `master` or the known origin default branch, Waywr requires human acceptance
-before advancing it. When using a separate working branch, review the checked
-result there and confirm the merge separately.
+before advancing it. On a separate working branch such as `waywr-work`, the
+service fast-forwards the branch as soon as combined checks pass on the
+integration commit. **Ready to test on waywr-work** identifies the revision
+you can try in your project checkout. QA runs on its assigned revision.
+An open walkthrough or QA result can keep the request open for follow-up.
+Confirm the merge to the target branch separately with `/deliverable`.
 
 A folder with uncommitted initial files uses a hashed file list. Approval of
 the first plan authorizes that import. Changed inputs require a new review.

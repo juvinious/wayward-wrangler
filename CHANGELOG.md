@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Checked local work is available on the configured working branch while QA or a human walkthrough is pending. The TUI shows the branch and commit to test.
+
 - Workers, reviewers and QA testers can report partial work or a specific blocker. Waywr cleans up lingering assignment processes before collecting the result.
 
 - Chat shows your timestamped candidate acceptance or feedback in your own words, followed by the action result. Reopening restores earlier candidate responses from saved records.

@@ -1,13 +1,15 @@
 # Waywr handoff
 
-Delegated assignments now report completed, partial, unable or deferred outcomes
-to the coordinator. Role verdicts stay separate. A host runner settles its
-owned children after runtime exit. Isolated checks exercise saved-file
-continuation, QA verdicts, the TUI and provider protocols.
-[Assignment outcomes](ordinary-project-workflow.md#assignment-outcomes)
+For checked local work on a separate working branch, the service fast-forwards
+the branch at the passing integration commit before human review. Isolated Git
+and scheduler checks cover new work, a persisted walkthrough question, a
+checkout collision, and outstanding required QA. The next live check is to
+review the pending handbook on its working branch with an updated build.
+[Working branch and review](ordinary-project-workflow.md#setup-and-baseline)
 
-The operator verified Workboard delivery and local merge, then sign-in recovery
-on the handbook follow-up. That older invocation left a Node helper behind.
-This checkout has not updated the installation or reconciled that attempt.
-Next live check is a fresh delegated assignment on the updated build.
-[Workboard trial and outstanding attempt](reports/workboard-review-repair.md#assignment-sign-in-recovery)
+Delegated roles report completed, partial, unable or deferred outcomes. Runner
+cleanup and sign-in recovery have isolated coverage. The earlier Workboard
+trial left a Node helper. This checkpoint did not update the installation or
+reconcile the live project.
+[Assignment outcomes](ordinary-project-workflow.md#assignment-outcomes) ·
+[Workboard trial](reports/workboard-review-repair.md#assignment-sign-in-recovery)

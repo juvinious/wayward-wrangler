@@ -4,7 +4,7 @@ impl App {
         for k in ["prerequisites","build","run","inspect","expected","shutdown","notes"]{for v in c["delivery"][k].as_array().into_iter().flatten().take(3){text.push_str(&format!("• {k}: {}\n",v.as_str().unwrap_or("")));}}
         if c["completion"] == "checked-local" && c["human_validation"] == false {
             let working = c["target"].as_str().unwrap_or("the working branch");
-            text.push_str(&format!("These are preview suggestions. After delivery, review the work on {working} and use /deliverable when ready to merge."));
+            text.push_str(&format!("These are preview suggestions. The “Ready to test on {working}” notice identifies the revision available for review. After delivery, use /deliverable to merge."));
             return text;
         }
         text.push_str("Instructions are coordinator suggestions; exact checks/reviews are in Inspect. Candidate readiness is not delivery.\nSay “check out candidate” for ordinary checkout (clean registered checkout required). Say “accept candidate” after validation, or “candidate feedback: …”. Committed edits: “include committed changes”. Ending validation leaves your checkout detached at its exact commit, without restoring another branch.");text

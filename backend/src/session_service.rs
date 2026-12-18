@@ -21,7 +21,8 @@ impl Drop for ReadPermit<'_>{fn drop(&mut self){self.0.fetch_sub(1,Ordering::Seq
 
 pub struct Config {pub project:PathBuf,pub state:PathBuf,pub key:String,pub release:String,
     pub ipc:PathBuf,pub herdr_socket:PathBuf,pub runner:PathBuf,pub frontend:PathBuf}
-pub struct Service {pub session:Session,pub config:Config,pub generation:u64,
+pub struct Service {
+    preview_retries: Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,pub session:Session,pub config:Config,pub generation:u64,
     state_directory:fs::File,writer:Arc<DbWriter>,shutting_down:AtomicBool,shutdown_signal:watch::Sender<bool>,
     dispatch_gate:Mutex<()>,attach_gate:Mutex<()>,output_reads:AtomicUsize,host:bool,conversation:bool}
 
@@ -113,6 +114,16 @@ fn compatible_frontend(executable:&Path)->Result<bool,String>{
 }
 
 impl Service {
+    // Retry local checkout conflicts on the scheduler without polling Git on every tick.
+    pub(crate) fn preview_retry_due(&self, work: &str, operation: &str) -> Result<bool, String> {
+        let mut retries = self.preview_retries.lock().map_err(|e| e.to_string())?;
+        let now = std::time::Instant::now();
+        retries.retain(|_, deadline| *deadline > now);
+        let key = (work.to_owned(), operation.to_owned());
+        if retries.contains_key(&key) { return Ok(false); }
+        retries.insert(key, now + Duration::from_secs(15));
+        Ok(true)
+    }
     fn state_at_registered_path(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
         self.state_directory.metadata().ok().zip(fs::metadata(&self.config.state).ok())
@@ -153,7 +164,7 @@ impl Service {
         let generation=if owner.exists(){read(&owner)?["generation"].as_u64().ok_or("invalid owner generation")?+1}else{1};
         let (shutdown_signal,_)=watch::channel(false);
         let state_directory=fs::File::open(&config.state).map_err(|e|e.to_string())?;
-        Ok(Self{session,config,generation,state_directory,writer,shutting_down:AtomicBool::new(false),
+        Ok(Self{preview_retries:Mutex::default(),session,config,generation,state_directory,writer,shutting_down:AtomicBool::new(false),
             shutdown_signal,dispatch_gate:Mutex::new(()),attach_gate:Mutex::new(()),
             output_reads:AtomicUsize::new(0),host,conversation})
     }
@@ -683,7 +694,10 @@ impl Service {
             let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
             return crate::deliverable::command(&self.session,body);
         }
-        if self.session.development()&&body["action"]=="project.setup" {return crate::project_workflow::command(&self.session,body)}
+        if self.session.development() && body["action"] == "project.setup" {
+            let _fence = FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
+            return crate::project_workflow::command(&self.session, body);
+        }
         if self.session.development() && matches!(body["action"].as_str(),Some("development.resume"|"development.steer"|"development.reply"|"development.cancel")) {let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;return self.session.development_command(body)}
         if crate::provider_selection::enabled(&self.session) && body["action"].as_str().is_some_and(|a|a.starts_with("providers.")){
             let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;

@@ -519,7 +519,7 @@ impl App {
             "development.unit_outcome" if body["assignment_outcome"].is_object()=>Activity,
             "development.unit_outcome"=>match body["status"].as_str(){Some("failed"|"output-invalid")=>Failure,Some("blocked")=>Attention,Some("uncertain")=>Uncertain,Some("cancelled")=>Cancelled,_=>Activity},
             "development.operation_failed"|"development.worker_report_retained"=>Failure,
-            "development.attention"|"development.decision_rejected"=>Attention,
+            "development.attention"|"development.decision_rejected"|"development.working_preview_blocked"=>Attention,
             "development.recovery"|"development.recovery_resolved"|"development.reassessment"=>if body["recovery"]["phase"]=="resolved"{Activity}else if body["recovery"]["cause"]=="uncertain_execution"{Uncertain}else if body["recovery"]["phase"]=="blocked"||body["recovery"]["decision_needed"]==true{Attention}else{Activity},
             "development.delivered"=>Success,
             kind if kind.starts_with("development.")||kind=="scope.proposed"=>Activity,
@@ -611,6 +611,9 @@ impl App {
             "providers.policy_amended"=>("Waywr","Provider policy amended · Scope approval and existing work preserved.".into()),
             "providers.task_override"=>("Waywr",format!("Task profile override saved · {} · Unreserved attempts only.",body["title"].as_str().unwrap_or("task"))),
             "development.candidate_ready"=>("Waywr",Self::candidate_text(body)),
+            "development.working_preview"=>("Waywr",format!("Ready to test on {} · Checked commit {} is available in a normal checkout. Verification can continue there.",
+                body["checked_preview"]["branch"].as_str().unwrap_or("?"),body["checked_preview"]["commit"].as_str().unwrap_or("?"))),
+            "development.working_preview_blocked"=>("Waywr",format!("Working branch preview · {}",body["checked_preview"]["reason"].as_str().unwrap_or("Inspect the working branch."))),
             "development.candidate_on_branch"=>("Waywr",format!("Ready to review on {} · commit {}. Acceptance is still pending.",body["branch"].as_str().unwrap_or("?"),body["commit"].as_str().unwrap_or("?"))),
             "development.candidate_feedback" => {
                 let label = match body["action"].as_str() {
@@ -3591,7 +3594,7 @@ impl App {
                 text.push_str("\n/roles sets team profiles and max workers.");
                 return text;
             }
-            if self.development_mode(){if let Some(workflows)=dev["workflows"].as_array(){for w in workflows{let unresolved=w["obligations"].as_array().map_or(0,|all|all.iter().filter(|o|o["status"]!="resolved").count());text.push_str(&format!("\nDevelopment: {} · {} unresolved obligations\nIntegration: {}\nHead: {}\nAttention: {}\n",w["status"].as_str().unwrap_or("unknown"),unresolved,w["result_branch"].as_str().or(w["integration_branch"].as_str()).unwrap_or("pending"),w["head"],w["attention"]));if let Some(path)=w["integration_checkout"]["directory"].as_str(){text.push_str(&format!("Combined checkout: {}\nUse this directory for preview; main advances only after delivery.\n",Self::safe(path)));}}}if let Some(units)=dev["units"].as_array(){for u in units{text.push_str(&format!("\n  {} · {}\n  {}/{} · {}\n  Dependencies: {}\n  Commit: {} · reported obligations: {}\n",u["title"].as_str().unwrap_or("Task"),u["status"].as_str().unwrap_or("planned"),u["provider"].as_str().unwrap_or("codex"),u["model"].as_str().unwrap_or(""),u["effort"].as_str().unwrap_or(""),u["start_after"],u["result_commit"],u["obligations"]));text.push_str(&Self::qa_result_text(u));}}}
+            if self.development_mode(){if let Some(workflows)=dev["workflows"].as_array(){for w in workflows{let unresolved=w["obligations"].as_array().map_or(0,|all|all.iter().filter(|o|o["status"]!="resolved").count());text.push_str(&format!("\nDevelopment: {} · {} unresolved obligations\nIntegration: {}\nHead: {}\nAttention: {}\n",w["status"].as_str().unwrap_or("unknown"),unresolved,w["result_branch"].as_str().or(w["integration_branch"].as_str()).unwrap_or("pending"),w["head"],w["attention"]));text.push_str(&Self::checkout_guidance(w));}}if let Some(units)=dev["units"].as_array(){for u in units{text.push_str(&format!("\n  {} · {}\n  {}/{} · {}\n  Dependencies: {}\n  Commit: {} · reported obligations: {}\n",u["title"].as_str().unwrap_or("Task"),u["status"].as_str().unwrap_or("planned"),u["provider"].as_str().unwrap_or("codex"),u["model"].as_str().unwrap_or(""),u["effort"].as_str().unwrap_or(""),u["start_after"],u["result_commit"],u["obligations"]));text.push_str(&Self::qa_result_text(u));}}}
             text.push_str("\nF3 → 5 Tasks changes profiles for unreserved attempts; frozen selections remain in Inspect.\nOpen /output for live or retained worker streams. Herdr views are optional and explicit.");
             return text;
         }
@@ -3905,6 +3908,14 @@ impl App {
             Modal::None|Modal::Deliverable|Modal::Actions|Modal::InboxReply|Modal::Login|Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges=>(String::new(),String::new()),
         }
     }
+    fn checkout_guidance(work: &Value) -> String {
+        let checkout = &work["integration_checkout"];
+        if let Some(branch) = checkout["review_branch"].as_str() {
+            return format!("Ready to test on {} at {} in your project checkout.\n",
+                Self::safe(branch), Self::safe(work["head"].as_str().unwrap_or("unknown")));
+        }
+        checkout["directory"].as_str().map(|path| format!("Combined checkout: {}\n", Self::safe(path))).unwrap_or_default()
+    }
     fn live_modal_body(&self) -> (String,String) {
         if self.modal==Modal::Status{return self.status_body();}
         if self.provider_settings(){return self.provider_body();}
@@ -3913,7 +3924,7 @@ impl App {
             Modal::Settings=>return ("Development agents and operating policy".into(),format!("Codex · coordinator and workers: gpt-6.1-sol / medium\nConcurrent task worktrees; serialized integration.\nReadiness: {}\nCapacity waiting; no configured fallback. No mandatory invocation, repair or task-time ceiling. Provider cost is unknown unless reported.\n\nProject policy:\n{}",self.chat().map_or("unavailable",|v|v["status"].as_str().unwrap_or("unknown")),self.current_scope().map_or(String::new(),|h|serde_json::to_string_pretty(&h["operating_policy"]).unwrap_or_default()))),
             Modal::Inspect=>{
                 let mut text=String::new();
-                for w in dev["workflows"].as_array().into_iter().flatten(){if let Some(path)=w["integration_checkout"]["directory"].as_str(){text.push_str(&format!("Combined branch: {}\nCommit: {}\nCombined checkout: {}\nUse this directory for preview; main advances only after delivery.\n",Self::safe(w["result_branch"].as_str().or(w["integration_branch"].as_str()).unwrap_or("pending")),Self::safe(w["head"].as_str().unwrap_or("unknown")),Self::safe(path)));}}
+                for w in dev["workflows"].as_array().into_iter().flatten(){text.push_str(&format!("Combined branch: {}\nCommit: {}\n",Self::safe(w["result_branch"].as_str().or(w["integration_branch"].as_str()).unwrap_or("pending")),Self::safe(w["head"].as_str().unwrap_or("unknown"))));text.push_str(&Self::checkout_guidance(w));}
                 for d in dev["context_diagnostics"].as_array().into_iter().flatten().take(4){text.push_str(&format!("\nContext · {} · profile {} · {}/{}\n  Packet: {} bytes · soft target {} · application memory {}\n  Estimated input tokens: {} (heuristic; exact tokenizer/native capacity unknown)\n  Instructions: {} bytes · schema: {} bytes\n  Headroom: {}\n  Section bytes: {}\n  Omissions: {}\n  Read-only retrieval: {}\n  Diagnostics: {}\n",d["role"],d["profile_id"],d["provider"],d["model"],d["packet_bytes"],d["working_target_bytes"],d["application_memory_limit_bytes"],d["token_estimate"]["value"],d["instructions_bytes"],d["schema_bytes"],d["headroom"],d["section_bytes"],d["omissions"],d["retrieval_available"],d["diagnostics_file"]));}
                 let mut records=dev.clone();if let Some(o)=records.as_object_mut(){o.remove("context_diagnostics");}
                 text.push_str("\nDevelopment records and readable history paths:\n");text.push_str(&serde_json::to_string_pretty(&records).unwrap_or_default());
@@ -6606,7 +6617,8 @@ mod tests {
     }
     #[test]fn convergence_checkout_and_retirement_are_readable_without_sending_actions(){
         let mut app=scope_app();app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]=json!({"workflows":[{"work_id":"t-scope","status":"attention","integration_branch":"waywr/legacy/integration","result_branch":"waywr/ledger-tui-123456abcdef/integration","head":"exact-commit","integration_checkout":{"directory":"/project/.waywr/worktrees/t-scope/integration"}}],"units":[]});
-        app.open(Modal::Inspect);let text=app.modal_body().1;assert!(text.contains("waywr/ledger-tui-123456abcdef/integration"));assert!(text.contains("Combined checkout: /project/.waywr/worktrees/t-scope/integration"));assert!(text.contains("main advances only after delivery"));
+        app.open(Modal::Inspect);let text=app.modal_body().1;assert!(text.contains("waywr/ledger-tui-123456abcdef/integration"));assert!(text.contains("Combined checkout: /project/.waywr/worktrees/t-scope/integration"));app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][0]["integration_checkout"]["review_branch"]=json!("handbook-review");
+        assert!(app.modal_body().1.contains("Ready to test on handbook-review at exact-commit"));
         app.apply_event(&json!({"seq":999,"type":"development.assignment_retired","body":{"name":"obsolete","retirement":{"reason":"Replaced by exact revision review"}}}));let text=&app.journal.messages.last().unwrap().text;assert!(text.contains("Replaced by exact revision review"));assert!(text.contains("obligations retained"));assert!(app.take_intent().is_none());
     }
     #[test]fn development_events_explain_approval_and_concrete_worker_blocks(){

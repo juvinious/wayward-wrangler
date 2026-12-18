@@ -56,7 +56,17 @@ pub(crate) fn integration_checkout(s: &Session, w: &Value) -> Value {
         "primary_directory":s.project,"delivery_status":w["status"],
         "checks_passed_at_commit":w["checks"]["commit"]==w["head"] && w["checks"]["result"]["passed"]==true,
         "usage":"Combined development checkout. Until delivered, primary/main may contain older code. Run preview commands from directory, consult its README; keep preview data separate. This is not delivery or human acceptance."});
-    if w["policy"]["project_workflow"].is_object(){out["target"]=w["main_branch"].clone();out["candidate"]=w["candidate"].clone();out["ownership"]=w["checkout_handoff"].clone();out["usage"]=json!("Use the presented candidate's project instructions. Check out candidate coordinates a clean ordinary checkout; validation owns governing writes until released. Delivered resources may be archived under refs/waywr/archive/REQUEST/governing. Suggestions are not receipts.");}out
+    if w["policy"]["project_workflow"].is_object(){out["target"]=w["main_branch"].clone();out["candidate"]=w["candidate"].clone();out["ownership"]=w["checkout_handoff"].clone();out["usage"]=json!("Use the presented candidate's project instructions. Check out candidate coordinates a clean ordinary checkout; validation owns governing writes until released. Delivered resources may be archived under refs/waywr/archive/REQUEST/governing. Suggestions are not receipts.");}
+    let preview = &w["checked_preview"];
+    if matches!(w["status"].as_str(), Some("running" | "attention"))
+        && preview["commit"] == w["head"] && preview["reason"].is_null()
+        && preview["check_operation"].is_string() && preview["check_operation"] == w["checks"]["receipt"]["operation_id"]
+        && let Some(branch) = preview["branch"].as_str()
+        && crate::project_workflow::ref_head(&s.project,branch).ok().as_deref() == w["head"].as_str() {
+        out["review_branch"] = json!(branch);
+        out["usage"] = json!("For human verification, use the review_branch in an ordinary checkout at this commit. Consult that checkout's README. The service directory is for integration.");
+    }
+    out
 }
 /// Display projection only. Never feed this back into authorization or model packets.
 /// Large immutable artifacts are retained verbatim in their source records/files.
@@ -532,7 +542,9 @@ impl Session {
         if kind == "workflow" && value["status"] == "delivered" {
             tx.execute("UPDATE session_tasks SET status='approved',state_revision=state_revision+1 WHERE task_id=?1 AND status!='approved'",[key]).map_err(|e|e.to_string())?;
         }
-        let public = if event_kind == "development.attention" {
+        let public = if matches!(event_kind, "development.working_preview" | "development.working_preview_blocked") {
+            json!({"work_id":value["work_id"],"checked_preview":value["checked_preview"]})
+        } else if event_kind == "development.attention" {
             json!({
                 "work_id": value["work_id"], "status": value["status"], "attention": value["attention"],
                 "pending": {"operation_id": value["pending"]["operation_id"]},
@@ -1367,7 +1379,7 @@ pub(crate) fn convergence(s:&Session,w:&Value,all:&[Value])->Value{
     json!({"submitted":names(&["submitted"]),"producers":names(&["running","capacity-waiting"]),
         "unlaunched":current.iter().filter(|u|matches!(u["status"].as_str(),Some("planned"|"ready"))).map(|u|json!({"name":u["name"],"blocked":u["recovery"].is_object()&&u["recovery"]["phase"]!="resolved","retirement_available":retirement_proof(s,w,u).is_ok(),"recovery":recovery::summary(&u["recovery"])})).collect::<Vec<_>>(),
         "open_obligation_names":w["obligations"].as_array().into_iter().flatten().filter(|o|o["status"]!="resolved").map(|o|o["name"].clone()).collect::<Vec<_>>(),
-        "question":w["question"],"guidance":"Integrate ready exact submissions; run combined checks at combined commit. Retire obsolete unlaunched assignments with an explicit reason. Retirement never resolves findings or obligations. Human preview must use working_summary.integration_checkout.directory, not older primary/main. Ask substantive human questions once; do not wait on a preparation blocker with no producer."})
+        "question":w["question"],"guidance":"Integrate ready exact submissions; run combined checks at combined commit. Retire obsolete unlaunched assignments with an explicit reason. Retirement never resolves findings or obligations. For human preview use working_summary.integration_checkout.review_branch when available. Otherwise use the current candidate checkout guidance. Ask substantive human questions once; do not wait on a preparation blocker with no producer."})
 }
 fn return_submission(work: &Value, unit: &Value, packet: &Value, op: &str, reason: &str) -> Result<Value,String> {
     let commit = strv(unit, "result_commit")?;
@@ -1614,6 +1626,110 @@ pub(crate) fn authority(s: &Session, w: &Value) -> Result<bool, String> {
     )
 }
 impl Service {
+    /// Publish a checked revision to a separate local working branch for testing.
+    /// The saved check receipt is the durable input. Defer the scheduler tick while another
+    /// owner is mutating state so the next coordinator sees the correct checkout.
+    fn sync_checked_preview(&self, w: &mut Value) -> Result<bool, String> {
+        let policy = &w["policy"]["project_workflow"];
+        let checks = &w["checks"];
+        if policy["completion"] != "checked-local"
+            || policy["human_validation"] != false
+            || !matches!(w["status"].as_str(), Some("running" | "attention"))
+            || (w["status"] == "attention" && w["question"].is_null())
+            || !w["pending"].is_null()
+            || crate::candidate::writes_held(w)
+            || checks["commit"] != w["head"]
+            || checks["result"]["checked_commit"] != w["head"]
+            || checks["result"]["passed"] != true
+            || checks["result"]["checks"]
+                .as_array()
+                .is_none_or(|rows| rows.is_empty() || rows.iter().any(|row| row["success"] != true))
+        {
+            return Ok(false);
+        }
+        let Some(commit) = w["head"].as_str() else { return Ok(false) };
+        let Some(branch) = policy["target"].as_str() else { return Ok(false) };
+        let Some(expected) = w["target_base_commit"].as_str() else { return Ok(false) };
+        if w["main_branch"] != branch
+            || !crate::project_workflow::valid_working_branch(branch)
+            || crate::project_workflow::review_before_local_delivery(policy, None)
+        {
+            return Ok(false);
+        }
+        let s = &self.session;
+        let key = strv(w, "work_id")?.to_owned();
+        let Some(op) = checks["receipt"]["operation_id"].as_str().filter(|name| id(name)) else {
+            return Ok(false);
+        };
+        let previous = &w["checked_preview"];
+        if previous["check_operation"] == op && previous["branch"] == branch && previous["commit"] == commit
+            && (previous["reason"].is_null() || !self.preview_retry_due(&key, op)?)
+        {
+            return Ok(false);
+        }
+        let Some(_owner) = FileLock::try_exclusive(&s.workflow.state.join("supervision/fence.lock"))? else {
+            return Ok(true);
+        };
+        let Some(_git) = FileLock::try_exclusive(&s.workflow.state.join("development-git.lock"))? else {
+            return Ok(true);
+        };
+        if read(&s.workflow.state.join("supervision/owner.json"))?["generation"] != self.generation
+            || s.development_record("workflow", &key)?.as_ref() != Some(w)
+        {
+            return Ok(true);
+        }
+        if s.phase()?["phase"] != "running" || !authority(s, w)? {
+            return Ok(false);
+        }
+        let Some(settings) = crate::project_workflow::settings(s)? else { return Ok(false) };
+        if settings["target"] != branch
+            || settings["completion"] != "checked-local"
+            || crate::project_workflow::review_before_local_delivery(
+                &settings,
+                crate::project_workflow::origin_default(&s.project).as_deref(),
+            )
+            || s.development_records("effect")?
+                .iter()
+                .any(|e| belongs(e, w) && matches!(e["status"].as_str(), Some("intent" | "applied")))
+        {
+            return Ok(false);
+        }
+        let dir = op_dir(s, &key, op);
+        let packet = read(&dir.join("packet.json"))?;
+        if packet["operation_kind"] != "development-check"
+            || packet["project_key"] != s.key
+            || packet["run_id"] != key
+            || packet["operation_id"] != op
+            || packet["checked_commit"] != commit
+            || packet["requirement_generation"] != w["requirement_generation"]
+            || packet["scope_base"] != w["scope_base"]
+            || packet["policy"]["project_workflow"] != *policy
+            || checks["receipt"]["packet_sha256"] != hash(&packet)?
+            || checks["receipt"]["status"] != "completed"
+            || operation::receipt(&dir).map_err(|e| e.detail)?.as_ref() != Some(&checks["receipt"])
+            || read(&operation::result_path(&dir).map_err(|e| e.detail)?)? != checks["result"]
+            || crate::project_workflow::ref_head(&s.project, strv(w, "integration_branch")?)? != commit
+        {
+            return Ok(false);
+        }
+        let mut preview = json!({"branch":branch,"commit":commit,"check_operation":op});
+        let event = match crate::project_workflow::advance_target(&s.project, branch, expected, commit) {
+            Ok(tip) if tip == commit => {
+                w["target_base_commit"] = json!(tip);
+                "development.working_preview"
+            }
+            Ok(_) => return Err("Working branch changed during preview publication".into()),
+            Err(reason) => {
+                preview["reason"] = json!(reason);
+                "development.working_preview_blocked"
+            }
+        };
+        if w["checked_preview"] != preview {
+            w["checked_preview"] = preview;
+            s.development_save("workflow", &key, w, event)?;
+        }
+        Ok(false)
+    }
     /// Legacy integration refs stay checked out and all old refs/worktrees remain
     /// intact. Publish a readable local result alias using a saved CAS intent.
     fn sync_result_branch(&self, w: &mut Value) -> Result<(), String> {
@@ -1747,6 +1863,7 @@ impl Service {
         if w["status"] == "cancelling" {
             return self.cancel_development_work(w);
         }
+        if self.sync_checked_preview(w)? { return Ok(()); }
         // Adopt settled receipts even during stop/steering. No missing-process inference or replay.
         let mut all = units(s, w)?;
         let mut obligations_changed = false;
@@ -5606,6 +5723,113 @@ mod convergence_tests {
 
 #[cfg(test)] mod ordinary_candidate_tests {
  use super::*;
+    #[test]
+    fn checked_work_reaches_working_branch_before_coordinator_can_ask_for_review() {
+        verify_checked_working_branch(false);
+    }
+
+    #[test]
+    fn checked_work_reaches_working_branch_while_walkthrough_is_pending() {
+        verify_checked_working_branch(true);
+    }
+
+    fn verify_checked_working_branch(waiting_on_reopen: bool) {
+        let (_root, service, mut w) = super::coordinator_recovery_tests::fixture();
+        let s = &service.session;
+        let key = strv(&w, "work_id").unwrap().to_owned();
+        let base = git(&s.project, &["rev-parse", "HEAD"]).unwrap();
+        let primary = git(&s.project, &["branch", "--show-current"]).unwrap();
+        let branch = "waywr-work";
+        crate::project_workflow::initialize_with_target(
+            &s.project,
+            branch,
+            "HEAD",
+            "committed",
+            Some(&primary),
+        )
+        .unwrap();
+        git(&s.project, &["branch", branch, &base]).unwrap();
+        w["policy"]["project_workflow"] = crate::project_workflow::policy(s).unwrap().unwrap();
+        w["policy"]["request_roles"]["qa"] = json!({"profile_id":"tester","profile_sha256":"fixture-pin"});
+        w["target_base_commit"] = json!(base);
+        w["main_branch"] = json!(branch);
+        let tree = Path::new(strv(&w, "integration_worktree").unwrap());
+        let head = super::tests::commit_files(
+            tree,
+            &[("handbook.md", "review this revision"), ("check.sh", "test -s handbook.md")],
+        );
+        w["head"] = json!(head);
+        w["obligations"] = json!([{"name":"editor browser walkthrough","status":"open"}]);
+        prepare_development_checks(s, &mut w, vec![vec!["sh".into(), "check.sh".into()]]).unwrap();
+        s.workflow
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE development_records SET record_json=?1 WHERE kind='workflow' AND id=?2",
+                params![w.to_string(), key],
+            )
+            .unwrap();
+        let pending = w["pending"].clone();
+        qa::tests::settle(&service, &mut w, &pending, None);
+        assert_eq!(w["checks"]["result"]["passed"], true);
+        if waiting_on_reopen {
+            w["status"] = json!("attention");
+            w["question"] = json!({"prompt":"Can you try the editor walkthrough?"});
+            s.development_save("workflow", &key, &w, "fixture.waiting").unwrap();
+        }
+        let reopened = Session::open_existing(&s.project, &s.workflow.state, &s.key, &s.release).unwrap();
+        let mut saved = reopened.development_record("workflow", &key).unwrap().unwrap();
+        if waiting_on_reopen {
+            let fence = FileLock::exclusive(&s.workflow.state.join("supervision/fence.lock")).unwrap();
+            service.tick_development_work(&mut saved).unwrap();
+            drop(fence);
+            assert_eq!(crate::project_workflow::ref_head(&s.project, branch).unwrap(), base);
+
+            let settings_path = s.project.join(".waywr/workflow.json");
+            let settings = read(&settings_path).unwrap();
+            let mut protected = settings.clone();
+            protected["merge_target"] = json!(branch);
+            write(&settings_path, &protected, false).unwrap();
+            service.tick_development_work(&mut saved).unwrap();
+            assert_eq!(crate::project_workflow::ref_head(&s.project, branch).unwrap(), base);
+            write(&settings_path, &settings, false).unwrap();
+
+            git(&s.project, &["switch", branch]).unwrap();
+            let local = s.project.join("handbook.md");
+            fs::write(&local, "my local notes").unwrap();
+            service.tick_development_work(&mut saved).unwrap();
+            assert_eq!(crate::project_workflow::ref_head(&s.project, branch).unwrap(), base);
+            assert_eq!(fs::read_to_string(&local).unwrap(), "my local notes");
+            assert!(saved["checked_preview"]["reason"].as_str().unwrap().contains("handbook.md"));
+            fs::rename(local, s.project.join("saved-notes")).unwrap();
+        }
+        service.tick_development_work(&mut saved).unwrap();
+        assert_eq!(
+            crate::project_workflow::ref_head(&s.project, branch).unwrap(),
+            head,
+            "A pending browser walkthrough must be possible from the checked working branch"
+        );
+        assert_eq!(crate::project_workflow::ref_head(&s.project, &primary).unwrap(), base);
+        assert_eq!(saved["question"], w["question"]);
+        if waiting_on_reopen {
+            service.tick_development_work(&mut saved).unwrap();
+            let count: u32 = s
+                .workflow
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM session_events WHERE type='development.working_preview'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+        assert_eq!(saved["obligations"][0]["status"], "open");
+        assert!(saved["delivery"].is_null() && !crate::candidate::accepted(&saved));
+        assert!(crate::request_routing::require_pinned_qa(&saved, &units(s, &saved).unwrap()).is_err());
+        assert_eq!(integration_checkout(s, &saved)["review_branch"], branch);
+    }
     #[test]
     fn resumed_candidate_offers_working_branch_review_without_accepting_it() {
         let (_dir, service, mut w) = super::coordinator_recovery_tests::fixture();

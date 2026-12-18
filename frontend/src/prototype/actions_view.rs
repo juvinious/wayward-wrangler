@@ -250,6 +250,12 @@ impl App {
                     }
                 }
             }
+            if a.key.0 == RequestKind::Reply
+                && let Some(work) = self.selected_development_workflow()
+                && work["integration_checkout"]["review_branch"].is_string()
+            {
+                body = format!("{}\n{body}", Self::checkout_guidance(work));
+            }
             if let Some(reason) = a.reason.filter(|r| !r.is_empty() && *r != a.description) {
                 body.push_str("\n\n");
                 body.push_str(reason);
