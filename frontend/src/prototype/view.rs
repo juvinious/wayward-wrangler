@@ -4098,17 +4098,15 @@ impl App {
         }else if self.modal==Modal::Deliverable && self.delivery_draft.as_ref().is_some_and(|d|matches!(d.step, DeliveryStep::Title|DeliveryStep::Body)){
             self.scope_editor.area.set_style(base);frame.render_widget(&self.scope_editor.area,content);
         }else if self.modal==Modal::InboxReply {
-            let confirmation = self.inbox_selection.as_ref().is_some_and(|k|k.0==RequestKind::Confirmation)
-                && self.selected_inbox_request().is_some();
             frame.render_widget(paragraph.scroll((self.modal_scroll,0)),Rect::new(content.x,content.y,content.width,prompt_h));
-            if confirmation {
-                let choices = ["Approve","Decline","Custom reply"].iter().enumerate().map(|(i,label)|
+            if let Some(request) = self.selected_inbox_request() {
+                let choices = request.key.0.reply_choices().iter().enumerate().map(|(i,label)|
                     if self.modal_action==i {format!("› [{label}]")}else{format!("  {label} ")}).collect::<Vec<_>>().join(" ");
                 Self::draw_line(frame,Rect::new(content.x,content.y+prompt_h,content.width,1),choices,base.fg(accent));
             }
             let pad = prompt_h.saturating_add(1).min(content.height);
             self.scope_editor.area.set_style(base);
-            if !confirmation || self.modal_action == 2 {frame.render_widget(&self.scope_editor.area,Rect::new(content.x,content.y+pad,content.width,content.height-pad));}
+            if self.modal_action == 2 {frame.render_widget(&self.scope_editor.area,Rect::new(content.x,content.y+pad,content.width,content.height-pad));}
         }else if self.modal==Modal::PlanChanges{
             frame.render_widget(paragraph,Rect::new(content.x,content.y,content.width,2));
             self.revision_editor.area.set_style(base);
@@ -4124,9 +4122,7 @@ impl App {
             if self.inbox_selection.as_ref().is_some_and(|k|self.inbox_reply_pending.values().any(|slot|*slot==Self::inbox_reply_slot(&k.1))) { "Sending reply… · Esc back" }
             else if self.selected_inbox_request().is_none() { "Question changed · Esc back" }
             else if self.journal.connection != "connected" { "Reconnecting · draft saved · Esc back" }
-            else if self.inbox_selection.as_ref().is_some_and(|k|k.0==RequestKind::Confirmation) {
-                "Tab choose · Enter send · Type a custom reply · Esc back"
-            } else { "Enter send · Ctrl-J new line · Esc back" }.into()
+            else { "Tab choose · Enter send · Type a custom reply · Esc back" }.into()
         } else if self.modal == Modal::Question && self.question_from_inbox {
             let back = if self.inbox_inline { "Esc chat" } else { "Esc inbox" };
             if self.question_modal_key == self.pending_conversation_question().map(Self::question_key) {
@@ -5707,6 +5703,39 @@ mod tests {
         app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["workflows"][1]["question"] = Value::Null;
         app.input(key(KeyCode::F(9)));
         assert!(app.modal_body().1.contains("No pending actions"));
+    }
+    #[test]
+    fn saved_workflow_question_offers_quick_replies_inline_and_in_the_inbox() {
+        for inline in [true, false] {
+            let mut app = continuous_app();
+            let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+            let question = json!({"prompt":"Can the worker continue with the saved changes?",
+                "reason":"The assignment stopped before submission.","source_operation":"prior-turn"});
+            chat["coordination"] = json!({"version":1,"requests":[{"subject_id":"discussion","task_id":"t-scope"}]});
+            chat["development"] = json!({"workflows":[{"work_id":"t-scope","status":"attention","revision":4,"question":question}]});
+            if inline {
+                app.input(Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT)));
+            } else {
+                app.input(key(KeyCode::F(9)));
+                app.input(key(KeyCode::Char('d')));
+                app.input(key(KeyCode::Enter));
+            }
+            let mut terminal = Terminal::new(TestBackend::new(90,30)).unwrap();
+            terminal.draw(|f|app.render(f,Duration::ZERO)).unwrap();
+            let screen = terminal.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();
+            for label in ["Go ahead", "Decline", "Custom reply"] {
+                assert!(screen.contains(label), "Missing {label} on the saved question");
+            }
+            app.input(key(KeyCode::Enter));
+            assert!(app.take_intent().is_none(), "An empty custom answer stays in the editor");
+            app.input(key(KeyCode::Tab));
+            if !inline { app.input(key(KeyCode::Right)); }
+            app.input(key(KeyCode::Enter));
+            let Some(LiveIntent::Dialogue(response)) = app.take_intent() else {panic!("Missing selected reply")};
+            assert_eq!(response["action"], "development.reply");
+            assert_eq!(response["payload"]["question_sha256"], waywr_backend::codec::canonical_sha256(&question).unwrap());
+            assert_eq!(response["payload"]["text"], if inline {"Go ahead"} else {"Decline"});
+        }
     }
     #[test]
     fn shift_left_answers_the_notification_in_chat_or_opens_the_request_list() {

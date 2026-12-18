@@ -15,6 +15,13 @@ enum RequestKind {
     Candidate,
 }
 
+impl RequestKind {
+    fn reply_choices(self) -> [&'static str; 3] {
+        let assent = if self == Self::Confirmation { "Approve" } else { "Go ahead" };
+        [assent, "Decline", "Custom reply"]
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct RequestKey(RequestKind, Value);
 
@@ -71,7 +78,7 @@ impl App {
                 Some("coordinator_retry") => (RequestKind::Retry, "Retry coordinator", "Enter requests one fresh decision.", Some("retry")),
                 Some("check_prerequisite") => (RequestKind::Recheck, "Run checks again", "Press Enter after setup to rerun the saved checks.", Some("recheck")),
                 Some("confirmation") => (RequestKind::Confirmation, "Proposed change", "Press Enter to approve, decline or write a custom reply.", None),
-                _ => (RequestKind::Reply, "Coordinator asks", "Press Enter to write a reply.", None),
+                _ => (RequestKind::Reply, "Coordinator asks", "Press Enter to choose a reply or write your own.", None),
             };
             let payload = if let Some(text) = answer {
                 serde_json::json!({"work_id":work["work_id"],"revision":work["revision"],"coordination_version":1,
@@ -382,19 +389,19 @@ impl App {
         let Some(key) = self.inbox_selection.as_ref() else { return };
         let slot = Self::inbox_reply_slot(&key.1);
         if self.inbox_reply_pending.values().any(|pending| pending == &slot) { return; }
-        let confirmation = key.0 == RequestKind::Confirmation;
-        if confirmation && let Event::Key(k) = &event && k.kind != KeyEventKind::Release {
+        if let Event::Key(k) = &event && k.kind != KeyEventKind::Release {
             let step = match k.code {
                 KeyCode::Tab => 1, KeyCode::BackTab => 2,
-                KeyCode::Right if self.modal_action != 2 => 1,
-                KeyCode::Left if self.modal_action != 2 => 2,
+                KeyCode::Right if self.modal_action != 2 || self.scope_editor.text().is_empty() => 1,
+                KeyCode::Left if self.modal_action != 2 || self.scope_editor.text().is_empty() => 2,
                 _ => 0,
             };
             if step > 0 { self.modal_action = (self.modal_action + step) % 3; self.mark(); return; }
         }
         if matches!(&event, Event::Key(k) if k.code == KeyCode::Enter && !k.modifiers.contains(KeyModifiers::SHIFT)) {
-            let text = match (confirmation, self.modal_action) {
-                (true,0) => "Approve".into(), (true,1) => "Decline".into(), _ => self.scope_editor.text(),
+            let text = match self.modal_action {
+                0 | 1 => key.0.reply_choices()[self.modal_action].into(),
+                _ => self.scope_editor.text(),
             };
             if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press)
                 && !text.trim().is_empty() && self.journal.connection == "connected"
@@ -412,7 +419,7 @@ impl App {
         if !matches!(event, Event::Paste(_) | Event::Key(_)) || matches!(event, Event::Key(k) if k.code == KeyCode::F(2)) {return;}
         match self.scope_editor.input(event) {
             EditResult::Changed => {
-                if confirmation { self.modal_action = 2; }
+                self.modal_action = 2;
                 let draft = self.scope_editor.snapshot();
                 if draft.text.is_empty() { self.journal.drafts.remove(&slot); }
                 else { self.journal.drafts.insert(slot,draft); }
@@ -503,7 +510,7 @@ impl App {
                         self.scope_editor.area.set_placeholder_text("Write your reply…");
                         self.notice.clear();
                         self.open(Modal::InboxReply);
-                        if key.0 == RequestKind::Confirmation && !self.scope_editor.text().is_empty() { self.modal_action = 2; }
+                        if key.0 == RequestKind::Reply || !self.scope_editor.text().is_empty() { self.modal_action = 2; }
                     }
                     RequestKind::Setup => {
                         self.open(Modal::Settings);

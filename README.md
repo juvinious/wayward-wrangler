@@ -113,10 +113,11 @@ review. Follow-up plans use the same flow and retain the earlier delivery in
 project history.
 
 When the coordinator asks a question, Waywr rings the terminal bell and shows
-the question above the composer. Press **Shift+←** to answer in place. You can
-choose an offered answer or type your own. For a proposed fix, choose **Approve**,
-**Decline** or **Custom reply**, then press **Enter**. **Esc** returns to your
-chat draft.
+the question above the composer. Press **Shift+←** to answer in place. For an
+open-ended workflow question, type your answer or press **Tab** to select
+**Go ahead** or **Decline**. For a proposed fix, choose **Approve**, **Decline**
+or **Custom reply**. **Enter** sends the selected answer. **Esc** returns to
+your chat draft.
 
 When several requests are waiting, **Shift+←** opens the inbox. **F9** or
 `/actions` opens it any time. Use **↑/↓** to select a request, **D** for its

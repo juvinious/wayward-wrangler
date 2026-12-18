@@ -4,7 +4,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
-- New coordinator questions ring the terminal bell. Shift+← opens an answer in chat or the inbox for multiple requests. A proposed change offers Approve, Decline and a custom reply.
+- New coordinator questions ring the terminal bell. Shift+← opens an answer in chat or the inbox for multiple requests. Saved workflow questions offer Go ahead, Decline and Custom reply. A proposed change offers Approve.
 
 - The coordinator can continue a stopped implementation worker from its saved files using the same approved profile.
 
