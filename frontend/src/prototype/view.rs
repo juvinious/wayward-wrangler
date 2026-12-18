@@ -516,6 +516,7 @@ impl App {
             "development.review_outcome"=>if body["review_stale"]==true{Attention}else if body["status"]=="reviewed"{match body["review"]["requires_changes"].as_bool(){Some(false)=>Success,Some(true)=>Attention,None=>Activity}}else if body["status"]=="failed"{Failure}else{Activity},
             "development.combined_checks" if body["question"]["kind"] == "check_prerequisite" => Attention,
             "development.combined_checks"=>match body["checks"]["result"]["passed"].as_bool(){Some(true)=>Success,Some(false)=>Failure,None=>Attention},
+            "development.unit_outcome" if body["assignment_outcome"].is_object()=>Activity,
             "development.unit_outcome"=>match body["status"].as_str(){Some("failed"|"output-invalid")=>Failure,Some("blocked")=>Attention,Some("uncertain")=>Uncertain,Some("cancelled")=>Cancelled,_=>Activity},
             "development.operation_failed"|"development.worker_report_retained"=>Failure,
             "development.attention"|"development.decision_rejected"=>Attention,
@@ -656,6 +657,16 @@ impl App {
             "development.operation_failed"=>("Waywr","Execution call failed · Evidence saved; coordinator will replan.".into()),
             "development.dependency_notification"=>("Waywr","Dependency update recorded · Active workers continue to a safe checkpoint.".into()),
             "development.dependency_combined"=>("Waywr","Dependency satisfied · Combined integration includes the required producer.".into()),
+            "development.unit_outcome" if body["assignment_outcome"].is_object()=>{
+                let report=&body["assignment_outcome"];
+                let mut text=format!("{} {} · {} · {}",Self::role_label(body["role"].as_str().unwrap_or("implementation")),
+                    body["name"].as_str().unwrap_or("task"),report["outcome"].as_str().unwrap_or("Stopped"),
+                    report["reason"].as_str().unwrap_or(""));
+                if let Some(wake)=report["resume_when"].as_str().filter(|v| !v.is_empty()) {
+                    text.push_str(&format!(" · Resume when: {wake}"));
+                }
+                ("Waywr",text)
+            },
             "development.unit_outcome"=>("Waywr",format!("Worker {} · {}{}",body["name"].as_str().unwrap_or("task"),body["status"].as_str().unwrap_or("settled"),body["worker_report"]["summary"].as_str().map(|s|format!(" · {s}")).unwrap_or_default())),
             "development.worker_report_retained"=>("Waywr",format!("Worker {} · failed · {}",body["name"].as_str().unwrap_or("task"),body["worker_report"]["report"]["summary"].as_str().unwrap_or("Failure report retained; inspect evidence"))),
             "development.sign_in_fallback"=>("Waywr",format!("Switching assignment · {} will continue with {} after sign-in failed.",body["title"].as_str().unwrap_or("Assignment"),body["requested_profile"].as_str().unwrap_or("its approved fallback"))),
@@ -6611,6 +6622,13 @@ mod tests {
         assert!(message.text.contains("Sandbox failed"));
         let rendered=app.message_text(message,100).to_string();
         assert!(rendered.contains("Failed"));assert!(!rendered.contains("Done"));
+    }
+    #[test]fn incomplete_assignment_explains_its_wake_condition_in_chat(){
+        let mut app=scope_app();
+        app.apply_event(&json!({"seq":105,"type":"development.unit_outcome","body":{"role":"qa","name":"desktop","status":"failed",
+            "assignment_outcome":{"outcome":"DEFERRED","reason":"Desktop session unavailable","saved_work":"","resume_when":"Start the desktop session"}}}));
+        let message=&app.journal.messages.last().unwrap().text;
+        assert!(message.contains("QA") && message.contains("Desktop session unavailable") && message.contains("Start the desktop session"),"{message}");
     }
     #[test]fn activity_review_labels_use_disposition_not_failure_words_in_prose(){
         let mut app=continuous_app();

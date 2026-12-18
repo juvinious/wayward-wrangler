@@ -55,6 +55,20 @@ the files and submits a commit for the usual review and checks.
 If the files changed after the worker stopped, or the continued worker stops
 again with identical files, Waywr reports the blocker to the coordinator.
 
+### Assignment outcomes
+
+Workers, reviewers and QA testers can report partial work, an inability to
+finish, or a specific condition they are waiting for. The coordinator receives
+the reason and any saved-work details. A finished review can request changes.
+A completed QA run can report a failing check. Both give the coordinator
+evidence for a repair.
+
+After a delegated runtime exits, its runner gives remaining children a short
+grace period, stops children it can identify as belonging to that attempt, and
+confirms they have exited before publishing the result. Running assignments
+can take as long as their work requires. A desktop, credential or other
+external prerequisite can still require your help.
+
 ## Manage a local delivery
 
 Open `/deliverable` after the coordinator and assignments finish. Review the

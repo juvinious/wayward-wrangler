@@ -137,9 +137,17 @@ async function run(input) {
     if(!authenticated){failure={category:"authentication"};throw Error(`Provider ${p.provider} needs credentials; open /login in Waywr, use waywr models login, or configure its SDK environment variable`);}
     const submit={name:'submit_result',label:'Submit result',description:'Finish this assigned operation with the exact required structured result.',parameters:input.schema,
       execute:async(_id,value)=>{if(submitted!==undefined)throw Error('Result already submitted');submitted=value;return {content:[{type:'text',text:'Result recorded for application validation'}],details:{},terminate:true};}};
+    const finishTools=[submit];
+    let finishInstructions='Finish by calling submit_result; prose alone does not complete this operation.';
+    if(input.incomplete_schema){
+      finishTools.push({...submit,name:'report_incomplete',label:'Report incomplete assignment',
+        description:'Report PARTIAL with saved work, UNABLE with the blocker, or DEFERRED with a specific wake condition.',
+        parameters:input.incomplete_schema});
+      finishInstructions+=' Use report_incomplete if you cannot finish. A completed review with findings or a QA plan for a failing check is a normal submit_result.';
+    }
     const worker=p.operation_kind==='development-worker';
-    agent=new Agent({initialState:{model,thinkingLevel:thinking,systemPrompt:input.instructions+'\nFinish by calling submit_result; prose alone does not complete this operation.',
-      tools:[...(worker?taskTools(p.worktree):[]),submit]},toolExecution:'sequential',identity:{attribution:null},
+    agent=new Agent({initialState:{model,thinkingLevel:thinking,systemPrompt:input.instructions+'\n'+finishInstructions,
+      tools:[...(worker?taskTools(p.worktree):[]),...finishTools]},toolExecution:'sequential',identity:{attribution:null},
       streamFn:(model,context,base)=>{sent=true;response=undefined;return models.streamSimple(model,context,{...base,...requestOptions,maxRetries:0,onResponse:r=>{response=observedResponse(r);},signal:base.signal});},
       finishTurn:async turn=>{if(turn.message.stopReason==="length")return {action:"end"}; for(const message of await inbox.claim())agent.steer(message);}});
     agent.subscribe(async e=>{

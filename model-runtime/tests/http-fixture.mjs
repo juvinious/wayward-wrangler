@@ -17,9 +17,13 @@ export async function fixture(api,mode='success') {
     const schema=properties?.input_schema||properties?.function?.parameters||{};
     const coordinator=!!schema.properties?.assistant_text;
     const first=calls++===0;
-    const name=first&&!coordinator?'write':'submit_result';
+    let name=first&&!coordinator?'write':'submit_result';
     let args=first?{path:'delivered.txt',content:'Created by the actual SDK tool loop'}:
       {schema_version:1,summary:'HTTP fixture result',commit:'',checks:['fixture tool loop'],remaining_obligations:['No real model was called']};
+    if(mode==='deferred'){
+      name='report_incomplete';
+      args={outcome:'DEFERRED',reason:'Desktop unavailable',saved_work:'',resume_when:'A desktop session is available'};
+    }
     if(coordinator){
       assert.equal(tools.length,1,'Coordinator fixture must not receive worker tools');
       args=schema.properties.evidence_refs?{schema_version:3,assistant_text:'HTTP fixture coordinator reply',evidence_refs:[],action:null}:

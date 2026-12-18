@@ -66,7 +66,7 @@ pub(super) fn prepare(
     let files = git(tree, &["ls-tree", "-r", "--name-only", commit])?;
     let paths: Vec<_> = files.lines().take(256).collect();
     let mut packet = json!({
-        "schema_version":1,"development":true,"operation_kind":"development-qa",
+        "schema_version":1,"development":true,"assignment_reporting":1,"operation_kind":"development-qa",
         "run_id":key,"project_key":s.key,"request_id":w["request_id"],"stage":u["name"],"role":"qa",
         "execution":execution,"provider":execution["provider"],"model":execution["model"],
         "scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],
@@ -239,6 +239,10 @@ pub(super) mod tests {
         write(&path, &packet, true).unwrap();
         let result = proposal.unwrap_or_else(|| execute_checks(&path).unwrap());
         crate::output::validate(&result, &packet).unwrap();
+        if result.get("outcome").is_some() {
+            write(&attempt.directory.join("completion.json"),&json!({"category":"completed","known_completion":true,"provider_selection_v1":true,"capabilities_valid":true,
+                "action_valid":true,"settled":true}),true).unwrap();
+        }
         let result_path = attempt.directory.join("result.json");
         write(&result_path, &result, true).unwrap();
         write(
@@ -341,7 +345,7 @@ pub(super) mod tests {
                         .as_array()
                         .unwrap()
                         .iter()
-                        .any(|u| u["qa_result"]["status"] == "failed")
+                        .any(|u| u["qa_result"]["status"] == "failed" && u["assignment_outcome"]["outcome"] == "COMPLETED")
                 );
             }
             let decision = json!({"schema_version":1,"assistant_text":"Verify division by zero on the submitted revision.",

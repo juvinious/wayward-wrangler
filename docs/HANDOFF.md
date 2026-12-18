@@ -1,18 +1,13 @@
 # Waywr handoff
 
-The operator reports that Workboard passed the README walkthrough, recorded
-acceptance for `b3a77279` and delivered to `waywr-work`. The operator then
-used `/deliverable` to merge that branch into local `main`. The trial required
-repairs during execution. [Trial checkpoint](reports/workboard-review-repair.md#operator-verification)
+Delegated assignments now report completed, partial, unable or deferred outcomes
+to the coordinator. Role verdicts stay separate. A host runner settles its
+owned children after runtime exit. Isolated checks exercise saved-file
+continuation, QA verdicts, the TUI and provider protocols.
+[Assignment outcomes](ordinary-project-workflow.md#assignment-outcomes)
 
-Typed candidate actions now appear in chat with the user's wording and the
-recorded time. The service restores older accepted candidate inputs from their
-saved action records. SQLite and TUI regressions cover duplicate submission,
-action ordering and reopening. [Project workflow](ordinary-project-workflow.md#candidate-and-resource-lifecycle)
-
-The operator verified assignment sign-in recovery on the Workboard editor
-handbook follow-up. F6 showed the same worker assignment running on
-`xai/grok-4.5` after retry. A Node process outlived the worker, blocking
-submission and continuation. The saved checkout awaits verified cleanup of
-that invocation and service reconciliation. [Live result](reports/workboard-review-repair.md#assignment-sign-in-recovery)
-[Trial procedure](agents/release-acceptance.md) · [Profile controls](provider-selection.md)
+The operator verified Workboard delivery and local merge, then sign-in recovery
+on the handbook follow-up. That older invocation left a Node helper behind.
+This checkout has not updated the installation or reconciled that attempt.
+Next live check is a fresh delegated assignment on the updated build.
+[Workboard trial and outstanding attempt](reports/workboard-review-repair.md#assignment-sign-in-recovery)

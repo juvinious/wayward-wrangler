@@ -140,6 +140,7 @@ fn compact_unit(u: &Value) -> Result<Value, String> {
     if !findings.is_empty() {
         out["unresolved_findings"] = json!(findings);
     }
+    if let Some(report) = crate::development::assignment_outcome::summary(u) { out["assignment_outcome"] = report; }
     out["outcome_summary"] = json!({"implementation":u["submission"]["summary"],"review":u["review"]["summary"],"failed_report":u["worker_report"]["summary"],"requires_changes":u["review"]["requires_changes"]});
     if u["progress"].is_object(){out["progress"]=crate::development_recovery::context_progress(u);}
     if u["recovery"].is_object(){out["recovery"]=crate::development_recovery::summary(&u["recovery"]);}

@@ -108,7 +108,9 @@ pub(super) fn continue_worker(
     }
     let key = strv(work, "work_id")?;
     let previous_op = strv(unit, "operation_id")?;
-    let (receipt, original) = settled_missing_result(s, key, previous_op, "development-worker")?
+    let report = unit.get("assignment_outcome").or_else(|| unit.get("worker_report")
+        .filter(|report| report["commit"] == ""));
+    let (receipt, original) = settled_assignment(s, key, previous_op, "development-worker", report)?
         .ok_or("The original worker lacks a settled local failure receipt")?;
     let assignment = &original["assignment"];
     let selection = &original["execution"]["selection"];

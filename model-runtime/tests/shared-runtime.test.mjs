@@ -49,6 +49,24 @@ for(const api of ['openai-completions','anthropic-messages'])test(`shared worker
   }finally{await http.close();await rm(root,{recursive:true,force:true});}
 });
 
+for(const api of ['openai-completions','anthropic-messages'])test(`tester can defer through ${api}`,async()=>{
+  const root=await mkdtemp(join(tmpdir(),'waywr-tester-')),http=await fixture(api,'deferred');
+  try{
+    const config=join(root,'models.json');
+    await writeFile(config,JSON.stringify({providers:[{id:'fixture',api,base_url:http.endpoint,models:[{id:'model-outside-core'}]}]}));
+    const fields=['outcome','reason','saved_work','resume_when'];
+    const schema={type:'object',properties:Object.fromEntries(fields.map(k=>[k,{type:'string'}])),required:fields,additionalProperties:false};
+    const child=spawn(process.execPath,[resolve('dist/bridge.mjs'),'run'],{env:{PATH:process.env.PATH,HOME:root},timeout:10000});
+    let output='';child.stdout.on('data',c=>output+=c);child.stderr.resume();
+    child.stdin.end(JSON.stringify({directory:root,instructions:'Run the desktop checks',schema:workerSchema,incomplete_schema:schema,
+      packet:{operation_kind:'development-qa',provider:'fixture',model:'model-outside-core',execution:{runtime:{config},options:{temperature:0.2}}}}));
+    assert.equal(await new Promise(done=>child.on('close',done)),0,output);
+    assert.equal(http.calls(),1);
+    const result=JSON.parse(output.trim().split('\n').at(-1)).result;
+    assert.equal(result.outcome,'DEFERRED');assert.equal(result.resume_when,'A desktop session is available');
+  }finally{await http.close();await rm(root,{recursive:true,force:true});}
+});
+
 test('unsupported known-model thinking levels refuse before HTTP without silent downgrade',async()=>{
   const root=await mkdtemp(join(tmpdir(),'waywr-thinking-refusal-')),http=await fixture('openai-completions');
   try {

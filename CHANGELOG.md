@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Workers, reviewers and QA testers can report partial work or a specific blocker. Waywr cleans up lingering assignment processes before collecting the result.
+
 - Chat shows your timestamped candidate acceptance or feedback in your own words, followed by the action result. Reopening restores earlier candidate responses from saved records.
 
 - Configure a working branch for checked local deliveries and a separate target for confirmed merges. Review finished work from the working branch.

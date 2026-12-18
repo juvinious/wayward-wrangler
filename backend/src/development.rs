@@ -976,6 +976,7 @@ struct Decision {
 }
 mod qa;
 mod assignment_auth;
+pub(crate) mod assignment_outcome;
 mod continuation;
 use continuation::{continue_worker, saved_worker_snapshot, verify_saved_checkout};
 
@@ -1034,6 +1035,7 @@ pub fn validate_result(v: &Value, p: &Value) -> Result<(), String> {
     if serde_json::to_vec(v).map_err(|e| e.to_string())?.len() > 65536 {
         return Err("Development result exceeds 64KiB".into());
     }
+    if v.get("outcome").is_some() { return assignment_outcome::validate(v,p); }
     if p["operation_kind"]=="development-qa" { return qa::validate_plan(v,p); }
     if p["operation_kind"]=="development-review"{
         let expected=p["review_targets"].as_array().ok_or("Review lacks frozen targets")?.iter().map(|t|t["result_commit"].clone()).collect::<Vec<_>>();
@@ -1179,6 +1181,9 @@ pub fn prepare_native(
     let instruction = if packet["operation_kind"] == "development-coordinator" && packet["policy"]["routing"]["roles"]["qa"].as_array().is_some_and(|a| !a.is_empty()) {
         format!("{instruction}\n{}", qa::COORDINATION)
     } else { instruction };
+    let instruction = if packet["operation_kind"] == "development-coordinator" {
+        format!("{instruction} Read each unit’s assignment_outcome. COMPLETED can include blocking review findings or failed QA checks: assign a repair before checking again. For PARTIAL consult the saved work and eligible continuation. For UNABLE replan within approved roles. For DEFERRED use the named prerequisite; continue independent work and request user input only for a prerequisite they can supply. Provider authentication and capacity follow service controls.")
+    } else { instruction };
     crate::model_runtime::prepare(directory,packet,&instruction)
 }
 pub fn inspect_native(v:&Value,_p:&Value)->Result<(),String>{crate::model_runtime::inspect(v)}
@@ -1230,10 +1235,10 @@ pub(crate) fn failed_coordinator_reply(s: &Session, work: &Value) -> Result<Opti
     if pending["kind"] != "coordinate" { return Ok(None); }
     let key = strv(work, "work_id")?;
     let op = strv(pending, "operation_id")?;
-    Ok(settled_missing_result(s,key,op,"development-coordinator")?.map(|(receipt,_)| receipt))
+    Ok(settled_assignment(s,key,op,"development-coordinator",None)?.map(|(receipt,_)| receipt))
 }
 
-fn settled_missing_result(s: &Session, key: &str, op: &str, kind: &str) -> Result<Option<(Value,Value)>, String> {
+fn settled_assignment(s: &Session, key: &str, op: &str, kind: &str, report: Option<&Value>) -> Result<Option<(Value,Value)>, String> {
     if [key, op].iter().any(|id| Path::new(id).file_name().and_then(|n| n.to_str()) != Some(*id)) {
         return Err("Invalid development operation identity".into());
     }
@@ -1241,8 +1246,9 @@ fn settled_missing_result(s: &Session, key: &str, op: &str, kind: &str) -> Resul
     if !directory.join("active-host-attempt.json").is_file() { return Ok(None); }
     let attempt = Attempt::load(&s.workflow.state, &directory)?;
     let Some(done) = attempt.validated_receipt()? else { return Ok(None); };
-    if done["status"] != "failed" || done["exit_code"] != 3 || !done["result_sha256"].is_null()
-        || ["result.json","uncertain.json","cancel.json","retired.json"].iter().any(|m| attempt.directory.join(m).exists()) {
+    let expected_status = if report.is_some() { "completed" } else { "failed" };
+    if done["status"] != expected_status
+        || ["uncertain.json","cancel.json","retired.json"].iter().any(|m| attempt.directory.join(m).exists()) {
         return Ok(None);
     }
     let packet = read(&directory.join("packet.json"))?;
@@ -1251,9 +1257,25 @@ fn settled_missing_result(s: &Session, key: &str, op: &str, kind: &str) -> Resul
         || packet["operation_id"] != op || packet["run_id"] != key || packet["development"] != true
         || packet["operation_kind"] != kind || packet["execution"]["runtime"]["protocol"] != 1
         || packet["execution"]["profile"] != "development-profiles-v1" || proof["provider_selection_v1"] != true
-        || proof["category"] != "uncertain" || proof["settled"] != true || proof["known_completion"] != false
-        || proof["capabilities_valid"] != true || proof["action_valid"] != false || proof["no_model_request_sent"] != false {
+        || proof["settled"] != true || proof["capabilities_valid"] != true {
         return Ok(None);
+    }
+    if let Some(report) = report {
+        // validated_receipt verified the saved result hash and the role contract.
+        if proof["category"] != "completed"
+            || proof["known_completion"] != true || proof["action_valid"] != true
+            || read(&attempt.directory.join("result.json"))? != *report {
+            return Ok(None);
+        }
+    } else {
+        let observed_worker_exit = kind == "development-worker" && proof["local_exit_observed"] == true;
+        let missing_result = proof["category"] == "uncertain" && proof["known_completion"] == false;
+        let invalid_result = observed_worker_exit && proof["category"] == "format" && proof["known_completion"] == true;
+        if (!observed_worker_exit && done["exit_code"] != 3)
+            || !done["result_sha256"].is_null() || attempt.directory.join("result.json").exists()
+            || !(missing_result || invalid_result) || proof["action_valid"] != false || proof["no_model_request_sent"] != false {
+            return Ok(None);
+        }
     }
     Ok(Some((done,packet)))
 }
@@ -1371,7 +1393,7 @@ fn fresh_worker_revision(unit: &Value) -> Result<Value,String> {
     next["status"] = json!("ready");
     for field in ["result_commit","receipt","evidence","attempt_id","operation_id","submission","review_diff",
         "diff","review_diff_provenance","runtime_usage","started_at","recovery","continuation_snapshot",
-        "evidence_context","capacity_refusal","retry_at","worker_report","retained_input_snapshot","failure_signature","saved_work"] {
+        "evidence_context","capacity_refusal","retry_at","worker_report","assignment_outcome","retained_input_snapshot","failure_signature","saved_work"] {
         next.as_object_mut().unwrap().remove(field);
     }
     Ok(next)
@@ -1811,6 +1833,20 @@ impl Service {
                         if done["status"] == "completed" {
                             let result =
                                 read(&operation::result_path(&directory).map_err(|e| e.detail)?)?;
+                            if result.get("outcome").is_some() {
+                                let packet = read(&directory.join("packet.json"))?;
+                                assignment_outcome::validate(&result, &packet)?;
+                                u["assignment_outcome"] = result;
+                                u["status"] = json!(if u["supersede_pending"] == true { "superseded" } else { "failed" });
+                                if u["role"] == "implementation" {
+                                    u["retained_input_snapshot"] = saved_worker_snapshot(Path::new(strv(u,"worktree")?))?;
+                                }
+                                s.development_save("unit", strv(u,"unit_id")?, u, "development.unit_outcome")?;
+                                bump(w);
+                                w["last_context_sha256"] = Value::Null;
+                                s.development_save("workflow",&key,w,"development.progress")?;
+                                return Ok(());
+                            }
                             if u["role"] == "qa" {
                                 let event = qa::adopt(s, w, u, &directory, &result)?;
                                 s.development_save("unit", strv(u, "unit_id")?, u, event)?;
@@ -2287,7 +2323,7 @@ hash(&json!([
                     if targets.is_empty(){return Err("Review requires exact submitted targets".into());}
                     let op=format!("review-{}-r{}-ctx{}",strv(u,"name")?,u["attempt_revision"].as_u64().unwrap_or(1),&hash(&json!([s.release,execution,w["scope_base"],u["evidence_context"],u["preparation_revision"]]))?[..12]);
                     u["operation_id"]=json!(op);u["status"]=json!("running");u["started_at"]=json!(now());
-                    let mut packet=json!({"schema_version":1,"development":true,"operation_kind":"development-review","operation_id":op,"run_id":key,"stage":u["name"],"role":"review","provider":execution["provider"],"model":execution["model"],"execution":execution,"project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"assignment":u,"review_targets":targets,"integration_head":w["head"],"checks":w["checks"],"knowledge":s.development_records("knowledge")?.iter().rev().take(1).map(discussion_knowledge).collect::<Vec<_>>(),"requirements":s.scope_detail(key)?.map(|v|v["record"]["proposal"].clone())});
+                    let mut packet=json!({"schema_version":1,"development":true,"assignment_reporting":1,"operation_kind":"development-review","operation_id":op,"run_id":key,"stage":u["name"],"role":"review","provider":execution["provider"],"model":execution["model"],"execution":execution,"project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"assignment":u,"review_targets":targets,"integration_head":w["head"],"checks":w["checks"],"knowledge":s.development_records("knowledge")?.iter().rev().take(1).map(discussion_knowledge).collect::<Vec<_>>(),"requirements":s.scope_detail(key)?.map(|v|v["record"]["proposal"].clone())});
                     preparation_cause=Cause::Preparation;
                     crate::review_findings::prepare(&mut packet,u,&all)?;
                     crate::development_context::prepare(s,&op_dir(s,key,&op),&mut packet)?;
@@ -2342,7 +2378,7 @@ hash(&json!([
                 u["operation_id"] = json!(op);
                 u["status"] = json!("running");
                 u["started_at"] = json!(now());
-                let mut packet = json!({"schema_version":1,"development":true,"operation_kind":"development-worker","operation_id":op,"run_id":key,"stage":u["name"],"role":"implementation","provider":execution["provider"],"model":execution["model"],"execution":execution,"project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"worktree":tree,"git_common_dir":git(&s.project,&["rev-parse","--path-format=absolute","--git-common-dir"])?,"assignment":u,"requirements":s.scope_detail(&key)? .map(|v|v["record"]["proposal"].clone()),"notifications":s.development_records("notification")?.into_iter().filter(|n|n["recipient"]==u["unit_id"]).collect::<Vec<_>>()});
+                let mut packet = json!({"schema_version":1,"development":true,"assignment_reporting":1,"operation_kind":"development-worker","operation_id":op,"run_id":key,"stage":u["name"],"role":"implementation","provider":execution["provider"],"model":execution["model"],"execution":execution,"project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"worktree":tree,"git_common_dir":git(&s.project,&["rev-parse","--path-format=absolute","--git-common-dir"])?,"assignment":u,"requirements":s.scope_detail(&key)? .map(|v|v["record"]["proposal"].clone()),"notifications":s.development_records("notification")?.into_iter().filter(|n|n["recipient"]==u["unit_id"]).collect::<Vec<_>>()});
                 preparation_cause=Cause::Preparation;
                 crate::development_context::prepare(s,&op_dir(s,&key,&op),&mut packet)?;
                 fit_development_packet(&mut packet)?;
@@ -5138,7 +5174,40 @@ mod recovery_progress_tests{
         json!({"unit_id":format!("{}-{name}",w["work_id"].as_str().unwrap()),"work_id":w["work_id"],"request_id":w["request_id"],"name":name,"title":name,"instructions":"Existing authorized fixture assignment","role":"implementation","requested_profile":profile,"status":"planned","paths":[format!("{name}.txt")],"start_after":[],"accept_after":[],"attempt_revision":1,"branch":format!("waywr/{}/tasks/{name}/work",w["work_id"].as_str().unwrap()),"worktree":worktree_path(s,w["work_id"].as_str().unwrap(),name).unwrap(),"base_commit":null})
     }
     #[test]
+    fn coordinator_receives_partial_assignment_and_can_continue_the_saved_checkout() {
+        let (_root, service, mut work) = super::tests::fixture();
+        let s = &service.session;
+        let key = strv(&work, "work_id").unwrap().to_owned();
+        let mut unit = ready(s, &work, "doc", "codex");
+        unit["requirement_base"] = work["scope_base"].clone();
+        unit["requirement_generation"] = work["requirement_generation"].clone();
+        let id = strv(&unit, "unit_id").unwrap();
+        s.development_save("unit", id, &unit, "fixture.ready").unwrap();
+        service.start_development_units(&work).unwrap();
+        let running = s.development_record("unit", id).unwrap().unwrap();
+        fs::write(Path::new(strv(&running, "worktree").unwrap()).join("doc.txt"), "draft").unwrap();
+        let report = json!({"outcome":"PARTIAL","reason":"The examples still need work",
+            "saved_work":"Draft in doc.txt","resume_when":""});
+        qa::tests::settle(&service, &mut work, &running, Some(report.clone()));
+        let failed = s.development_record("unit", id).unwrap().unwrap();
+        assert_eq!(failed["status"], "failed");
+        assert!(failed["result_commit"].is_null());
+        let op = strv(&work["pending"], "operation_id").unwrap();
+        let coordinator = read(&op_dir(s, &key, op).join("packet.json")).unwrap();
+        assert_eq!(coordinator["units"][0]["assignment_outcome"], report);
+        let next = continue_worker(s, &work, &[], &failed, &coordinator, op, "Finish the examples").unwrap();
+        assert_eq!(next["attempt_revision"], 2);
+    }
+
+    #[test]
     fn coordinator_continues_settled_worker_from_saved_files() {
+        check_worker_continuation(3, false);
+    }
+    #[test]
+    fn coordinator_continues_worker_after_observed_exit_without_a_provider_result() {
+        check_worker_continuation(17, true);
+    }
+    fn check_worker_continuation(code: i32, observed_exit: bool) {
         let (_root, service, mut work) = super::tests::fixture();
         let s = &service.session;
         let key = strv(&work, "work_id").unwrap().to_owned();
@@ -5161,12 +5230,12 @@ mod recovery_progress_tests{
             &s.release,service.generation).unwrap();
         let receipt = json!({"schema_version":2,"attempt_id":attempt.id,"operation_id":old_op,
             "unit":attempt.unit,"packet_sha256":hash(&packet).unwrap(),"runner":{"fixture":true},
-            "invocation_id":"fixture","status":"failed","exit_code":3,"result_sha256":null});
+            "invocation_id":"fixture","status":"failed","exit_code":code,"result_sha256":null});
         for (file, data) in [
             ("claim.json",json!({"runner":{"fixture":true},"invocation_id":"fixture"})),
             ("spawn-committed.json",json!({"attempt_id":attempt.id})),
             ("completion.json",json!({"provider_selection_v1":true,"category":"uncertain",
-                "known_completion":false,"settled":true,"action_valid":false,
+                "known_completion":false,"settled":true,"local_exit_observed":observed_exit,"action_valid":false,
                 "no_model_request_sent":false,"capabilities_valid":true})),
             ("receipt.json",receipt.clone()),
         ] { write(&attempt.directory.join(file),&data,true).unwrap(); }
