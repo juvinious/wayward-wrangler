@@ -12,10 +12,10 @@ See [assignment sign-in](provider-selection.md#when-an-assignment-needs-sign-in)
 
 QA / Tester is a distinct role. F6 shows the tested commit, criterion and
 result. The operator previously verified ordinary delivery, reattach, both
-view modes and the delivery bell. The live Workboard trial uses baseline
-`955db0c` and Waywr build `8229e93`. Codex produced proposal revision 1,
-including Opus implementation, Codex review and delegated CSV QA, two slots
-and human browser acceptance before delivery to `waywr-work`. The TUI was
-detached at the plan review. Resume after the operator's scope decision.
-See the [trial procedure](agents/release-acceptance.md).
+view modes and the delivery bell. The operator approved Workboard v1.
+Opus submitted the foundation and Codex requested a repair before integration.
+The repair cannot start from the submitted commit. Preserve the live worktrees
+and reproduce that scheduling gap in isolation before changing the service.
+See the [trial checkpoint](reports/workboard-review-repair.md) and
+[trial procedure](agents/release-acceptance.md).
 F9 sign-in recovery still needs ordinary verification when credentials are needed.

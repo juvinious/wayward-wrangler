@@ -1,0 +1,26 @@
+# Workboard trial — repair before integration
+
+Waywr build `8229e93`, Workboard baseline `955db0c`, proposal revision 1.
+The operator approved the proposal. Codex coordinated and Opus submitted
+`workboard-foundation` at `f57a43c`. Codex identified a case where invalid
+input could be accepted and dispatched a separate Codex review of that commit.
+
+The coordinator’s decision at sequence 24 requested a service-owned repair
+checkout at the submitted revision. A dependency-free implementation assignment
+had encountered overlapping write ownership. A repair with the foundation as
+its start dependency was recorded, but the foundation was still submitted.
+The repair had neither a checkout nor a base commit. Integration, `waywr-work`
+and `main` all remained at the baseline. No browser candidate or CSV QA result
+had been produced.
+
+In the service, `start_dependencies_ready` admits review and QA on submitted
+targets. An implementation assignment with the same dependency waits for a
+later status. The coordinator could express its desired repair in prose but
+could not start it on the reviewed commit through that path.
+
+The regression to reproduce is a submitted change requiring rework on a path
+owned by its original assignment. The repair should start from that exact
+submission once its writer is settled, preserve the original review evidence,
+and return a new submission for review. Check that a stale revision or an
+unsettled writer prevents dispatch and that the delivery branch advances only
+after the repaired result passes the ordinary gates.
