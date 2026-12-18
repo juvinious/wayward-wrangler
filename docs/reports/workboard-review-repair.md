@@ -65,3 +65,7 @@ walkthrough and confirmed it worked. Waywr recorded candidate acceptance for
 `b3a77279` and reported local delivery to that branch. The operator also
 reported that the typed acceptance appeared only inside a service activity
 entry. That finding led to the chat transcript change.
+
+After the transcript fix, the operator confirmed acceptance, verified delivery
+on `waywr-work`, and used `/deliverable` to merge the reviewed work into the
+local `main` branch.
