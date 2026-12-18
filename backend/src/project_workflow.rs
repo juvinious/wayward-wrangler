@@ -69,7 +69,7 @@ pub fn exclude_state(project: &Path) -> Result<(), String> {
     }
     write_bytes(&path, value.as_bytes(), false)
 }
-fn origin_default(project: &Path) -> Option<String> {
+pub(crate) fn origin_default(project: &Path) -> Option<String> {
     git(project, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
         .ok()?.strip_prefix("origin/").map(str::to_owned)
 }

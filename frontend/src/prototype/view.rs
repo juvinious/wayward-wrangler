@@ -274,6 +274,7 @@ pub struct App {
     history_reply:Option<Value>,
     inbox_selection: Option<RequestKey>,
     inbox_reply_pending: std::collections::BTreeMap<String, String>,
+    seen_branch_review: Option<Value>,
     inbox_inline: bool,
     inbox_details: bool,
     question_from_inbox: bool,
@@ -367,6 +368,7 @@ impl App {
             history_reply:None,
             inbox_selection: None,
             inbox_reply_pending: Default::default(),
+            seen_branch_review: None,
             inbox_inline: false,
             inbox_details: false,
             question_from_inbox: false,
@@ -597,6 +599,7 @@ impl App {
             "providers.policy_amended"=>("Waywr","Provider policy amended · Scope approval and existing work preserved.".into()),
             "providers.task_override"=>("Waywr",format!("Task profile override saved · {} · Unreserved attempts only.",body["title"].as_str().unwrap_or("task"))),
             "development.candidate_ready"=>("Waywr",Self::candidate_text(body)),
+            "development.candidate_on_branch"=>("Waywr",format!("Ready to review on {} · commit {}. Acceptance is still pending.",body["branch"].as_str().unwrap_or("?"),body["commit"].as_str().unwrap_or("?"))),
             "development.candidate_feedback"=>("Waywr",format!("Candidate {} · {}\n{}",body["action"],body["commit"],body["text"])),
             "development.recovery"|"development.recovery_resolved"|"development.reassessment"=>("Waywr",waywr_backend::development_recovery::presentation(&body["recovery"])),
             "development.qa_started"=>("Waywr",format!("Tester selecting checks · {}",body["title"].as_str().unwrap_or("Verification"))),
@@ -3063,6 +3066,7 @@ impl App {
             return;
         }
         self.offer_plan_review();
+        self.offer_branch_review();
         let (fg, bg, accent, attention) = self.colors();
         let base = Style::default().fg(fg).bg(bg);
         frame.render_widget(Block::default().style(base), screen);
@@ -3082,6 +3086,7 @@ impl App {
         let pending_count = pending.len();
         let delivery_banner = pending.first().is_some_and(|a| a.key.0 == RequestKind::DeliveryFiles);
         let recheck_banner = pending.first().is_some_and(|a| a.key.0 == RequestKind::Recheck);
+        let branch_review_banner = pending_count == 1 && pending[0].key.0 == RequestKind::BranchReview;
         let direct_reply = pending_count == 1 && pending.first().is_some_and(|a|
             matches!(a.key.0, RequestKind::Reply | RequestKind::Question | RequestKind::Confirmation));
         let question_preview = pending.first().filter(|a| a.shows_attention_banner())
@@ -3232,6 +3237,7 @@ impl App {
                 "Make it available, then press F9 → Run checks again"
             } else if delivery_banner {
                 "F9  File instructions · Waywr rechecks automatically"
+            } else if branch_review_banner { "Shift+← review options · F9  Open inbox"
             } else if direct_reply { "Shift+← reply here · F9  Open inbox" }
             else if pending_count > 1 { "Shift+← or F9  Open inbox" }
             else if self.focus == Focus::Activity { "Enter  Open inbox" } else { "F9  Open inbox" };
@@ -3483,7 +3489,7 @@ impl App {
             self.render_menu(frame, editor_rect, base, accent);
         }
         if self.modal != Modal::None {
-            let anchor = (self.inbox_inline && matches!(self.modal, Modal::InboxReply|Modal::Question)).then(||
+            let anchor = (self.inbox_inline && matches!(self.modal, Modal::InboxReply|Modal::Question|Modal::Actions)).then(||
                 Rect::new(0, separator_y, screen.width, screen.height.saturating_sub(separator_y)));
             self.render_modal(frame, screen, base, accent, anchor);
         }
@@ -5767,6 +5773,34 @@ mod tests {
         assert_eq!(app.modal,Modal::Actions);
         assert!(app.modal_body().0.contains("(2)"));
         assert!(app.take_intent().is_none());
+    }
+    #[test]
+    fn candidate_inbox_can_place_the_presented_commit_on_the_working_branch() {
+        let mut app = continuous_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = json!({"version":1,"requests":[{"subject_id":"discussion","task_id":"t-scope"}]});
+        chat["development"] = json!({"workflows":[{"work_id":"t-scope","main_branch":"review-work","head":"abc",
+            "policy":{"project_workflow":{"target":"review-work","completion":"checked-local","human_validation":true}},
+            "candidate":{"candidate_id":"c1","commit":"abc","state":"validating","presented":true}}]});
+        chat["development"]["workflows"][0]["branch_review"] = json!({"state":"offered","branch":"review-work","action":{
+            "work_id":"t-scope","candidate_id":"c1","commit":"abc","branch":"review-work","expected_head":"base"}});
+        let mut terminal = Terminal::new(TestBackend::new(90,30)).unwrap();
+        terminal.draw(|f|app.render(f,Duration::ZERO)).unwrap();
+        assert_eq!(app.modal, Modal::Actions, "Offer recovery on attach without waiting for particular chat wording");
+        assert!(app.modal_body().1.contains("review-work"));
+        assert!(app.inbox_controls().contains("Enter place"));
+        app.input(key(KeyCode::Esc));
+        terminal.draw(|f|app.render(f,Duration::ZERO)).unwrap();
+        assert_eq!(app.modal, Modal::None, "Dismissing the prompt should leave chat usable");
+        app.input(Event::Paste("unfinished discussion".into()));
+        app.input(Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT)));
+        assert!(app.inbox_controls().contains("Enter place"));
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(msg))=app.take_intent() else { panic!("Expected working branch action") };
+        assert_eq!(msg["action"],"candidate.review_on_branch");
+        assert_eq!(msg["payload"]["branch"],"review-work");
+        assert_eq!(msg["payload"]["commit"],"abc");
     }
     #[test]
     fn actions_lists_outstanding_items_for_the_current_request() {

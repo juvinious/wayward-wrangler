@@ -565,18 +565,20 @@ impl Session {
     }
     pub fn development_snapshot(&self) -> Result<Value, String> {
         let requests = request_history::requests(self)?;
+        let setup = crate::project_workflow::snapshot(self)?;
         let all_units=self.development_records("unit")?;
         let project = |kind| -> Result<Vec<Value>, String> {
             let all=self.development_records(kind)?;
             all.iter().map(|record|{
                 let mut display=development_display_record(kind,record)?;
+                if kind == "workflow" && let Some(review) = crate::candidate::branch_review(record, &setup) { display["branch_review"] = review; }
                 if kind=="workflow"{display["integration_checkout"]=integration_checkout(self,record);let active=recovery::active_recovery(record,&all_units);if active.is_object(){display["recovery"]=active;}}
                 if kind=="unit"&&record["role"]=="review"{display["review_disposition"]=json!({"native_requires_changes":record["native_review"]["requires_changes"],"effective_requires_changes":crate::review_findings::effective_requires_changes(record,&all),"native_result_sha256":record["native_review_sha256"],"original_results":"retained immutable operation results"});}
                 Ok(display)
             }).collect()
         };
         Ok(
-            json!({"schema_version":1,"workflows":project("workflow")?,"local_deliveries":project("local_delivery")?,"units":project("unit")?,"effects":project("effect")?,"candidates":project("candidate")?,"cleanup":project("cleanup")?,"notifications":project("notification")?,"requests":requests,"context_diagnostics":crate::development_context::diagnostics(self)?,"history_root":crate::project_layout::history_root(&self.project,&self.workflow.state),"project_setup":crate::project_workflow::snapshot(self)?,"providers":if crate::provider_selection::enabled(self){crate::provider_selection::snapshot(self)?}else{Value::Null},"projection":"Display metadata only; full immutable evidence remains in development_records and operation files. Refreshed every scheduler tick"}),
+            json!({"schema_version":1,"workflows":project("workflow")?,"local_deliveries":project("local_delivery")?,"units":project("unit")?,"effects":project("effect")?,"candidates":project("candidate")?,"cleanup":project("cleanup")?,"notifications":project("notification")?,"requests":requests,"context_diagnostics":crate::development_context::diagnostics(self)?,"history_root":crate::project_layout::history_root(&self.project,&self.workflow.state),"project_setup":setup,"providers":if crate::provider_selection::enabled(self){crate::provider_selection::snapshot(self)?}else{Value::Null},"projection":"Display metadata only; full immutable evidence remains in development_records and operation files. Refreshed every scheduler tick"}),
         )
     }
     pub fn development_say(&self, work: &Value, text: &str) -> Result<(), String> {
@@ -2944,6 +2946,9 @@ hash(&json!([
         let tree = if promote {target_owner.clone().unwrap_or(s.project.clone())} else {PathBuf::from(strv(w,"integration_worktree")?)};
         let expected = strv(e, "expected_head")?.to_owned();
         let submitted = strv(e, "submitted_commit")?.to_owned();
+        if promote && (w["checks"]["commit"] != submitted || w["checks"]["result"]["passed"] != true) {
+            return Err("Working branch advancement lacks the checked revision".into());
+        }
         let head = if ordinary_target{crate::project_workflow::ref_head(&s.project,strv(w,"main_branch")?)?}else{git(&tree,&["rev-parse","HEAD"])?};
         let branch = if promote {
             strv(w, "main_branch")?
@@ -2965,7 +2970,7 @@ hash(&json!([
             recovery::retain_contract(s)?;
             return s.development_save("workflow",&key,w,"development.recovery");
         }
-        if head != expected {
+        if head != expected || (promote && head == submitted) {
             let applied = if promote {
                 head == submitted
             } else {
@@ -2996,10 +3001,6 @@ hash(&json!([
                     true,
                 )?;
                 if promote {
-                    if w["checks"]["commit"] != submitted || w["checks"]["result"]["passed"] != true
-                    {
-                        return Err("Main advancement lacks exact checked revision".into());
-                    }
                     if ordinary_target{crate::project_workflow::advance_target(&s.project,&branch,&expected,&submitted)?;}else{git(&tree, &["merge", "--ff-only", &submitted])?;}
                 } else {
                     if e["kind"]!="target-merge"{git(
@@ -5536,6 +5537,61 @@ mod convergence_tests {
 
 #[cfg(test)] mod ordinary_candidate_tests {
  use super::*;
+    #[test]
+    fn resumed_candidate_offers_working_branch_review_without_accepting_it() {
+        let (_dir, service, mut w) = super::coordinator_recovery_tests::fixture();
+        let s = &service.session;
+        let base = git(&s.project, &["rev-parse","HEAD"]).unwrap();
+        let primary = git(&s.project, &["branch","--show-current"]).unwrap();
+        let branch = "review-work";
+        git(&s.project, &["branch",branch,&base]).unwrap();
+        let checked = super::tests::commit_files(Path::new(w["integration_worktree"].as_str().unwrap()), &[("app.txt","review me")]);
+        w["head"] = json!(checked);
+        w["target_base_commit"] = json!(base);
+        w["main_branch"] = json!(branch);
+        w["policy"]["project_workflow"] = json!({"target":branch,"completion":"checked-local","human_validation":true});
+        w["checks"] = json!({"commit":checked,"result":{"passed":true,"checks":[{"success":true}]}});
+        w["obligations"] = json!([{"name":"policy:human-validation","status":"open"}]);
+        let delivery = json!({"environment":"Local","prerequisites":[],"build":[],"run":[],"inspect":[],"expected":[],"shutdown":[],"notes":[]});
+        let card = crate::candidate::prepare(s,&mut w,&delivery,"checked").unwrap().unwrap();
+        w["candidate"]["presented"] = json!(true);
+        let work = strv(&w,"work_id").unwrap();
+        let id = strv(&card,"candidate_id").unwrap();
+        s.workflow.connection().unwrap().execute("UPDATE development_records SET record_json=?1 WHERE kind='workflow' AND id=?2",params![w.to_string(),work]).unwrap();
+        s.development_save("candidate",id,&card,"fixture").unwrap();
+        let snapshot = s.development_snapshot().unwrap();
+        let offer = &snapshot["workflows"].as_array().unwrap().iter().find(|w| w["work_id"] == work).unwrap()["branch_review"];
+        assert_eq!(offer["state"],"offered","A resumed service should discover the pending branch transition");
+        let command = json!({"command_id":"review-working","action":"candidate.review_on_branch","payload":offer["action"]});
+        assert_eq!(crate::project_workflow::ref_head(&s.project,branch).unwrap(),base);
+        git(&s.project, &["update-ref", "-d", &format!("refs/heads/{branch}"), &base]).unwrap();
+        let missing = s.development_snapshot().unwrap();
+        let review = &missing["workflows"].as_array().unwrap().iter().find(|w| w["work_id"] == work).unwrap()["branch_review"];
+        assert_eq!(review["state"], "unavailable");
+        assert!(review["reason"].as_str().unwrap().contains(branch));
+        assert!(review["action"].is_null());
+        git(&s.project, &["branch", branch, &base]).unwrap();
+        for (field, value) in [("branch",primary.as_str()),("commit",base.as_str()),("expected_head",checked.as_str())] {
+            let mut stale = command.clone();
+            stale["command_id"] = json!(format!("wrong-{field}"));
+            stale["payload"][field] = json!(value);
+            assert!(crate::candidate::command(s,&stale).is_err());
+            assert_eq!(crate::project_workflow::ref_head(&s.project,branch).unwrap(),base);
+        }
+        let result = crate::candidate::command(s,&command).unwrap();
+        assert_eq!(result, crate::candidate::command(s,&command).unwrap());
+        let reopened = s.development_snapshot().unwrap();
+        let offer = &reopened["workflows"].as_array().unwrap().iter().find(|w| w["work_id"] == work).unwrap()["branch_review"];
+        assert_eq!(offer["state"],"available");
+        assert!(offer["action"].is_null());
+        assert_eq!(crate::project_workflow::ref_head(&s.project,branch).unwrap(),checked);
+        assert_eq!(crate::project_workflow::ref_head(&s.project,&primary).unwrap(),base);
+        let saved = s.development_record("workflow",work).unwrap().unwrap();
+        assert!(!crate::candidate::accepted(&saved));
+        assert_eq!(saved["obligations"][0]["status"],"open");
+        assert_eq!(saved["target_base_commit"],checked);
+        assert!(saved["delivery"].is_null());
+    }
     #[test]
     fn ordinary_delivery_waits_for_a_collision_then_preserves_unrelated_files() {
         let (_root, service, mut work) = super::coordinator_recovery_tests::fixture();

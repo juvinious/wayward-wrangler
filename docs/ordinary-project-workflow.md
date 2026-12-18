@@ -110,6 +110,15 @@ A saved candidate binds scope/generation, commit, reviews, checks and obligation
 Its conversation card is marked presented only after it is visible. Inspect retains
 full details; conversation shows a concise selection.
 
+If an older request is still waiting for review after an update, open Waywr in
+the project as usual. It checks the saved commit against the working branch.
+If the commit is already there, review it in your normal checkout. If the
+branch is still at the approved starting point, **Review on working branch**
+offers to place the checked commit there. Press Enter to proceed or Esc to
+decide later. F9 reopens the request. Any required human review stays pending,
+and promotion to the configured target is a separate decision. If the working
+branch moved or is missing, the inbox explains how to review the saved candidate.
+
 After required validation is selected, the service persists a handoff, verifies a
 clean exact governing checkout and detaches it, freeing the branch for ordinary
 `git switch`. Say `check out candidate` to switch a clean registered primary

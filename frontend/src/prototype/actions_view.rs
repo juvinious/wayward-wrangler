@@ -13,6 +13,7 @@ enum RequestKind {
     Plan,
     Provider,
     Candidate,
+    BranchReview,
 }
 
 impl RequestKind {
@@ -40,7 +41,7 @@ impl PendingAction<'_> {
             RequestKind::SignIn | RequestKind::DeliveryFiles | RequestKind::Recheck | RequestKind::Retry | RequestKind::Confirmation | RequestKind::Reply
                 | RequestKind::Question
                 | RequestKind::Provider
-                | RequestKind::Candidate
+                | RequestKind::Candidate | RequestKind::BranchReview
         )
     }
 }
@@ -180,16 +181,25 @@ impl App {
             && work["candidate"]["validation"]["accepted"] != true
             && !matches!(work["status"].as_str(), Some("delivered" | "cancelled"))
         {
-            actions.push(PendingAction {
-                key: RequestKey(
-                    RequestKind::Candidate,
-                    work["candidate"]["candidate_id"].clone(),
-                ),
-                title: "Review the finished work",
-                description: "Check the finished work and report the result.",
-                reason: None,
-                instruction: "Follow the candidate instructions in chat and report the result.",
-            });
+            let review = &work["branch_review"];
+            if review["state"] == "offered" && review["action"].is_object() {
+                actions.push(PendingAction {
+                    key: RequestKey(RequestKind::BranchReview, review["action"].clone()),
+                    title: "Review on working branch",
+                    description: review["branch"].as_str().unwrap_or(""),
+                    reason: None,
+                    instruction: "You can review it in your normal checkout. Acceptance stays open.",
+                });
+            } else {
+                let available = review["state"] == "available";
+                actions.push(PendingAction {
+                    key: RequestKey(RequestKind::Candidate, work["candidate"]["candidate_id"].clone()),
+                    title: if available { "Ready to review on working branch" } else { "Review the finished work" },
+                    description: if available { review["branch"].as_str().unwrap_or("") } else { review["reason"].as_str().unwrap_or("Check the finished work and report the result.") },
+                    reason: None,
+                    instruction: "Review the candidate and report the result.",
+                });
+            }
         }
         actions
     }
@@ -215,6 +225,8 @@ impl App {
                 );
             };
             let mut body = match a.key.0 {
+                RequestKind::BranchReview => format!("Place the checked commit {} on {} for review?",
+                    a.key.1["commit"].as_str().unwrap_or("").chars().take(12).collect::<String>(), a.description),
                 RequestKind::Provider => Self::provider_grant_text(
                     &self.coordination_request().unwrap()["provider_grant"],
                 ),
@@ -228,6 +240,16 @@ impl App {
                 RequestKind::Plan => Self::proposal_card_text(self.coordination_card().unwrap()),
                 _ => a.description.into(),
             };
+            if a.key.0 == RequestKind::Candidate {
+                if let Some(review) = self.development_view()["workflows"].as_array().into_iter().flatten()
+                    .find(|w| w["candidate"]["candidate_id"] == a.key.1).map(|w| &w["branch_review"]) {
+                    if review["state"] == "available" && let Some(branch) = review["branch"].as_str() {
+                        body = format!("Review this commit on {branch} in your normal project checkout.\n\n{body}");
+                    } else if let Some(reason) = review["reason"].as_str() {
+                        body = format!("{reason}\n\n{body}");
+                    }
+                }
+            }
             if let Some(reason) = a.reason.filter(|r| !r.is_empty() && *r != a.description) {
                 body.push_str("\n\n");
                 body.push_str(reason);
@@ -267,6 +289,7 @@ impl App {
             (RequestKind::Retry, false) => "↑/↓ select · Enter retry · D details · Esc close",
             (RequestKind::Retry, true) => "Enter retry · Esc inbox",
             (_, false) => "↑/↓ select · Enter open · D details · Esc close",
+            (RequestKind::BranchReview, true) => "Enter place on working branch · Esc later",
             (RequestKind::DeliveryFiles, true) => "↑/↓ scroll · Esc inbox",
             (RequestKind::SignIn, true) => "Enter sign in · Esc inbox",
             (RequestKind::AuthRetry | RequestKind::AuthFallback, true) => "Enter continue · Esc inbox",
@@ -356,11 +379,30 @@ impl App {
         self.pending_actions().into_iter().find(|a| Some(&a.key) == self.inbox_selection.as_ref())
     }
 
+    fn offer_branch_review(&mut self) {
+        if self.modal != Modal::None || self.focus != Focus::Composer || !self.composer.text().is_empty()
+            || self.menu || self.journal.scroll_back != 0 || self.journal.connection != "connected" { return; }
+        let Some(key) = self.single_branch_review() else { return; };
+        if self.seen_branch_review.as_ref() == Some(&key.1) { return; }
+        self.seen_branch_review = Some(key.1.clone());
+        self.open(Modal::Actions);
+        self.inbox_inline = true;
+        self.inbox_details = true;
+    }
+
+    fn single_branch_review(&self) -> Option<RequestKey> {
+        let actions = self.pending_actions();
+        match actions.as_slice() {
+            [action] if action.key.0 == RequestKind::BranchReview => Some(action.key.clone()),
+            _ => None,
+        }
+    }
+
     fn open_notification(&mut self) -> bool {
         let actions = self.pending_actions();
         if actions.is_empty() { return false; }
         let direct = actions.len() == 1 && matches!(actions[0].key.0,
-            RequestKind::Reply | RequestKind::Question | RequestKind::Confirmation);
+            RequestKind::Reply | RequestKind::Question | RequestKind::Confirmation | RequestKind::BranchReview);
         self.open(Modal::Actions);
         if direct {
             self.inbox_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE));
@@ -474,6 +516,10 @@ impl App {
             }
         }
         match key.code {
+            KeyCode::Esc if self.inbox_inline => {
+                self.inbox_inline = false;
+                self.modal = Modal::None;
+            }
             KeyCode::Esc if self.inbox_details => self.inbox_details = false,
             KeyCode::Esc => self.modal = Modal::None,
             KeyCode::Char('d' | 'D') if selected.is_some() => {
@@ -482,7 +528,15 @@ impl App {
             KeyCode::Enter if key.kind == KeyEventKind::Press => {
                 let Some(i) = selected else { return };
                 let key = actions[i].key.clone();
+                if key.0 == RequestKind::BranchReview { self.seen_branch_review = Some(key.1.clone()); }
                 match key.0 {
+                    RequestKind::BranchReview if !self.inbox_details => self.inbox_details = true,
+                    RequestKind::BranchReview => {
+                        if self.journal.connection != "connected" { return; }
+                        self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"candidate.review_on_branch","payload":key.1})));
+                        self.modal = Modal::None;
+                        self.inbox_inline = false;
+                    }
                     RequestKind::DeliveryFiles => self.inbox_details = true,
                     RequestKind::SignIn => {
                         let provider=key.1["provider"].as_str().unwrap_or("");

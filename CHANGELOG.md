@@ -5,6 +5,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 ## [Unreleased]
 
 - Configure a working branch for checked local deliveries and a separate target for confirmed merges. Review finished work from the working branch.
+- Reopening an older request awaiting acceptance offers to place its checked commit on the working branch for review. Waywr recognizes a commit already there and explains when the branch has moved.
 
 - New coordinator questions ring the terminal bell. Shift+← opens an answer in chat or the inbox for multiple requests. Saved workflow questions offer Go ahead, Decline and Custom reply. A proposed change offers Approve.
 
