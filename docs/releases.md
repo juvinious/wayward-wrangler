@@ -19,13 +19,13 @@ These are examples, not published releases. Non-preview 0.x releases remain
 experimental; the release channel does not change the application's readiness.
 Versions follow [Semantic Versioning](https://semver.org/).
 
-## First-release readiness
+## Release readiness
 
-Exercise a real project through proposal, delegation and delivery. The operator
-confirmed that QuickCalc completed this journey. Verify source installation,
-packaged installation and upgrades through the installed launcher before merging
-the distribution changes. The larger [Workboard trial](../examples/release-acceptance-brief.md)
-is a follow-up for coordination and browser validation.
+Exercise workflow changes through a real project. QuickCalc covered the first
+release. Workboard exercised full-stack implementation, recovery, delegated QA,
+browser review, and promotion to local `main`. For an upgrade, also verify that
+the installed launcher reopens an existing project with its history, profiles,
+and branch settings. [Workboard trial](reports/workboard-review-repair.md)
 
 ## Prepare the release commit
 

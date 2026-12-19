@@ -1,10 +1,9 @@
 # Waywr handoff
 
-The operator verified the Workboard editor handbook and confirmed delivery
-from `waywr-work` into `main`. The handbook trial is complete.
-[Workboard trial](reports/workboard-review-repair.md)
+Workboard and the editor handbook reached local `main` after operator verification.
+The work branch prepares `v0.2.0`.
+Package the release commit and verify the installed `v0.1.0` launcher upgrades
+an isolated project and reopens its history, profiles, and branch settings.
+Remote review, merge and tag publication belong to the maintainer.
 
-Isolated tests cover attaching a project file to a reply and retrieving QA
-output when a walkthrough is partially blocked. The operator confirmed the
-delivery outcome without specifying how the CSV was shared.
-[Reply controls](tui-controls.md) · [QA and delivery](ordinary-project-workflow.md#setup-and-baseline)
+[Release guide](releases.md) · [Workboard trial](reports/workboard-review-repair.md)

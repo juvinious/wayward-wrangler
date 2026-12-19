@@ -44,8 +44,8 @@ and F6 shows reserved assignment models.
 
 The operator verified revision, approval, delegation, detach, reopen and final
 delivery on a live follow-up, and checked Simple, Advanced and `/status`.
-The [larger application trial](../roadmap.md#coordination-through-a-substantial-application)
-follows separately. Its live provider run needs operator authorization.
+The subsequent [Workboard trial](../reports/workboard-review-repair.md) reached
+local `main` after operator verification of the application and its editor handbook.
 
 ## Coordinator continuity and delegated QA
 

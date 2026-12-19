@@ -1,8 +1,9 @@
 # Significant real-workflow acceptance
 
-The [Workboard brief](../../examples/release-acceptance-brief.md) is the next
-ordinary coordination trial after the calculator delivery. It includes a
-delegated QA assignment and human browser review.
+The [Workboard brief](../../examples/release-acceptance-brief.md) exercised
+delegated QA and human browser review after the calculator delivery.
+The [trial record](../reports/workboard-review-repair.md) covers the repaired
+assignments, operator verification, and local promotion to `main`.
 
 ## QuickCalc live result
 
@@ -13,16 +14,10 @@ and Xvfb on the host. The operator identified system dependencies as the only
 execution blocker and reported friction finding model selection, approvals and
 the pending question.
 
-This satisfies the operator’s small-project coordination trial. The proposed
-Workboard run adds full-stack delivery and browser acceptance. The later F9
-pending-actions flow has isolated TUI coverage and awaits feedback in ordinary use.
-
-## Slice
+## Acceptance criteria for a future run
 
 - **Outcome:** Waywr delivers a working, nontrivial full-stack application through
   its ordinary user entry point and local completion flow.
-- **Present gap:** the remaining proposed coverage is delivery of a substantial
-  web application, including browser inspection of the checked candidate.
 - **Acceptance:** an actual coordinator proposes, the human approves the presented
   scope/policy, real workers implement, exact reviews/checks run, and Waywr delivers
   to the working branch. The human verifies the delivered app there.
