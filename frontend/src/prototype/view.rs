@@ -274,6 +274,8 @@ pub struct App {
     history_reply:Option<Value>,
     inbox_selection: Option<RequestKey>,
     inbox_reply_pending: std::collections::BTreeMap<String, String>,
+    pub reply_project: Option<std::fs::File>,
+    reply_file_path: Option<Composer>,
     seen_branch_review: Option<Value>,
     inbox_inline: bool,
     inbox_details: bool,
@@ -368,6 +370,8 @@ impl App {
             history_reply:None,
             inbox_selection: None,
             inbox_reply_pending: Default::default(),
+            reply_project: None,
+            reply_file_path: None,
             seen_branch_review: None,
             inbox_inline: false,
             inbox_details: false,
@@ -3843,6 +3847,7 @@ impl App {
         if self.modal == Modal::Deliverable {return self.deliverable_body();}
         if self.modal == Modal::Actions {return self.actions_body();}
         if self.modal == Modal::InboxReply {
+            if self.reply_file_path.is_some() {return ("Attach project file".into(),String::new());}
             let prompt = self.selected_inbox_request().map_or("This question changed. Return to the inbox to review it.", |a| a.description);
             return ("Reply to coordinator".into(), prompt.into());
         }
@@ -4150,6 +4155,9 @@ impl App {
                 .highlight_style(base.fg(accent).add_modifier(Modifier::REVERSED)), content, &mut state);
         }else if self.modal==Modal::Deliverable && self.delivery_draft.as_ref().is_some_and(|d|matches!(d.step, DeliveryStep::Title|DeliveryStep::Body)){
             self.scope_editor.area.set_style(base);frame.render_widget(&self.scope_editor.area,content);
+        }else if self.modal == Modal::InboxReply && let Some(path) = self.reply_file_path.as_mut() {
+            path.area.set_style(base);
+            frame.render_widget(&path.area,content);
         }else if self.modal==Modal::InboxReply {
             frame.render_widget(paragraph.scroll((self.modal_scroll,0)),Rect::new(content.x,content.y,content.width,prompt_h));
             if let Some(request) = self.selected_inbox_request() {
@@ -4175,6 +4183,8 @@ impl App {
             if self.inbox_selection.as_ref().is_some_and(|k|self.inbox_reply_pending.values().any(|slot|*slot==Self::inbox_reply_slot(&k.1))) { "Sending reply… · Esc back" }
             else if self.selected_inbox_request().is_none() { "Question changed · Esc back" }
             else if self.journal.connection != "connected" { "Reconnecting · draft saved · Esc back" }
+            else if self.reply_file_path.is_some() { "Enter attach to draft · Esc back" }
+            else if self.reply_project.is_some() { "Tab choose · Ctrl-O attach file · Enter send · Esc back" }
             else { "Tab choose · Enter send · Type a custom reply · Esc back" }.into()
         } else if self.modal == Modal::Question && self.question_from_inbox {
             let back = if self.inbox_inline { "Esc chat" } else { "Esc inbox" };
@@ -5824,6 +5834,40 @@ mod tests {
         }
     }
     #[test]
+    fn coordinator_reply_attaches_a_project_export_before_sending() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("result.csv");
+        let csv = "id,title\r\n1,éclair\r\n";
+        for inline in [true, false] {
+            std::fs::write(&path, csv).unwrap();
+            let mut app = continuous_app();
+            app.reply_project = Some(std::fs::File::open(root.path()).unwrap());
+            let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+            chat["coordination"] = json!({"version":1,"requests":[{"subject_id":"discussion","task_id":"t-scope"}]});
+            chat["development"] = json!({"workflows":[{"work_id":"t-scope","status":"attention",
+                "revision":4,"question":{"prompt":"What did you observe?","source_operation":"prior-turn"}}]});
+            if inline {
+                app.input(Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT)));
+            } else {
+                app.input(key(KeyCode::F(9)));
+                app.input(key(KeyCode::Enter));
+            }
+            app.input(Event::Paste("Tested the export.".into()));
+            app.input(Event::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
+            app.input(Event::Paste("./result.csv".into()));
+            app.input(key(KeyCode::Enter));
+            assert!(app.take_intent().is_none(), "Choosing a file must leave the reply open");
+            assert!(app.notice.contains("Attached ./result.csv"));
+            std::fs::remove_file(&path).unwrap();
+            app.input(key(KeyCode::Enter));
+            let Some(LiveIntent::Dialogue(response)) = app.take_intent() else {panic!("Missing reply")};
+            let text = response["payload"]["text"].as_str().unwrap();
+            assert!(text.starts_with("Tested the export."));
+            assert!(text.contains("result.csv"));
+            assert!(text.contains(csv), "Reply must contain the captured export, including line endings");
+        }
+    }
+    #[test]
     fn shift_left_answers_the_notification_in_chat_or_opens_the_request_list() {
         let mut app = continuous_app();
         let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
@@ -6706,7 +6750,7 @@ mod tests {
         app.apply_event(&json!({"seq":102,"type":"development.combined_checks","body":{"checks":{"result":{"passed":false}}}}));
         assert!(app.journal.messages.last().unwrap().text.contains("checks failed"));
         app.apply_event(&json!({"seq":103,"type":"development.delivered","body":{"main_branch":"release"}}));
-        assert!(app.journal.messages.last().unwrap().text.contains("target release advanced"));
+        assert!(app.journal.messages.last().unwrap().text.contains("Review the result on release"));
         let count=app.journal.messages.len();app.apply_event(&json!({"seq":103,"type":"development.delivered","body":{}}));assert_eq!(app.journal.messages.len(),count);
     }
 

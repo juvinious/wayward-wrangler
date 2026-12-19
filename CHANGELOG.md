@@ -4,6 +4,9 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- QA runs available checks and shares their output with the coordinator even when another step is blocked.
+- Attach a project text file to a coordinator reply with Ctrl-O in chat or the inbox. Review the copy before sending.
+
 - Reopening after an update cleans up a verified helper left by an older failed worker so the updated service can take over. When an update must wait, the launcher shows the reason.
 
 - Checked local work is available on the configured working branch while QA or a human walkthrough is pending. The TUI shows the branch and commit to test.

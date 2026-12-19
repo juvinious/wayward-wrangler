@@ -80,6 +80,18 @@ fn add_meta(
     }
     entries.push(entry);
 }
+pub(crate) fn check_stream(s: &Session, check: &Value, stream: &str) -> Result<Option<Value>, String> {
+    let (Some(path), Some(expected)) = (check[stream].as_str(), check[format!("{stream}_sha256")].as_str()) else {
+        return Ok(None);
+    };
+    let path = crate::project_layout::references::evidence_file(s, path)?;
+    let meta = storage::freeze(s, fs::File::open(path).map_err(|e| e.to_string())?)?;
+    if meta["sha256"] != expected {
+        return Err("Check evidence hash changed".into());
+    }
+    Ok(Some(meta))
+}
+
 fn file_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
     fs::File::open(path)
@@ -305,6 +317,16 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
             u,
             json!({"unit_id":uid}),
         )?;
+        for (index, check) in u["qa_result"]["checks"].as_array().into_iter().flatten().enumerate() {
+            for stream in ["stdout", "stderr"] {
+                let meta = &check["output"][stream];
+                if meta.is_object() {
+                    add_meta(&mut entries, &format!("qa:{uid}:{index}:{stream}"), "check-output",
+                        "QA check output", meta.clone(), json!({"unit_id":uid,"commit":u["qa_result"]["checked_commit"],
+                            "criterion":check["criterion"],"stream":stream}));
+                }
+            }
+        }
         if let (Some(base), Some(head)) = (u["base_commit"].as_str(), u["result_commit"].as_str()) {
             let meta = git_snapshot(
                 s,
@@ -363,15 +385,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
             .enumerate()
         {
             for stream in ["stdout", "stderr"] {
-                if let (Some(path), Some(expected)) = (
-                    check[stream].as_str(),
-                    check[format!("{stream}_sha256")].as_str(),
-                ) {
-                    let path = crate::project_layout::references::evidence_file(s,path)?;
-                    let meta = storage::freeze(s, fs::File::open(path).map_err(|e|e.to_string())?)?;
-                    if meta["sha256"] != expected {
-                        return Err("Check evidence hash changed".into());
-                    }
+                if let Some(meta) = check_stream(s, check, stream)? {
                     add_meta(
                         &mut entries,
                         &format!("check:{i}:{stream}"),

@@ -315,6 +315,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
     let mut _guard=TerminalGuard::enter()?;
     let mut terminal=Terminal::new(CrosstermBackend::new(stdout()))?;
     let mut app=App::new_live(title,load_editor_draft(&draft_path)?);
+    app.reply_project = project.as_ref().map(fs::File::open).transpose()?;
     let input_history_path = draft_path.with_file_name("command-history.json");
     app.input_history = waywr::prototype::input_history::InputHistory::load(&input_history_path)?;
     app.apply_snapshot(&snapshot.body);

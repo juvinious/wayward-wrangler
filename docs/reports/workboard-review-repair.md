@@ -92,3 +92,10 @@ Workboard service still ran `cc0ca80`. The working branch still pointed to
 MainPID zero and matched its receipt's invocation and attempt directory. A
 separate systemd test reproduced that unit lifecycle and verified cleanup by
 the updated launcher. The live walkthrough was still pending at inspection.
+
+The handbook subsequently reached `waywr-work` at `54ed7e1`. The tester had
+reported a blocked browser walkthrough at `57afa63` without selecting a check.
+The passing combined checks on the integrated revision covered only part of
+the walkthrough. The operator later reported running the editor steps and
+referenced a local CSV in a workflow reply. The coordinator received the
+filename and asked for the contents.

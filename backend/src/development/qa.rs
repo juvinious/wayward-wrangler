@@ -1,8 +1,8 @@
 //! A tester selects checks. Only a settled local check operation supplies observations.
 use super::*;
 
-pub(super) const COORDINATION: &str = "Delegate QA when independent execution will help verify a named behavior. Give the qa assignment concrete acceptance criteria in instructions, no write paths, and zero review_targets for the current integration head or one implementation task name for its submitted commit. The tester selects executable checks or identifies a prerequisite. Read qa_result for the tested commit, criterion, command and observed outcome. Delegate repairs to implementation, then verify the repaired revision with a fresh QA assignment. Required combined delivery checks still apply.";
-pub(super) const INSTRUCTION: &str = "Select project checks for the assignment's acceptance criteria on checked_commit. Use the supplied candidate paths and approved recipes. Return checked_commit, checks (one criterion and argv per command), and needs. Choose a tracked shell or Python check script, a worktree executable, supported cargo command or approved recipe. If a prerequisite, a person, or a new test is needed before the criteria can be verified, describe what is needed and return empty checks. Waywr runs the commands and records the results.";
+pub(super) const COORDINATION: &str = "Delegate QA when independent execution will help verify a named behavior. Give the qa assignment concrete acceptance criteria in instructions, no write paths, and zero review_targets for the current integration head or one implementation task name for its submitted commit. The tester runs available checks and identifies remaining prerequisites. Read qa_result for the tested commit, criteria and observations; retrieve QA check-output evidence before asking the user for results. Arrange missing repeatable coverage through an in-scope implementation task or approved recipe, then delegate QA on the candidate. Ask the user only for outstanding human observations, unavailable access, a scope decision or final acceptance. Summarize the evidence with the candidate for approval. Delegate repairs to implementation, then verify the repaired revision with a fresh QA assignment. Required combined delivery checks still apply.";
+pub(super) const INSTRUCTION: &str = "Select project checks for the assignment's acceptance criteria on checked_commit. Use the supplied candidate paths and approved recipes. Return checked_commit, checks (one criterion and argv per command), and needs. Choose a tracked shell or Python check script, a worktree executable, supported cargo command or approved recipe. Return every relevant runnable check. In needs, name only the outstanding criteria and what would enable their verification. Leave checks empty only when none can run. For a walkthrough, select a browser check when available; an HTTP smoke check covers only the behaviors it exercises. Waywr runs the commands and records the results.";
 
 pub(super) fn schema() -> Value {
     obj(
@@ -33,7 +33,7 @@ pub(super) fn validate_plan(result: &Value, packet: &Value) -> Result<(), String
     let needs_input = !plan.needs.trim().is_empty();
     if plan.schema_version != 1
         || packet["checked_commit"] != plan.checked_commit
-        || plan.checks.is_empty() != needs_input
+        || (plan.checks.is_empty() && !needs_input)
         || plan.needs.len() > 2000
         || plan.checks.len() > 16
         || plan.checks.iter().any(|c| {
@@ -140,6 +140,7 @@ pub(super) fn adopt(
                 "worktree":tree,"qa_plan_operation":packet["operation_id"],
                 "output_operation":crate::project_layout::references::stored(&s.project,&dir),
                 "checks":checks.iter().map(|c| &c["argv"]).collect::<Vec<_>>(),
+                "needs":result["needs"],
                 "criteria":checks.iter().map(|c| &c["criterion"]).collect::<Vec<_>>()
             });
             for field in [
@@ -182,16 +183,28 @@ pub(super) fn adopt(
             {
                 return Err("QA observations do not match the selected checks".into());
             }
-            let observations = rows.iter().enumerate().map(|(i,row)| json!({
-                "criterion":packet["criteria"][i],"argv":row["argv"],"success":row["success"],
-                "exit_code":row["exit_code"],"missing_dependency":row["missing_dependency"],
-                "refused_before_execution":row["refused_before_execution"],"reason":row["reason"],"stderr":row["stderr"]
-            })).collect::<Vec<_>>();
+            let mut observations = Vec::with_capacity(rows.len());
+            for (i, row) in rows.iter().enumerate() {
+                let mut observation = json!({
+                    "criterion":packet["criteria"][i],"argv":row["argv"],"success":row["success"],
+                    "exit_code":row["exit_code"],"missing_dependency":row["missing_dependency"],
+                    "refused_before_execution":row["refused_before_execution"],"reason":row["reason"],"stderr":row["stderr"]
+                });
+                for stream in ["stdout", "stderr"] {
+                    if let Some(meta) = crate::development_context::check_stream(s, row, stream)? {
+                        observation["output"][stream] = meta;
+                    }
+                }
+                observations.push(observation);
+            }
             let passed = result["passed"] == true;
             let blocked = rows.iter().any(|row| {
                 row["missing_dependency"].is_object() || row["refused_before_execution"] == true
             });
-            let outcome = if passed {
+            let needs = packet["needs"].as_str().filter(|v| !v.trim().is_empty());
+            let outcome = if passed && needs.is_some() {
+                "blocked"
+            } else if passed {
                 "passed"
             } else if blocked {
                 "blocked"
@@ -200,7 +213,8 @@ pub(super) fn adopt(
             };
             u["qa_result"] = json!({"checked_commit":result["checked_commit"],"checks":observations,
                 "status":outcome, "operation_id":packet["operation_id"]});
-            u["status"] = json!(if passed { "verified" } else { "failed" });
+            if let Some(needs) = needs { u["qa_result"]["needs"] = json!(needs); }
+            u["status"] = json!(if outcome == "passed" { "verified" } else { "failed" });
             let generated = operation::result_path(directory)
                 .map_err(|e| e.detail)?
                 .with_file_name("generated-after.json");
@@ -304,9 +318,10 @@ pub(super) mod tests {
         s.workflow.connection().unwrap().execute("UPDATE session_metadata SET value=json_set(value,'$.phase','paused') WHERE name='lifecycle_v1'",[]).unwrap();
         let criterion = "Division by zero produces an error message";
         let mut base = strv(&work, "head").unwrap().to_owned();
-        let mut assignments = vec![];
+        let mut assignments: Vec<Value> = vec![];
         for (target, source, expected) in [
             ("initial", "def divide(a,b): return a/b", "failed"),
+            ("partial", "def divide(a,b): return a/b if b else 'division by zero' # needs UI check", "blocked"),
             (
                 "repair",
                 "def divide(a,b): return a/b if b else 'division by zero'",
@@ -322,7 +337,7 @@ pub(super) mod tests {
                     ("calc.py", source),
                     (
                         "test_calc.py",
-                        "from calc import divide\nassert divide(1,0) == 'division by zero'",
+                        "from calc import divide\nassert divide(1,0) == 'division by zero'\nprint('id,result\\n1,verified')",
                     ),
                 ],
                 json!([]),
@@ -339,6 +354,24 @@ pub(super) mod tests {
                     .unwrap();
             assert!(result_schema(&coordinator)["properties"]["tasks"]["items"]["properties"]["role"]["enum"]
                 .as_array().unwrap().contains(&json!("qa")));
+            if let Some(previous) = assignments.last() {
+                let (stream, expected_output) = if target == "partial" {
+                    ("stderr", "ZeroDivisionError")
+                } else {
+                    ("stdout", "id,result\n1,verified")
+                };
+                let entries = coordinator["evidence_index"]["entries"].as_array().unwrap();
+                let entry = entries.iter().find(|entry| {
+                    entry["kind"] == "check-output" && entry["unit_id"] == previous["unit_id"]
+                        && entry["stream"] == stream && entry["commit"] == previous["qa_result"]["checked_commit"]
+                }).expect("The coordinator should receive QA output for the assigned revision");
+                let request = crate::development_context::Request {
+                    evidence_id: strv(entry, "id").unwrap().into(),
+                    path: String::new(), cursor: String::new(),
+                };
+                let page = crate::development_context::page(s, &coordinator["evidence_index"], &request).unwrap();
+                assert!(strv(&page, "data").unwrap().contains(expected_output));
+            }
             if target == "repair" {
                 assert!(
                     coordinator["units"]
@@ -369,6 +402,7 @@ pub(super) mod tests {
             assert!(providers::packet_authorized(s, &work, &packet).unwrap());
             let mut plan = json!({"schema_version":1,"checked_commit":base,"checks":[
                 {"criterion":criterion,"argv":["python3","test_calc.py"]}],"needs":""});
+            if target == "partial" { plan["needs"] = json!("Browser preview required"); }
             plan["passed"] = json!(true);
             assert!(crate::output::validate(&plan, &packet).is_err());
             plan.as_object_mut().unwrap().remove("passed");
@@ -388,13 +422,19 @@ pub(super) mod tests {
             let check = &finished["qa_result"]["checks"][0];
             assert_eq!(check["criterion"], criterion);
             assert_eq!(check["argv"], json!(["python3", "test_calc.py"]));
-            assert_eq!(check["exit_code"], if expected == "passed" { 0 } else { 1 });
+            assert_eq!(check["exit_code"], if expected == "failed" { 1 } else { 0 });
+            if target == "partial" {
+                assert_eq!(finished["qa_result"]["needs"], "Browser preview required");
+                assert_ne!(finished["status"], "verified");
+            }
             assignments.push(finished);
         }
         let mut approval = work.clone();
-        approval["policy"]["request_roles"]["qa"] = assignments[1]["selection"].clone();
+        approval["policy"]["request_roles"]["qa"] = assignments[2]["selection"].clone();
         approval["head"] = json!(base);
         assert!(crate::request_routing::require_pinned_qa(&approval, &assignments).is_ok());
+        approval["head"] = assignments[1]["qa_result"]["checked_commit"].clone();
+        assert!(crate::request_routing::require_pinned_qa(&approval, &assignments).is_err());
         approval["head"] = assignments[0]["qa_result"]["checked_commit"].clone();
         assert!(crate::request_routing::require_pinned_qa(&approval, &assignments).is_err());
         assert!(work["checks"]["result"]["passed"].is_null());

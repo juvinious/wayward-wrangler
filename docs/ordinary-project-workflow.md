@@ -28,7 +28,13 @@ before advancing it. On a separate working branch such as `waywr-work`, the
 service fast-forwards the branch as soon as combined checks pass on the
 integration commit. **Ready to test on waywr-work** identifies the revision
 you can try in your project checkout. QA runs on its assigned revision.
-An open walkthrough or QA result can keep the request open for follow-up.
+QA runs the available project checks even when one walkthrough step lacks a
+prerequisite. F6 shows which criteria passed and which still need attention.
+The coordinator can read the captured QA command output for that commit.
+For repeatable gaps, the coordinator is instructed to arrange an in-scope
+check and delegate verification. A browser walkthrough needs an executable
+browser check or a person with access to the browser. An open walkthrough
+can keep the request open for follow-up.
 Confirm the merge to the target branch separately with `/deliverable`.
 
 A folder with uncommitted initial files uses a hashed file list. Approval of

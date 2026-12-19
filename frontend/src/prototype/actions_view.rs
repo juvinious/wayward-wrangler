@@ -427,6 +427,36 @@ impl App {
             }
             if matches!(k.code, KeyCode::PageUp | KeyCode::PageDown) { self.mark(); return; }
         }
+        if let Some(path) = self.reply_file_path.as_mut() {
+            match &event {
+                Event::Key(k) if k.kind == KeyEventKind::Release => return,
+                Event::Key(k) if k.code == KeyCode::Esc => {
+                    self.reply_file_path = None;
+                    self.notice.clear();
+                }
+                Event::Key(k) if k.code == KeyCode::Enter => {
+                    if k.kind != KeyEventKind::Press { return; }
+                    let name = path.text();
+                    let Some(root) = &self.reply_project else { return };
+                    match super::reply_file::append(root, &name, &self.scope_editor.text()) {
+                        Ok(text) => {
+                            let draft = Draft {text, ..self.scope_editor.snapshot()};
+                            self.scope_editor = Composer::from_draft(draft.clone());
+                            if let Some(key) = &self.inbox_selection {
+                                self.journal.drafts.insert(Self::inbox_reply_slot(&key.1), draft);
+                            }
+                            self.reply_file_path = None;
+                            self.modal_action = 2;
+                            self.notice = format!("Attached {name} · review your reply and press Enter to send");
+                        }
+                        Err(error) => self.notice = format!("Could not attach file: {error}"),
+                    }
+                }
+                _ => { if let EditResult::Refused(reason) = path.input(event) { self.notice = reason.into(); } }
+            }
+            self.mark();
+            return;
+        }
         if matches!(&event, Event::Key(k) if k.code == KeyCode::Esc && k.kind == KeyEventKind::Press) {
             self.modal = if self.inbox_inline { Modal::None } else { Modal::Actions };
             self.inbox_inline = false;
@@ -438,6 +468,14 @@ impl App {
         let slot = Self::inbox_reply_slot(&key.1);
         if self.inbox_reply_pending.values().any(|pending| pending == &slot) { return; }
         if let Event::Key(k) = &event && k.kind != KeyEventKind::Release {
+            if k.code == KeyCode::Char('o') && k.modifiers == KeyModifiers::CONTROL && self.reply_project.is_some() {
+                let mut path = Composer::default();
+                path.area.set_placeholder_text("Path relative to this project…");
+                self.reply_file_path = Some(path);
+                self.notice.clear();
+                self.mark();
+                return;
+            }
             let step = match k.code {
                 KeyCode::Tab => 1, KeyCode::BackTab => 2,
                 KeyCode::Right if self.modal_action != 2 || self.scope_editor.text().is_empty() => 1,
@@ -451,6 +489,11 @@ impl App {
                 0 | 1 => key.0.reply_choices()[self.modal_action].into(),
                 _ => self.scope_editor.text(),
             };
+            if text.len() > waywr_backend::development::MAX_REPLY_BYTES {
+                self.notice = "Shorten the reply to 16,000 bytes before sending".into();
+                self.mark();
+                return;
+            }
             if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press)
                 && !text.trim().is_empty() && self.journal.connection == "connected"
                 && self.selected_inbox_request().is_some() {
@@ -569,6 +612,7 @@ impl App {
                         self.scope_editor = Composer::from_draft(self.journal.drafts.get(&slot).cloned().unwrap_or_default());
                         self.scope_editor.area.set_placeholder_text("Write your reply…");
                         self.notice.clear();
+                        self.reply_file_path = None;
                         self.open(Modal::InboxReply);
                         if key.0 == RequestKind::Reply || !self.scope_editor.text().is_empty() { self.modal_action = 2; }
                     }

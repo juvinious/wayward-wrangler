@@ -19,6 +19,8 @@ use std::{
     path::{Component, Path, PathBuf},
     process::Command,
 };
+pub const MAX_REPLY_BYTES: usize = 16_000;
+
 fn hash(v: &Value) -> Result<String, String> {
     canonical_sha256(v).map_err(|e| e.to_string())
 }
@@ -748,7 +750,7 @@ impl Session {
                 return Err("No current coordinator question at this exact revision".into());
             }
             let text=strv(&body["payload"],"text")?;
-            if text.trim().is_empty() || text.len()>16000{return Err("Answer is empty or too large".into())}
+            if text.trim().is_empty() || text.len()>MAX_REPLY_BYTES{return Err("Answer is empty or too large".into())}
             if work["question"]["kind"] == "assignment_sign_in" {
                 assignment_auth::answer(self,&tx,&work,text)?;
             }
