@@ -7,6 +7,9 @@ saved settings history, custom profile, and branch selection intact. The
 packaged installer and slow IPC checks passed. Both checks used local download
 transport and direct project services.
 
-Next: maintainer pushes the branch, reviews CI, merges into main, and tags the
-reviewed main commit. The hosted build and public download follow the tag.
+PR #26 passed audit and CodeQL on `c6757ab`. Linux CI expected detailed
+usage in Simple view. The corrected reopen check verifies the compact summary,
+switches to Advanced, and verifies the usage and saved profile after reopening.
+The exact CI invocation passed locally. Next: push the test fix and confirm
+hosted Linux CI before merging and tagging the reviewed main commit.
 [Release guide](releases.md) · [Workboard trial](reports/workboard-review-repair.md)
