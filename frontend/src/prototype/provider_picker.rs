@@ -1,5 +1,6 @@
 // Catalog metadata is supplied by the shared runtime, never a core allowlist.
 enum CatalogScope {
+    ReplaceProfile(String),
     Providers,
     Models(Option<String>),
     Thinking,
@@ -17,12 +18,14 @@ impl App {
         let Some(picker) = &self.provider_picker else {
             return vec![];
         };
-        let state = self.provider_state();
-        let models = state["discovery"]["models"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let state = &self.development_view()["providers"];
+        let models = state["discovery"]["models"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let mut entries = match &picker.scope {
+            CatalogScope::ReplaceProfile(removed) => {
+                let prefs = &self.provider_edit.as_ref().unwrap()["preferences"];
+                prefs["profiles"].as_object().unwrap().iter().filter(|(id, _)| *id != removed)
+                    .map(|(id, p)| serde_json::json!({"id":id,"name":profile_label(prefs,id),"provider":p["provider"],"model":p["model"]})).collect()
+            }
             CatalogScope::Providers => {
                 let mut ids = state["discovery"]["providers"]
                     .as_array()
@@ -52,9 +55,9 @@ impl App {
                     .collect::<Vec<_>>()
             }
             CatalogScope::Models(provider) => models
-                .into_iter()
+                .iter()
                 .filter(|m| provider.as_ref().is_none_or(|p| m["provider"] == *p))
-                .collect(),
+                .cloned().collect(),
             CatalogScope::Thinking => {
                 let names = self.provider_names();
                 names.get(self.provider_index%names.len().max(1)).map(|name|{
@@ -87,6 +90,11 @@ impl App {
             page_rows: 8,
             back_to_providers: false,
         });
+        if matches!(self.provider_picker.as_ref().unwrap().scope,CatalogScope::ReplaceProfile(_)) {
+            self.provider_picker.as_mut().unwrap().query.area.set_placeholder_text("Find a replacement profile");
+            self.mark();
+            return;
+        }
         self.provider_picker
             .as_mut()
             .unwrap()
@@ -122,7 +130,13 @@ impl App {
             return;
         }
         if key.code == KeyCode::Esc {
-            if self.provider_picker.as_ref().unwrap().back_to_providers {
+            if let Some(choice) = &self.coordinator_choice {
+                if !choice.thinking_only && matches!(self.provider_picker.as_ref().unwrap().scope, CatalogScope::Thinking) {
+                    self.open_catalog(CatalogScope::Models(None));
+                } else {
+                    self.close_coordinator_picker();
+                }
+            } else if self.provider_picker.as_ref().unwrap().back_to_providers {
                 self.open_catalog(CatalogScope::Providers);
             } else {
                 self.provider_picker = None;
@@ -136,6 +150,7 @@ impl App {
         if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
             let picker = self.provider_picker.as_ref().unwrap();
             let provider = match &picker.scope {
+                CatalogScope::ReplaceProfile(_) => None,
                 CatalogScope::Models(Some(provider)) => Some(provider.as_str()),
                 _ => entries.get(picker.index).and_then(|entry| entry["provider"].as_str()),
             };
@@ -154,6 +169,14 @@ impl App {
             }
             let picker = self.provider_picker.as_ref().unwrap();
             if let Some(selected) = entries.get(picker.index.min(count.saturating_sub(1))) {
+                if let CatalogScope::ReplaceProfile(removed) = &picker.scope {
+                    let removed = removed.clone();
+                    self.finish_profile_removal(&removed, selected["id"].as_str().unwrap());
+                    self.provider_picker = None;
+                    self.provider_follow = true;
+                    self.mark();
+                    return;
+                }
                 if matches!(picker.scope, CatalogScope::Providers) {
                     self.open_catalog(CatalogScope::Models(
                         selected["provider"].as_str().map(str::to_owned),
@@ -187,6 +210,15 @@ impl App {
                     }
                     p["effort"] = serde_json::json!("provider_default");
                 }
+                if self.coordinator_choice.is_some() {
+                    if !thinking && selected["thinking_levels"].as_array().is_some_and(|levels| !levels.is_empty()) {
+                        self.open_catalog(CatalogScope::Thinking);
+                    } else {
+                        self.provider_field = if thinking {2} else {1};
+                        self.review_coordinator_choice(name);
+                    }
+                    return;
+                }
                 self.provider_picker = None;
                 self.provider_field = if thinking { 2 } else { 1 };
                 self.provider_follow = true;
@@ -218,16 +250,40 @@ impl App {
         }
         self.mark();
     }
+    fn role_membership_hint(&self, role: &str) -> String {
+        let names = self.provider_names();
+        let Some(name) = names.get(self.provider_index % names.len().max(1)) else {
+            return "Add a profile in 1 Profiles".into();
+        };
+        // provider_names reads the same settings draft.
+        let prefs = &self.provider_edit.as_ref().unwrap()["preferences"];
+        let allowed = prefs["roles"][role]["allowed"].as_array()
+            .map_or_else(|| Self::role_default(prefs, role) == Some(name.as_str()),
+                |ids| ids.iter().any(|id| id == name));
+        let action = if allowed { "removes from" } else { "adds to" };
+        format!("Space {action} {}", Self::role_label(role))
+    }
     fn provider_footer(&self) -> String {
+        if matches!(self.provider_picker.as_ref().map(|p|&p.scope),Some(CatalogScope::ReplaceProfile(_))) {
+            return "↑/↓ or Tab/Shift-Tab select · Enter replace in draft · Esc cancel".into();
+        }
         if self.provider_picker.is_some() {
             return "Type to filter · ↑/↓ or Tab/Shift-Tab select · PgUp/PgDn page\nHome/End first/last · Enter choose · Ctrl-R refresh provider · Esc back".into();
         }
         if self.provider_typing {
             return "Editing · arrows/Home/End cursor · Enter accept · Esc cancel\nTab/Shift-Tab accept and move focus · S saves after leaving the editor".into();
         }
+        let role_hint;
         let local = match self.provider_section {
-            0 => "A use saved model & share project context · ↑/↓ or Tab/Shift-Tab field · Enter choose/edit · Del remove profile · F models",
-            1 => "↑/↓ role · ←/→ profile · Space allowed · Enter default · I inherit · W worker",
+            0 => "A use saved model & share project context · ↑/↓ or Tab/Shift-Tab field · Enter choose/edit · N rename · Del remove profile · F models",
+            1 if self.provider_row == waywr_backend::provider_selection::ROLES.len() => "↑/↓ row · ←/→ choose No limit or 1–16 workers",
+            1 => {
+                let role = waywr_backend::provider_selection::ROLES[self.provider_row];
+                let action = self.role_membership_hint(role);
+                let inherit = if role == "coordinator" { "" } else { " · I inherit" };
+                role_hint = format!("{action} · Del clears role\n↑/↓ role · ←/→ profile · Enter set default{inherit} · W worker default");
+                &role_hint
+            }
             2 => "↑/↓ role · ←/→ profile · Space append/remove fallback",
             3 => "←/→ profile · Enter use model & share project context · I interrupt mode · C cancel switch",
             4 => "↑/↓ task · ←/→ profile · P pin · A allowed set · I inherit",
@@ -259,8 +315,9 @@ impl App {
         );
         self.modal_rect=rect;
         frame.render_widget(Clear, rect);
-        let title = if self.provider_activation.is_some(){"Activate saved model".into()}else if let Some(picker) = &self.provider_picker {
+        let title = if self.provider_activation.is_some(){if self.coordinator_choice.is_some() {"Use coordinator model?"} else {"Activate saved model"}.into()}else if let Some(picker) = &self.provider_picker {
             match &picker.scope {
+                CatalogScope::ReplaceProfile(name) => format!("Replace {} as default", profile_label(&self.provider_edit.as_ref().unwrap()["preferences"],name)),
                 CatalogScope::Providers => "Choose provider".to_owned(),
                 CatalogScope::Models(Some(p)) => format!("Choose model · {p}"),
                 CatalogScope::Models(None) => "Choose model · all providers".into(),
@@ -327,7 +384,8 @@ impl App {
             let entries = self.catalog_entries();
             let picker = self.provider_picker.as_mut().unwrap();
             picker.index = picker.index.min(entries.len().saturating_sub(1));
-            let header_h = (if self.catalog_status.is_empty() {3} else {4}).min(area.height);
+            let replacing = matches!(picker.scope, CatalogScope::ReplaceProfile(_));
+            let header_h = (if replacing {2} else if self.catalog_status.is_empty() {3} else {4}).min(area.height);
             let rows = area.height.saturating_sub(header_h) as usize;
             picker.page_rows = rows.max(1);
             if picker.index < picker.offset {
@@ -361,7 +419,7 @@ impl App {
                     }
                 })
                 .unwrap_or_default();
-            let header = format!(
+            let header = if replacing { "Search:\nChoose the profile to take over its defaults.".into() } else {format!(
                 "Search:\n{} matches · selected {}/{} · authentication not checked\n{}\n{}",
                 entries.len(),
                 if entries.is_empty() {
@@ -371,7 +429,7 @@ impl App {
                 },
                 entries.len(),
                 Self::safe(&details), Self::safe(&self.catalog_status)
-            );
+            )};
             frame.render_widget(
                 Paragraph::new(header).style(base),
                 Rect::new(area.x, area.y, area.width, header_h),
@@ -396,7 +454,10 @@ impl App {
                 .skip(picker.offset)
                 .take(rows)
                 .map(|(i, m)| {
-                    let label = if matches!(picker.scope, CatalogScope::Providers) {
+                    let label = if replacing {
+                        format!("{} {} · {}/{}", if i == picker.index { "›" } else { " " },
+                            m["name"].as_str().unwrap_or(""), m["provider"].as_str().unwrap_or(""), m["model"].as_str().unwrap_or(""))
+                    } else if matches!(picker.scope, CatalogScope::Providers) {
                         format!(
                             "{} {} · {} models",
                             if i == picker.index { "›" } else { " " },
@@ -430,7 +491,9 @@ impl App {
                 .collect::<Vec<_>>();
             let list = Rect::new(area.x, area.y + header_h, area.width, rows as u16);
             if entries.is_empty() {
-                let empty = if matches!(picker.scope, CatalogScope::Thinking) {
+                let empty = if replacing {
+                    "No matching profile. Edit the search or press Esc to cancel."
+                } else if matches!(picker.scope, CatalogScope::Thinking) {
                     "Thinking levels not reported. Esc returns; R refreshes metadata. Exact options remain editable."
                 } else {
                     "No catalog matches. Esc returns; E edits an exact provider/model ID in the form."
@@ -446,27 +509,29 @@ impl App {
         }
         let (_, body) = self.provider_body();
         let tabs = "1 Profiles · 2 Roles · 3 Fallback · 4 Switch · 5 Tasks · 6 Policy · 7 Project";
+        let names = self.provider_names();
+        let id = names.get(self.provider_index % names.len().max(1)).map(String::as_str).unwrap_or("default");
+        let prefs = &self.provider_edit.as_ref().unwrap_or(&self.development_view()["providers"])["preferences"];
+        let label = profile_label(prefs, id);
         let profile_line = if self.provider_section == 6 {
             "Project setup · draft only".to_owned()
+        } else if self.provider_section == 1 && self.provider_row == waywr_backend::provider_selection::ROLES.len() {
+            "Project worker limit".to_owned()
+        } else if self.provider_section == 1 {
+            let profile = &prefs["profiles"][id];
+            format!("Choose profile: {label} · {}/{}", profile["provider"].as_str().unwrap_or("?"), profile["model"].as_str().unwrap_or("?"))
         } else {
-            format!(
-                "Profile: {} · ←/→ chooses profile",
-                self.provider_names()
-                    .get(self.provider_index % self.provider_names().len().max(1))
-                    .map(String::as_str)
-                    .unwrap_or("default")
-            )
+            format!("Profile: {label} · ←/→ chooses profile")
         };
         let setup_line = if self.provider_state()["setup_required"] == true {
             "\nProvider setup required"
         } else {
             ""
         };
-        let names = self.provider_names();
         let draft = names
             .get(self.provider_index % names.len().max(1))
             .map(|name| &self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name]);
-        let draft_line = draft.filter(|_| self.provider_section != 3)
+        let draft_line = draft.filter(|_| !matches!(self.provider_section, 1 | 3))
             .map(|p| {
                 format!(
                     "\nDraft: {} · thinking {}",
@@ -495,7 +560,7 @@ impl App {
         if self.provider_typing && content.height >= 4 {
             content.height -= 4;
             frame.render_widget(
-                Paragraph::new("Edit value:").style(base.fg(accent)),
+                Paragraph::new(if self.provider_section == 0 && PROVIDER_FIELDS[self.provider_field] == "name" {"Profile name"} else {"Edit value:"}).style(base.fg(accent)),
                 Rect::new(content.x, content.y + content.height, content.width, 1),
             );
             self.scope_editor.area.set_style(base);

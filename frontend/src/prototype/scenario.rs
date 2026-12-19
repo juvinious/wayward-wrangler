@@ -79,6 +79,8 @@ pub struct Message {
     /// Display metadata from the durable event, never inferred from model prose.
     #[serde(default)]
     pub activity: Option<ActivityStatus>,
+    #[serde(default)]
+    pub detail_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +181,7 @@ impl Journal {
             simulated: true,
             source_sha256: SOURCE_HASH.into(),
             activity: None,
+            detail_only: false,
         };
         self.next_seq += 1;
         if (self.scroll_back > 0 || self.scroll_anchor_seq.is_some())

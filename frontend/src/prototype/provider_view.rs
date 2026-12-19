@@ -1,5 +1,6 @@
 // Production F3 forms. No discovery or inference occurs merely by opening Settings.
-const PROVIDER_FIELDS:[&str;7]=["provider","model","thinking","options","binary","transport","context_bytes"];
+use waywr_backend::provider_selection::profile_label;
+const PROVIDER_FIELDS:[&str;8]=["provider","model","thinking","options","binary","transport","context_bytes","name"];
 impl App {
     fn model_metadata(&self,profile:&Value)->Value {
         self.live.as_ref().and_then(|live|live.conversation.as_ref()).and_then(|c|c["development"]["providers"]["discovery"]["models"].as_array()).into_iter().flatten()
@@ -19,6 +20,19 @@ impl App {
         profile["model"].as_str().map(|model|format!("Model: {model} · thinking {} · {}",self.thinking_label(profile),profile["provider"].as_str().unwrap_or("unconfigured")))
     }
     fn model_header_label(&self)->Option<String>{
+        if self.simple_coordination_view() {
+            let providers = &self.development_view()["providers"];
+            if let Some(active) = self.profile_model_label(&providers["coordinator"]["profile"]) {
+                let mut label = format!("Active {active}");
+                if matches!(providers["switch"]["status"].as_str(),Some("requested"|"waiting"|"blocked")) {
+                    if let Some(target) = self.profile_model_label(&providers["switch"]["target"]["profile"]) {
+                        let status = if providers["switch"]["status"] == "blocked" {"Switch blocked"} else {"Pending"};
+                        label.push_str(&format!("\n{status} {target}"));
+                    }
+                }
+                return Some(label);
+            }
+        }
         let saved=self.live.as_ref().and_then(|live|live.conversation.as_ref()).and_then(|c|{
             let prefs=&c["development"]["providers"]["preferences"];
             prefs["coordinator"].as_str().and_then(|name|prefs["profiles"].get(name))
@@ -62,28 +76,73 @@ impl App {
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default()
     }
-    fn remove_profile(&mut self, name: &str) {
+    fn role_default<'a>(prefs: &'a Value, role: &str) -> Option<&'a str> {
+        if prefs["roles"][role].is_object() {
+            prefs["roles"][role]["default"].as_str().filter(|id| !id.is_empty())
+        } else {
+            prefs[if role == "coordinator" { "coordinator" } else { "worker_default" }].as_str()
+        }
+    }
+
+    fn edit_role_membership(&mut self, role: &str, selected: &str, clear: bool) {
         let prefs = &mut self.provider_edit.as_mut().unwrap()["preferences"];
-        let count = prefs["profiles"].as_object().unwrap().len();
-        if count == 1 {
+        let default = Self::role_default(prefs, role).map(Value::from);
+        let mut allowed = prefs["roles"][role]["allowed"].as_array().cloned()
+            .unwrap_or_else(|| default.clone().into_iter().collect());
+        if clear {
+            allowed.clear();
+        } else if allowed.iter().any(|id| id == selected) {
+            allowed.retain(|id| id != selected);
+        } else {
+            allowed.push(Value::from(selected));
+        }
+        let next = default.filter(|id| allowed.contains(id)).or_else(|| allowed.first().cloned());
+        if role == "coordinator" && !allowed.contains(&prefs["coordinator"]) {
+            if let Some(id) = &next { prefs["coordinator"] = id.clone(); }
+        }
+        if let Some(fallback) = prefs["fallback"].get_mut(role).and_then(Value::as_array_mut) {
+            fallback.retain(|id| allowed.contains(id));
+        }
+        prefs["roles"][role] = serde_json::json!({"allowed":allowed,"default":next});
+    }
+    fn remove_profile(&mut self, name: &str) {
+        let mut remaining = self.provider_names();
+        remaining.retain(|id| id != name);
+        if remaining.is_empty() {
             self.notice = "Keep at least one project profile. Use + to create another.".into();
             return;
         }
-        let roles = prefs["roles"].as_object().unwrap();
-        let default_for = if prefs["coordinator"] == name {
-            Some("coordinator")
-        } else if prefs["worker_default"] == name {
-            Some("project worker")
+        let prefs = &self.provider_edit.as_ref().unwrap()["preferences"];
+        let is_default = prefs["coordinator"] == name || prefs["worker_default"] == name
+            || prefs["roles"].as_object().unwrap().values().any(|role| role["default"] == name);
+        if is_default && remaining.len() > 1 {
+            self.open_catalog(CatalogScope::ReplaceProfile(name.into()));
         } else {
-            roles.iter().find(|(_, role)| role["default"] == name).map(|(id, _)| id.as_str())
-        };
-        if let Some(role) = default_for {
-            self.notice = format!("Choose another {role} default in 2 Roles before removing {name}.");
-            return;
+            let next = self.provider_index.min(remaining.len() - 1);
+            self.finish_profile_removal(name, &remaining[next]);
         }
-        for role in prefs["roles"].as_object_mut().unwrap().values_mut() {
-            if let Some(allowed) = role["allowed"].as_array_mut() {
-                allowed.retain(|profile| profile != name);
+    }
+    fn finish_profile_removal(&mut self, name: &str, replacement: &str) {
+        let prefs = &mut self.provider_edit.as_mut().unwrap()["preferences"];
+        let coordinator_removed = prefs["coordinator"] == name;
+        let mut reassigned = false;
+        for field in ["coordinator", "worker_default"] {
+            if prefs[field] == name {
+                prefs[field] = Value::from(replacement);
+                reassigned = true;
+            }
+        }
+        for (id, role) in prefs["roles"].as_object_mut().unwrap() {
+            let default_removed = role["default"] == name;
+            if default_removed {
+                role["default"] = Value::from(replacement);
+                reassigned = true;
+            }
+            let allowed = role["allowed"].as_array_mut().unwrap();
+            allowed.retain(|profile| profile != name);
+            if (default_removed || (id == "coordinator" && coordinator_removed && !allowed.is_empty()))
+                && !allowed.iter().any(|p| p == replacement) {
+                allowed.push(Value::from(replacement));
             }
         }
         for list in prefs["fallback"].as_object_mut().unwrap().values_mut() {
@@ -91,9 +150,13 @@ impl App {
                 alternatives.retain(|profile| profile != name);
             }
         }
+        let removed_label = profile_label(prefs, name).to_owned();
+        let replacement_label = profile_label(prefs, replacement).to_owned();
         prefs["profiles"].as_object_mut().unwrap().remove(name);
-        self.provider_index = (self.provider_index % count).min(count - 2);
-        self.notice = format!("Removed {name} from draft. S to save · L to reload saved preferences.");
+        if let Some(labels) = prefs.get_mut("profile_labels").and_then(Value::as_object_mut) { labels.remove(name); }
+        self.provider_index = self.provider_names().iter().position(|id| id == replacement).unwrap_or(0);
+        let defaults = if reassigned { format!(" Defaults moved to {replacement_label}.") } else { String::new() };
+        self.notice = format!("Removed {removed_label} from draft.{defaults} S save · L undo edits");
     }
     fn provider_command(&mut self, action: &str, mut payload: Value) {
         payload["subject_id"] = serde_json::json!(self.conversation_subject);
@@ -140,7 +203,11 @@ impl App {
             if saved["revision"].as_u64().is_some_and(|r| r >= revision) {
                 self.provider_edit = Some(saved);
                 self.provider_typing = false;
-                self.notice="Preferences saved. Press A in Profiles to use the selected model and share project context.".into();
+                if self.provider_section == 1 {
+                    self.notice = "Team saved. Worker changes apply at the next eligible assignment. /model switches after the current turn.".into();
+                    return;
+                }
+                self.notice="Profiles saved. A switches the coordinator after the current turn. Worker changes apply at the next eligible assignment.".into();
             }
         }
     }
@@ -196,7 +263,23 @@ impl App {
                     let levels=self.model_metadata(profile)["thinking_levels"].clone();
                     if levels.as_array().is_some_and(|levels|!levels.contains(&Value::String(text.clone()))){self.notice="Choose a runtime-advertised thinking level for this model".into();self.mark();return;}
                 }
-                if let Some(edit) = &mut self.provider_edit {
+                if field == "name" {
+                    let prefs = &mut self.provider_edit.as_mut().unwrap()["preferences"];
+                    let label = text.trim();
+                    if let Err(reason) = waywr_backend::provider_selection::validate_profile_label(prefs, &name, label) {
+                        self.notice = reason;
+                        self.mark();
+                        return;
+                    }
+                    if label == name {
+                        if let Some(labels) = prefs.get_mut("profile_labels").and_then(Value::as_object_mut) {
+                            labels.remove(&name);
+                        }
+                    } else {
+                        prefs["profile_labels"][&name] = Value::from(label);
+                    }
+                    self.notice = "Profile name updated in draft. S saves.".into();
+                } else if let Some(edit) = &mut self.provider_edit {
                     let value = if matches!(field,"transport"|"options"){match serde_json::from_str(&text){Ok(v)=>v,Err(_)=>{self.notice="Enter valid JSON before accepting this field".into();return;}}}else if field == "context_bytes" {
                         text.parse::<u64>().map(Value::from).unwrap_or(Value::Null)
                     } else {
@@ -218,7 +301,17 @@ impl App {
             self.mark();
             return;
         }
+        let roles = waywr_backend::provider_selection::ROLES;
+        let limit_row = self.provider_section == 1 && self.provider_row == roles.len();
         match key.code {
+            KeyCode::Left | KeyCode::Right if limit_row => {
+                let limit = &mut self.provider_edit.as_mut().unwrap()["preferences"]["concurrency"];
+                let max = waywr_backend::provider_selection::WorkerLimit::MAX_FINITE;
+                // Zero is only the picker position for the explicit "No limit" choice.
+                let index = limit.as_u64().unwrap_or(0);
+                let next = if key.code == KeyCode::Right { (index + 1).min(max) } else { index.saturating_sub(1) };
+                *limit = if next == 0 { Value::from("unlimited") } else { Value::from(next) };
+            }
             KeyCode::Char('a' | 'A') if self.provider_section == 0 && (key.modifiers - KeyModifiers::SHIFT).is_empty() => self.use_saved_profile(false),
             KeyCode::Char('l') => {
                 self.provider_edit = Some(self.provider_draft());
@@ -233,6 +326,15 @@ impl App {
             },
             KeyCode::Char('s') => {
                 let p = self.provider_edit.as_ref().unwrap()["preferences"].clone();
+                if let Some(row) = roles.iter().position(|role|
+                    p["roles"][role]["allowed"].as_array().is_some_and(Vec::is_empty)) {
+                    self.provider_section = 1;
+                    self.provider_row = row;
+                    self.provider_follow = true;
+                    self.notice = format!("Select at least one profile for {} before saving.", Self::role_label(roles[row]));
+                    self.mark();
+                    return;
+                }
                 for profile in p["profiles"].as_object().into_iter().flat_map(|profiles|profiles.values()){
                     let requested=&profile["options"]["reasoning"];
                     if !requested.is_null()&&(!requested.is_string()||self.model_metadata(profile)["thinking_levels"].as_array().is_some_and(|levels|!levels.contains(requested))){self.notice="Unsupported thinking level: choose one advertised for the selected model".into();self.mark();return;}
@@ -262,8 +364,10 @@ impl App {
                 } else {
                     let count = if self.provider_section == 4 {
                         self.provider_units().len().max(1)
+                    } else if self.provider_section == 1 {
+                        roles.len() + 1
                     } else {
-                        3
+                        roles.len()
                     };
                     self.provider_row = if key.code == KeyCode::Down {
                         (self.provider_row + 1) % count
@@ -276,14 +380,18 @@ impl App {
                 if self.provider_section==0{self.provider_field=(self.provider_field+if key.code==KeyCode::Tab{1}else{PROVIDER_FIELDS.len()-1})%PROVIDER_FIELDS.len();}
                 else{let code=if key.code==KeyCode::Tab{KeyCode::Down}else{KeyCode::Up};self.provider_key(KeyEvent::new(code,KeyModifiers::NONE));return;}
             }
+            KeyCode::Char('n' | 'N') if self.provider_section == 0 => {
+                self.provider_field = PROVIDER_FIELDS.len() - 1;
+                self.provider_edit_field(&name);
+            }
             KeyCode::Delete if self.provider_section == 0 => self.remove_profile(&name),
             KeyCode::Char('+') if self.provider_section == 0 => {
                 let edit = self.provider_edit.as_mut().unwrap();
                 let mut copy = edit["preferences"]["profiles"][&name].clone();
                 copy["effort"] = serde_json::json!("provider_default");
-                let id = (1..100)
+                let id = (1..)
                     .map(|n| format!("profile_{n}"))
-                    .find(|id| edit["preferences"]["profiles"].get(id).is_none())
+                    .find(|id| !names.iter().any(|existing| existing == id || profile_label(&edit["preferences"], existing) == id))
                     .unwrap();
                 edit["preferences"]["profiles"][&id] = copy;
                 self.provider_index = self
@@ -297,35 +405,29 @@ impl App {
             KeyCode::Char('f'|'/') if self.provider_section==0=>self.open_catalog(CatalogScope::Models(None)),
             KeyCode::Char('v') if self.provider_section==0=>self.open_catalog(CatalogScope::Providers),
             KeyCode::Char('e') if self.provider_section==0=>self.provider_edit_field(&name),
-            KeyCode::Char('i') if self.provider_section == 1 && self.provider_row > 0 => {
-                let role = waywr_backend::provider_selection::ROLES[self.provider_row % 3];
+            KeyCode::Char('i') if self.provider_section == 1 && !limit_row && self.provider_row > 0 => {
+                let role = roles[self.provider_row];
                 self.provider_edit.as_mut().unwrap()["preferences"]["roles"]
                     .as_object_mut()
                     .unwrap()
                     .remove(role);
             }
-            KeyCode::Char('w') if self.provider_section == 1 => {
+            KeyCode::Char('w') if self.provider_section == 1 && !limit_row => {
                 self.provider_edit.as_mut().unwrap()["preferences"]["worker_default"] =
                     serde_json::json!(name);
             }
-            KeyCode::Char(' ') if self.provider_section == 1 || self.provider_section == 2 => {
-                let role = waywr_backend::provider_selection::ROLES[self.provider_row % 3];
-                let edit = self.provider_edit.as_mut().unwrap();
-                if self.provider_section == 1 && !edit["preferences"]["roles"][role].is_object() {
-                    edit["preferences"]["roles"][role] = serde_json::json!({"default":edit["preferences"]["worker_default"],"allowed":[edit["preferences"]["worker_default"]]});
-                }
-                let values = if self.provider_section == 1 {
-                    &mut edit["preferences"]["roles"][role]["allowed"]
-                } else {
-                    &mut edit["preferences"]["fallback"][role]
-                };
+            KeyCode::Char(' ') | KeyCode::Delete if self.provider_section == 1 && !limit_row => {
+                self.edit_role_membership(roles[self.provider_row], &name, key.code == KeyCode::Delete);
+            }
+            KeyCode::Char(' ') if self.provider_section == 2 => {
+                let values = &mut self.provider_edit.as_mut().unwrap()["preferences"]["fallback"][roles[self.provider_row]];
                 let mut list = values.as_array().cloned().unwrap_or_default();
-                if let Some(i) = list.iter().position(|v| *v == name) {
-                    list.remove(i);
+                if list.iter().any(|id| id == &name) {
+                    list.retain(|id| id != &name);
                 } else {
-                    list.push(serde_json::json!(name));
+                    list.push(Value::from(name));
                 }
-                *values = serde_json::json!(list);
+                *values = Value::Array(list);
             }
             KeyCode::Char('i') if self.provider_section == 3 => {
                 self.provider_interrupt = !self.provider_interrupt;
@@ -371,15 +473,17 @@ impl App {
                         _=>self.provider_edit_field(&name),
                     }
                 }
+                1 if limit_row => { self.notice = "←/→ changes the maximum. S saves.".into(); }
                 1 => {
-                    let role = waywr_backend::provider_selection::ROLES[self.provider_row % 3];
+                    let role = roles[self.provider_row];
                     let edit = self.provider_edit.as_mut().unwrap();
                     if !edit["preferences"]["roles"][role].is_object() {
-                        edit["preferences"]["roles"][role] =
-                            serde_json::json!({"default":name,"allowed":[name]});
-                    } else {
-                        edit["preferences"]["roles"][role]["default"] = serde_json::json!(name);
+                        let inherited = &edit["preferences"][if role == "coordinator" {"coordinator"} else {"worker_default"}];
+                        edit["preferences"]["roles"][role] = serde_json::json!({"allowed":[inherited]});
                     }
+                    let allowed = edit["preferences"]["roles"][role]["allowed"].as_array_mut().unwrap();
+                    if !allowed.iter().any(|id| *id == name) { allowed.push(Value::from(name.clone())); }
+                    edit["preferences"]["roles"][role]["default"] = serde_json::json!(name);
                     if role == "coordinator" {
                         edit["preferences"]["coordinator"] = serde_json::json!(name);
                     }
@@ -405,9 +509,15 @@ impl App {
     fn provider_edit_field(&mut self,name:&str) {
         let field=PROVIDER_FIELDS[self.provider_field%PROVIDER_FIELDS.len()];
         let profile=&self.provider_edit.as_ref().unwrap()["preferences"]["profiles"][name];
-        let value=if field=="thinking"{profile["options"]["reasoning"].as_str().map(|s|Value::String(s.into())).unwrap_or_else(||self.model_metadata(profile)["thinking_default"].clone())}else{profile[field].clone()};
+        let value = match field {
+            "name" => Value::from(profile_label(&self.provider_edit.as_ref().unwrap()["preferences"], name)),
+            "thinking" => profile["options"]["reasoning"].as_str().map(Value::from)
+                .unwrap_or_else(|| self.model_metadata(profile)["thinking_default"].clone()),
+            _ => profile[field].clone(),
+        };
         self.scope_editor=Composer::default();
         self.scope_editor.input(Event::Paste(value.as_str().map(str::to_owned).unwrap_or_else(||value.to_string())));
+        if field == "name" { self.scope_editor.area.select_all(); }
         self.provider_typing=true;
     }
     fn provider_body(&self) -> (String, String) {
@@ -445,13 +555,13 @@ impl App {
                     text.push_str(&format!(
                         "{} {}: {}/{} · {}\n",
                         if id == name { "•" } else { " " },
-                        id,
+                        profile_label(p, id),
                         v["provider"].as_str().unwrap_or("?"),
                         v["model"].as_str().unwrap_or("?"),
                         self.thinking_label(v)
                     ));
                 }
-                text.push_str("\n←/→ profile · + duplicate · Del remove · G sign in · V providers · C provider models · F all models\n");
+                text.push_str("\n←/→ profile · + duplicate · N rename · Del remove · G sign in · V providers · C provider models · F all models\n");
                 for (i, field) in PROVIDER_FIELDS
                     .iter()
                     .enumerate()
@@ -462,7 +572,7 @@ impl App {
                         if *field=="context_bytes"{"working target bytes (optional; soft)"}else{field},
                         if self.provider_typing && i == self.provider_field {
                             self.scope_editor.text()
-                        } else if *field=="thinking"{self.thinking_label(&p["profiles"][name])}else {
+                        } else if *field=="name"{profile_label(p, name).to_owned()}else if *field=="thinking"{self.thinking_label(&p["profiles"][name])}else {
                             p["profiles"][name][*field]
                                 .as_str()
                                 .map(str::to_owned)
@@ -477,21 +587,50 @@ impl App {
                 text.push_str("Exact provider/model IDs and runtime JSON options are editable. Catalogs are suggestions, not core allowlists. Configure endpoints/models in the runtime configuration; credentials stay outside project state.\n");
 
             }
-            1 | 2 => {
-                text.push_str(if self.provider_section==1{"↑/↓ role · Space toggle selected profile in allowed set · Enter set role default · I inherit project worker default · W set project worker default\n"}else{"↑/↓ role · Space append/remove selected alternative. Listed order is fallback order. Empty = wait, never substitute.\n"});
-                for (i, role) in waywr_backend::provider_selection::ROLES.iter().enumerate() {
-                    text.push_str(&format!(
-                        "{} {}: {}\n",
-                        if self.provider_row == i { "›" } else { " " },
-                        role,
-                        if self.provider_section == 1 {
-                            p["roles"][*role].clone()
-                        } else {
-                            p["fallback"][*role].clone()
-                        }
-                    ));
+            1 => {
+                for (i,role) in waywr_backend::provider_selection::ROLES.iter().enumerate() {
+                    let Some(default) = Self::role_default(p, role) else {
+                        text.push_str(&format!("{} {} · No profiles selected\n", if self.provider_row == i {"›"} else {" "}, Self::role_label(role)));
+                        continue;
+                    };
+                    let profile = &p["profiles"][default];
+                    let allowed = p["roles"][role]["allowed"].as_array().map(|ids|
+                        ids.iter().filter_map(Value::as_str).map(|id|profile_label(p,id)).collect::<Vec<_>>().join(", ")).unwrap_or_else(||profile_label(p,default).to_owned());
+                    text.push_str(&format!("{} {} · {} ({}/{})\n  Available: {}\n",
+                        if self.provider_row == i {"›"} else {" "},Self::role_label(role),profile_label(p,default),
+                        profile["provider"].as_str().unwrap_or("?"),profile["model"].as_str().unwrap_or("?"),allowed));
                 }
-                text.push_str(&format!("\nProject worker default: {}\nSave preferences, then review /plan policy or a narrow amendment before a new destination executes. Fallback requires explicit settled capacity refusal; auth/config/policy/uncertain failures never substitute.",p["worker_default"]));
+                text.push_str(&format!("{} Max workers · {}\n",if self.provider_row == waywr_backend::provider_selection::ROLES.len() {"›"} else {" "}, Self::worker_limit_label(&p["concurrency"])));
+                if p["concurrency"] == "unlimited" {
+                    text.push_str("Concurrent calls can quickly use credits. Best for local models or a large budget.\n");
+                }
+                text.push_str("Workers, reviewers and testers share the limit across this project.");
+                text.push_str("\nSaved roles apply to the next eligible assignment. /model switches the coordinator after the current turn.");
+                if let Some(work) = self.selected_development_workflow().filter(|w|matches!(w["status"].as_str(),Some("initializing"|"running"|"attention"))) {
+                    if let Some(role) = waywr_backend::provider_selection::ROLES.get(self.provider_row) {
+                        let policy = &work["policy"];
+                        if let Some(pin) = policy["request_roles"][role]["profile_id"].as_str() {
+                            let pin = profile_label(p,pin);
+                            text.push_str(&format!("\nThis request pins {} to {pin}. Changed defaults apply to other requests.",Self::role_label(role)));
+                        } else if let Some(default) = Self::role_default(p,role) {
+                            let selected_allowed = p["roles"][role]["allowed"].as_array()
+                                .is_some_and(|ids|ids.iter().any(|id|id==name));
+                            let candidate = if selected_allowed {name} else {default};
+                            let approved=policy["routing"]["roles"][role].as_array().is_some_and(|hashes|
+                                hashes.iter().filter_map(Value::as_str).any(|h|
+                                    policy["routing"]["profiles"][h]["profile"]==p["profiles"][candidate]));
+                            if !approved {let candidate = profile_label(p,candidate); text.push_str(&format!("\nThis request needs approval for {candidate}. S saves, then 6 opens Policy."));}
+                        }
+                    }
+                }
+            }
+            2 => {
+                text.push_str("Ordered fallback profiles by role\n");
+                for (i,role) in waywr_backend::provider_selection::ROLES.iter().enumerate() {
+                    let names = p["fallback"][role].as_array().into_iter().flatten().filter_map(Value::as_str).map(|id|profile_label(p,id)).collect::<Vec<_>>();
+                    text.push_str(&format!("{} {} · {}\n", if self.provider_row == i {"›"} else {" "},
+                        Self::role_label(role), if names.is_empty() {"Wait".into()} else {names.join(", ")}));
+                }
             }
             3 => {
                 let selected = &saved["preferences"]["profiles"][name];
@@ -581,8 +720,145 @@ mod provider_ui_tests {
         app
     }
     #[test]
+    fn coordinator_continuity_explains_role_timing_on_the_roles_screen() {
+        let mut app = navigation_app();
+        app.command("roles");
+        let screen = app.provider_body().1;
+        assert!(screen.contains("next eligible assignment"));
+        assert!(screen.contains("after the current turn"));
+    }
+
+    #[test]
+    fn role_draft_can_remove_readded_defaults_and_recover_from_empty() {
+        let mut app = navigation_app();
+        let press = |app: &mut App, code| app.input(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        let space = KeyCode::Char(' ');
+        for key in [KeyCode::Char('+'), KeyCode::Char('2'), KeyCode::Down, space,
+            KeyCode::Left, space] { press(&mut app, key); }
+        let worker = &app.provider_edit.as_ref().unwrap()["preferences"]["roles"]["implementation"];
+        assert_eq!(worker, &serde_json::json!({"allowed":["profile_1"],"default":"profile_1"}));
+        for key in [space, KeyCode::Right, space] { press(&mut app, key); }
+        let worker = &app.provider_edit.as_ref().unwrap()["preferences"]["roles"]["implementation"];
+        assert_eq!(worker, &serde_json::json!({"allowed":["default"],"default":"default"}));
+        for key in [KeyCode::Left, space, KeyCode::Char('s')] { press(&mut app, key); }
+        assert!(app.take_intent().is_none(), "An empty role must stay in the draft");
+        assert!(app.notice.contains("at least one profile") && app.notice.contains("Worker"), "{}", app.notice);
+        assert!(app.provider_body().1.contains("Worker · No profiles selected"));
+        for key in [KeyCode::Right, space, KeyCode::Char('s')] { press(&mut app, key); }
+        let original = app.provider_state()["preferences"].clone();
+        let saved = persist_profile_save(&mut app, &original);
+        assert_eq!(saved["roles"]["implementation"], serde_json::json!({"allowed":["profile_1"],"default":"profile_1"}));
+        assert_eq!(saved["worker_default"], "default");
+    }
+
+    #[test]
+    fn clearing_coordinator_only_clears_its_own_fallback_and_can_be_saved_after_refill() {
+        let mut app = navigation_app();
+        let original = app.provider_state()["preferences"].clone();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for code in [KeyCode::Char('3'), KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' '),
+            KeyCode::Char('1'), KeyCode::Char('+'), KeyCode::Char('2'), KeyCode::Delete,
+            KeyCode::Char('1'), KeyCode::Char('s')] { app.input(key(code)); }
+        assert!(app.take_intent().is_none());
+        assert_eq!(app.provider_section, 1);
+        assert!(app.notice.contains("Coordinator"));
+        for code in [KeyCode::Char(' '), KeyCode::Char('s')] { app.input(key(code)); }
+        let saved = persist_profile_save(&mut app, &original);
+        assert_eq!(saved["coordinator"], "profile_1");
+        assert_eq!(saved["roles"]["coordinator"]["allowed"], serde_json::json!(["profile_1"]));
+        assert_eq!(saved["fallback"]["coordinator"], serde_json::json!([]));
+        assert_eq!(saved["fallback"]["implementation"], serde_json::json!(["default"]));
+    }
+
+    #[test]
+    fn role_draft_profile_rename_persists_without_changing_routing() {
+        use waywr_backend::provider_selection::Preferences;
+        let mut app = navigation_app();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for code in [KeyCode::Char('+'), KeyCode::Char('2'), KeyCode::Down, KeyCode::Enter,
+            KeyCode::Char('3'), KeyCode::Down, KeyCode::Char(' '), KeyCode::Char('1')] { app.input(key(code)); }
+        let before = app.provider_edit.as_ref().unwrap()["preferences"].clone();
+        app.input(key(KeyCode::Char('n')));
+        assert!(app.provider_typing, "N should open the profile name editor");
+        app.input(Event::Paste("default".into()));
+        app.input(key(KeyCode::Enter));
+        assert!(app.provider_typing && app.notice.contains("already exists"));
+        app.input(key(KeyCode::Esc));
+        assert!(app.provider_body().1.contains("profile_1"));
+        app.input(key(KeyCode::Char('n')));
+        app.input(Event::Paste("Build tester".into()));
+        app.input(key(KeyCode::Enter));
+        assert!(app.provider_body().1.contains("Build tester"));
+        app.input(key(KeyCode::Char('2')));
+        assert!(app.provider_body().1.contains("Worker · Build tester"));
+        app.input(key(KeyCode::Char('3')));
+        assert!(app.provider_body().1.contains("Worker · Build tester"));
+        app.input(key(KeyCode::Char('s')));
+        let original = app.provider_state()["preferences"].clone();
+        let saved = persist_profile_save(&mut app, &original);
+        assert_eq!(saved["profile_labels"]["profile_1"], "Build tester");
+        assert_eq!(saved["roles"], before["roles"]);
+        // Saving can also resolve the transport destination and binary digest.
+        let mut without_labels = saved.clone();
+        without_labels.as_object_mut().unwrap().remove("profile_labels");
+        let routing = |p: &Value| Preferences::parse(p).unwrap().allowed_policy().unwrap();
+        assert_eq!(routing(&saved), routing(&without_labels));
+    }
+
+    #[test]
+    fn roles_footer_explains_selected_profile_membership() {
+        let mut app = navigation_app();
+        let press = |app: &mut App, code| app.input(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        press(&mut app, KeyCode::Char('2'));
+        assert!(capture(&mut app, 80, 24, "roles-one-profile").contains("Space removes from Coordinator"));
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('+'));
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Down);
+        for (key, hint) in [
+            (None, "Space adds to Worker"),
+            (Some(KeyCode::Char(' ')), "Space removes from Worker"),
+            (Some(KeyCode::Char(' ')), "Space adds to Worker"),
+            (Some(KeyCode::Left), "Space removes from Worker"),
+        ] {
+            if let Some(key) = key { press(&mut app, key); }
+            let screen = capture(&mut app, 80, 24, "role-membership");
+            assert!(screen.contains(hint), "Missing role hint: {hint}");
+        }
+    }
+
+    #[test]
+    fn roles_form_saves_mixed_team_and_explicit_worker_limit() {
+        let mut app = navigation_app();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        app.input(key(KeyCode::Char('+')));
+        app.input(key(KeyCode::Char('s')));
+        let Some(LiveIntent::Dialogue(setup)) = app.take_intent() else { panic!("Missing profile setup") };
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["providers"]["preferences"] = setup["payload"]["preferences"].clone();
+        app.command("roles");
+        for code in [KeyCode::Down, KeyCode::Char(' '),
+            KeyCode::Down, KeyCode::Enter, KeyCode::Down] { app.input(key(code)); }
+        let screen = capture(&mut app,80,24,"role-qa-tester");
+        assert!(screen.contains("QA / Tester"), "QA needs its own selectable role");
+        app.input(key(KeyCode::Enter));
+        app.input(key(KeyCode::Down));
+        let screen = capture(&mut app,80,24,"role-worker-limit");
+        assert!(screen.contains("Max workers") && screen.contains("2"), "Roles has no worker limit control");
+        app.input(key(KeyCode::Left));
+        app.input(key(KeyCode::Left));
+        let screen = capture(&mut app,80,24,"role-worker-unlimited");
+        assert!(screen.contains("No limit") && screen.contains("credits"));
+        app.input(key(KeyCode::Char('s')));
+        let Some(LiveIntent::Dialogue(command)) = app.take_intent() else {panic!("Missing role preferences save")};
+        let p = &command["payload"]["preferences"];
+        assert_eq!(p["concurrency"],"unlimited");
+        assert_eq!(p["roles"]["review"]["default"],"profile_1");
+        assert_eq!(p["roles"]["qa"]["default"],"profile_1");
+        assert_eq!(p["roles"]["implementation"]["allowed"],serde_json::json!(["default","profile_1"]));
+        assert_eq!(p["coordinator"],"default");
+    }
+    #[test]
     fn remove_profile_can_reload_or_save_the_selected_duplicate() {
-        use waywr_backend::{execution, provider_selection, session_store::Session};
         let mut app = navigation_app();
         let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
         let mut prefs = app.provider_state()["preferences"].clone();
@@ -601,8 +877,16 @@ mod provider_ui_tests {
         app.input(key(KeyCode::Right));
         app.input(key(KeyCode::Delete));
         app.input(key(KeyCode::Char('s')));
+        let saved = persist_profile_save(&mut app, &prefs);
+        assert_eq!(saved["profiles"].as_object().unwrap().len(), 1);
+        assert_eq!(saved["roles"]["review"]["allowed"], serde_json::json!(["default"]));
+        assert_eq!(saved["fallback"]["review"], serde_json::json!([]));
+    }
+
+    fn persist_profile_save(app: &mut App, original: &Value) -> Value {
+        use waywr_backend::{execution, provider_selection, session_store::Session};
         let Some(LiveIntent::Dialogue(mut command)) = app.take_intent() else { panic!("Expected preference save"); };
-        command["command_id"] = serde_json::json!("remove-extra");
+        command["command_id"] = serde_json::json!("remove-profile");
         let root = tempfile::tempdir().unwrap();
         let state = root.path().join(".waywr/state");
         std::fs::create_dir_all(&state).unwrap();
@@ -610,40 +894,56 @@ mod provider_ui_tests {
             "schema_version":1,"state_schema":9,"execution_host":"systemd-user-v1","project_key":"profiles"
         }), true).unwrap();
         let file = root.path().join(".waywr/coordinator.json");
-        execution::write(&file, &prefs, true).unwrap();
+        execution::write(&file, original, true).unwrap();
         let session = Session::open(root.path(), &state, "profiles", "fixture").unwrap();
         let active = provider_selection::current(&session).unwrap();
-        provider_selection::command(&session, &command).unwrap();
+        assert_eq!(provider_selection::command(&session, &command).unwrap()["status"], "accepted");
         let saved = execution::read(&file).unwrap();
-        assert_eq!(saved["profiles"].as_object().unwrap().len(), 1);
-        assert_eq!(saved["roles"]["review"]["allowed"], serde_json::json!(["default"]));
-        assert_eq!(saved["fallback"]["review"], serde_json::json!([]));
         assert_eq!(provider_selection::current(&session).unwrap(), active);
+        saved
     }
 
     #[test]
-    fn remove_profile_keeps_last_profile_and_names_the_default_to_reassign() {
+    fn remove_profile_reassigns_defaults_before_the_first_save() {
         let mut app = navigation_app();
         let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
         app.input(key(KeyCode::Delete));
         assert_eq!(app.provider_names(), ["default"]);
         assert!(app.notice.contains("at least one"));
-
-        app.input(key(KeyCode::Char('+')));
-        app.input(key(KeyCode::Char('2')));
-        app.input(key(KeyCode::Down));
-        app.input(key(KeyCode::Enter));
-        app.input(key(KeyCode::Char('1')));
-        app.input(key(KeyCode::Delete));
-        assert_eq!(app.provider_names(), ["default", "profile_1"]);
-        assert!(app.notice.contains("implementation default"));
+        let prefs = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["providers"]["preferences"];
+        prefs["roles"]["review"] = serde_json::json!({"default":"default","allowed":["default"]});
+        prefs["fallback"]["review"] = serde_json::json!(["default"]);
+        app.input(key(KeyCode::Char('l')));
+        for code in [KeyCode::Char('+'), KeyCode::Left, KeyCode::Delete] {
+            app.input(key(code));
+        }
+        assert_eq!(app.provider_names(), ["profile_1"]);
         assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Char('s')));
+        let original = app.provider_state()["preferences"].clone();
+        let prefs = persist_profile_save(&mut app, &original);
+        assert_eq!(prefs["profiles"].as_object().unwrap().len(), 1);
+        assert_eq!(prefs["coordinator"], "profile_1");
+        assert_eq!(prefs["worker_default"], "profile_1");
+        assert_eq!(prefs["roles"]["review"], serde_json::json!({"default":"profile_1","allowed":["profile_1"]}));
+        assert_eq!(prefs["fallback"]["review"], serde_json::json!([]));
+    }
 
-        app.input(key(KeyCode::Char('2')));
-        app.input(key(KeyCode::Down));
-        app.input(key(KeyCode::Char('i')));
-        app.input(key(KeyCode::Char('1')));
-        app.input(key(KeyCode::Delete));
+    #[test]
+    fn remove_profile_offers_a_draft_replacement_when_several_remain() {
+        let mut app = navigation_app();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for code in [KeyCode::Char('+'), KeyCode::Char('+'), KeyCode::Right, KeyCode::Delete] {
+            app.input(key(code));
+        }
+        assert!(capture(&mut app,80,24,"replacement").contains("Replace default"));
+        app.input(key(KeyCode::Esc));
+        assert_eq!(app.provider_names(), ["default","profile_1","profile_2"]);
+        for code in [KeyCode::Delete, KeyCode::Down, KeyCode::Enter] {app.input(key(code));}
+        assert_eq!(app.provider_names(), ["profile_1","profile_2"]);
+        assert_eq!(app.provider_edit.as_ref().unwrap()["preferences"]["coordinator"], "profile_2");
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Char('l')));
         assert_eq!(app.provider_names(), ["default"]);
     }
 
@@ -727,6 +1027,93 @@ mod provider_ui_tests {
         app.input(key(KeyCode::Right));app.input(key(KeyCode::Enter));
         assert!(matches!(app.take_intent(),Some(LiveIntent::Dialogue(v))if v["action"]=="providers.switch"&&v["payload"]["profile_id"]=="default"));
         assert_eq!(app.composer.text(),"Please document the app");
+    }
+    #[test]
+    fn simple_thinking_edits_the_active_model_and_escape_discards_the_choice() {
+        let mut app = navigation_app();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = serde_json::json!({"version":1});
+        chat["binding"] = serde_json::json!({"generation":2});
+        let state = &mut chat["development"]["providers"];
+        let mut active = state["preferences"]["profiles"]["default"].clone();
+        active["model"] = serde_json::json!("model-01");
+        active["options"]["reasoning"] = serde_json::json!("low");
+        state["coordinator"]["profile"] = active;
+        state["discovery"]["models"][1]["thinking_levels"] = serde_json::json!(["low","high"]);
+        let key = |code| Event::Key(KeyEvent::new(code,KeyModifiers::NONE));
+        app.command("thinking");
+        app.input(key(KeyCode::End));
+        app.input(key(KeyCode::Enter));
+        assert!(capture(&mut app,60,18,"thinking-review").contains("provider-a/model-01"));
+        app.input(key(KeyCode::Esc));
+        assert!(capture(&mut app,60,18,"thinking-back").contains("Choose thinking level"));
+        app.input(key(KeyCode::Esc));
+        assert_eq!(app.modal,Modal::None);
+        assert!(app.take_intent().is_none());
+        assert_eq!(app.provider_state()["coordinator"]["profile"]["options"]["reasoning"],"low");
+    }
+    #[test]
+    fn simple_coordinator_choice_runs_from_picker_to_durable_binding() {
+        use waywr_backend::{execution, provider_selection as routing, session_store::Session};
+        let mut app = navigation_app();
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join(".waywr/state");
+        std::fs::create_dir_all(&state).unwrap();
+        execution::write(&state.join("state-contract.json"), &serde_json::json!({
+            "schema_version":1,"state_schema":9,"execution_host":"systemd-user-v1","project_key":"choose"}),true).unwrap();
+        let prefs = app.provider_state()["preferences"].clone();
+        execution::write(&root.path().join(".waywr/coordinator.json"), &prefs,true).unwrap();
+        let session = Session::open(root.path(), &state,"choose","fixture").unwrap();
+        let catalog = app.provider_state()["discovery"].clone();
+        let chat = app.live.as_mut().unwrap().conversation.as_mut().unwrap();
+        chat["coordination"] = serde_json::json!({"version":1});
+        chat["binding"] = serde_json::json!({"generation":1});
+        chat["development"]["providers"] = routing::snapshot(&session).unwrap();
+        chat["development"]["providers"]["discovery"] = catalog;
+        let last = &mut chat["development"]["providers"]["discovery"]["models"][59];
+        last["thinking_levels"] = serde_json::json!(["off","thorough"]);
+        last["thinking_default"] = serde_json::json!("off");
+        let key = |code| Event::Key(KeyEvent::new(code,KeyModifiers::NONE));
+        app.command("model");
+        app.input(key(KeyCode::End));
+        app.input(key(KeyCode::Enter));
+        assert!(capture(&mut app,80,24,"choose-level").contains("thorough"), "The model picker returned to the settings form");
+        app.input(key(KeyCode::End));
+        app.input(key(KeyCode::Enter));
+        let review = capture(&mut app,80,24,"confirm-choice");
+        assert!(review.contains("model-59") && review.contains("thorough") && review.contains("project context"));
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(mut command)) = app.take_intent() else {panic!("Confirmed choice did not reach service")};
+        assert_eq!(app.modal, Modal::None);
+        command["command_id"] = serde_json::json!("chosen-model");
+        let mut stale = command.clone();
+        stale["payload"]["expected_generation"] = serde_json::json!(0);
+        assert!(routing::command(&session,&stale).is_err());
+        assert_eq!(routing::preferences(&session).unwrap().1,1);
+        let mut changed_destination = command.clone();
+        changed_destination["payload"]["profile"]["transport"]["destination"]["provider"] = serde_json::json!("other-route");
+        assert!(routing::command(&session,&changed_destination).is_err());
+        assert_eq!(routing::preferences(&session).unwrap().1,1);
+        let accepted = routing::command(&session,&command).unwrap();
+        assert_eq!(routing::command(&session,&command).unwrap(),accepted);
+        assert_eq!(routing::current(&session).unwrap()["profile"]["model"],"model-00");
+        let pending = routing::snapshot(&session).unwrap();
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["providers"] = pending;
+        let header = app.model_header_label().unwrap();
+        assert!(header.contains("Active") && header.contains("model-00") && header.contains("Pending") && header.contains("model-59"));
+        routing::advance_switch(&session).unwrap();
+        let reopened = Session::open_existing(root.path(), &state,"choose","fixture").unwrap();
+        let active = routing::current(&reopened).unwrap();
+        assert_eq!(active["profile"]["model"],"model-59");
+        assert_eq!(active["profile"]["options"]["reasoning"],"thorough");
+        let (prefs, _) = routing::preferences(&reopened).unwrap();
+        assert_eq!(prefs.profile_value(&prefs.worker_default).unwrap()["model"],"model-00");
+        assert_eq!(prefs.profile_value(&prefs.coordinator).unwrap(),active["profile"]);
+        let policy = routing::discussion_policy(&reopened).unwrap();
+        let (_, next) = routing::execution(&reopened,"coordinator",&Value::Null,None,&policy,"next discussion").unwrap();
+        assert_eq!(next["profile"],active["profile"]);
+        assert_eq!(routing::switch(&reopened).unwrap()["status"],"applied");
     }
     #[test]
     fn switch_enter_applies_saved_model_under_the_same_profile_name() {
@@ -868,6 +1255,8 @@ mod provider_ui_tests {
         app.input(key(KeyCode::Enter));
         app.input(key(KeyCode::Tab));
         assert!(!app.provider_typing,"Tab accepts the field and returns to form navigation");
+        assert!(app.provider_body().1.contains("› name:"));
+        app.input(key(KeyCode::Tab));
         assert!(app.provider_body().1.contains("› provider:"));
     }
     #[test]

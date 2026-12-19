@@ -116,7 +116,7 @@ pub fn preferences_from_catalog(catalog:&Value)->Result<Value,String>{
     Ok(json!({"schema_version":3,"profile":"development-profiles-v1","profiles":{"default":profile},
         "coordinator":"default","worker_default":"default","roles":{
             "coordinator":{"default":"default","allowed":["default"]},"implementation":{"default":"default","allowed":["default"]},
-            "review":{"default":"default","allowed":["default"]}},"fallback":{"coordinator":[],"implementation":[],"review":[]},
+            "review":{"default":"default","allowed":["default"]},"qa":{"default":"default","allowed":["default"]}},"fallback":{"coordinator":[],"implementation":[],"review":[],"qa":[]},
         "concurrency":2,"dependency_network":true,"main_policy":"checked-fast-forward","quality_preference":""}))
 }
 pub fn prepare(directory:&Path,packet:&Value,instruction:&str)->Result<(Vec<String>,BTreeMap<String,String>),String>{
@@ -132,8 +132,11 @@ pub fn prepare(directory:&Path,packet:&Value,instruction:&str)->Result<(Vec<Stri
         let intent=read(&directory.join("intent.json"))?;
         json!({"project_key":intent["project_key"],"turn_id":packet["turn_id"],"attempt_id":intent["attempt_id"],"packet_sha256":intent["packet_sha256"]})
     }else{Value::Null};
-    let request=json!({"protocol":1,"packet":packet,"config":snapshot,"instructions":instruction,"control_scope":control_scope,
+    let mut request=json!({"protocol":1,"packet":packet,"config":snapshot,"instructions":instruction,"control_scope":control_scope,
         "schema":crate::development::result_schema(packet),"directory":directory});
+    if crate::development::assignment_outcome::enabled(packet) {
+        request["incomplete_schema"] = crate::development::assignment_outcome::schema();
+    }
     write_bytes(&directory.join("prompt.txt"),&serde_json::to_vec(&request).map_err(|e|e.to_string())?,true)?;
     let argv=vec![p["client"]["binary"].as_str().ok_or("Runtime binary missing")?.to_owned(),
         p["runtime"]["entry"].as_str().ok_or("Runtime entry missing")?.to_owned(),"run".into()];

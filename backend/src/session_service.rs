@@ -21,8 +21,9 @@ impl Drop for ReadPermit<'_>{fn drop(&mut self){self.0.fetch_sub(1,Ordering::Seq
 
 pub struct Config {pub project:PathBuf,pub state:PathBuf,pub key:String,pub release:String,
     pub ipc:PathBuf,pub herdr_socket:PathBuf,pub runner:PathBuf,pub frontend:PathBuf}
-pub struct Service {pub session:Session,pub config:Config,pub generation:u64,
-    writer:Arc<DbWriter>,shutting_down:AtomicBool,shutdown_signal:watch::Sender<bool>,
+pub struct Service {
+    preview_retries: Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,pub session:Session,pub config:Config,pub generation:u64,
+    state_directory:fs::File,writer:Arc<DbWriter>,shutting_down:AtomicBool,shutdown_signal:watch::Sender<bool>,
     dispatch_gate:Mutex<()>,attach_gate:Mutex<()>,output_reads:AtomicUsize,host:bool,conversation:bool}
 
 fn frame(kind:&str,id:&str,body:Value)->Value{json!({"v":1,"kind":kind,"request_id":id,"body":body})}
@@ -113,6 +114,21 @@ fn compatible_frontend(executable:&Path)->Result<bool,String>{
 }
 
 impl Service {
+    // Retry local checkout conflicts on the scheduler without polling Git on every tick.
+    pub(crate) fn preview_retry_due(&self, work: &str, operation: &str) -> Result<bool, String> {
+        let mut retries = self.preview_retries.lock().map_err(|e| e.to_string())?;
+        let now = std::time::Instant::now();
+        retries.retain(|_, deadline| *deadline > now);
+        let key = (work.to_owned(), operation.to_owned());
+        if retries.contains_key(&key) { return Ok(false); }
+        retries.insert(key, now + Duration::from_secs(15));
+        Ok(true)
+    }
+    fn state_at_registered_path(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.state_directory.metadata().ok().zip(fs::metadata(&self.config.state).ok())
+            .is_some_and(|(opened, current)| opened.dev() == current.dev() && opened.ino() == current.ino())
+    }
     fn write_dispatch_phase(&self,phase:&Value)->Result<(),String>{
         if !self.host{return Ok(());}
         let path=self.session.workflow.state.join("supervision/fence.lock");
@@ -147,7 +163,8 @@ impl Service {
         let owner=session.workflow.state.join("supervision/owner.json");
         let generation=if owner.exists(){read(&owner)?["generation"].as_u64().ok_or("invalid owner generation")?+1}else{1};
         let (shutdown_signal,_)=watch::channel(false);
-        Ok(Self{session,config,generation,writer,shutting_down:AtomicBool::new(false),
+        let state_directory=fs::File::open(&config.state).map_err(|e|e.to_string())?;
+        Ok(Self{preview_retries:Mutex::default(),session,config,generation,state_directory,writer,shutting_down:AtomicBool::new(false),
             shutdown_signal,dispatch_gate:Mutex::new(()),attach_gate:Mutex::new(()),
             output_reads:AtomicUsize::new(0),host,conversation})
     }
@@ -174,10 +191,11 @@ impl Service {
         let service=self.clone();
         let (_owner,std_listener)=tokio::task::spawn_blocking(move||->Result<_,String>{
             let owner=FileLock::exclusive(&service.session.workflow.state.join("session/service.lock"))?;
+            crate::project_layout::finish_project_move(&service.session.project,&service.config.state,&service.config.key)?;
             service.publish_owner()?;
             if service.conversation{service.session.conversation_retire_stranded_mock()?;}
             let parent=service.config.ipc.parent().ok_or("IPC socket has no parent")?;
-            fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+            crate::execution::create_runtime_dirs(parent).map_err(|e|e.to_string())?;
             fs::set_permissions(parent,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;
             if service.config.ipc.exists(){
                 match UnixStream::connect(&service.config.ipc){
@@ -278,7 +296,7 @@ impl Service {
             let wait=if request["kind"]=="events_read"{request["body"]["wait_ms"].as_u64().unwrap_or(0).min(1000)}else{0};
             let permit=match slots.clone().try_acquire_owned(){Ok(permit)=>permit,Err(_)=>{
                 timeout(Duration::from_secs(10),send_async(&mut peer,&frame("error",&id,
-                    json!({"code":"busy","message":"Project service dispatch capacity reached before acceptance"})))).await
+                    json!({"code":"busy","execution_state":"not_accepted","message":"Project service dispatch capacity reached before acceptance"})))).await
                     .map_err(|_|"Busy reply timed out".to_owned())??;continue;
             }};
             let service=self.clone();let view_grant=view.clone();
@@ -299,6 +317,14 @@ impl Service {
     }
     fn dispatch(&self,request:&Value,pid:u32)->Result<(String,Value),String>{
         let kind=request["kind"].as_str().ok_or("missing request kind")?;
+        if kind=="session.location" {
+            use std::os::unix::fs::MetadataExt;
+            let state=self.state_directory.metadata().map_err(|e|e.to_string())?;
+            return Ok(("session.location_result".into(),json!({"key":self.session.key,"device":state.dev(),"inode":state.ino()})));
+        }
+        if !self.state_at_registered_path() {
+            return Ok(("error".into(),json!({"code":"project_moved","message":"Project moved. Open Waywr in the new folder."})));
+        }
         let body=&request["body"];
         let result=(||->Result<(&str,Value),String>{match kind{
             "snapshot"=>{
@@ -369,7 +395,7 @@ impl Service {
     }
     fn dispatch_view(&self,request:&Value,grant:&Value)->Result<(String,Value),String>{
         let body=&request["body"];
-        if request["kind"]!="operation.output.read" ||
+        if !self.state_at_registered_path() || request["kind"]!="operation.output.read" ||
             body["task_id"]!=grant["task_id"] || body["stage"]!=grant["stage"] ||
             body["attempt_id"]!=grant["attempt_id"]{
             return Ok(("error".into(),json!({"code":"read_only_scope",
@@ -500,25 +526,37 @@ impl Service {
         let mut operations=Vec::new();
         if self.session.development(){
             let active_only=body["active_only"].as_bool().unwrap_or(false);
-            let active:std::collections::BTreeSet<String>=self.session.development_records("unit")?.into_iter()
-                .filter(|unit|unit["work_id"]==task_id && unit["status"]=="running")
-                .filter_map(|unit|unit["operation_id"].as_str().map(str::to_owned)).collect();
+            let db = self.session.workflow.connection()?;
+            let mut query = db.prepare("SELECT json_extract(record_json,'$.operation_id')
+                FROM development_records WHERE kind='unit' AND work_id=?1 AND json_extract(record_json,'$.status')='running'
+                UNION SELECT json_extract(record_json,'$.pending.operation_id') FROM development_records
+                WHERE kind='workflow' AND id=?1 AND json_extract(record_json,'$.status')='running'
+                AND json_extract(record_json,'$.pending.kind')='coordinate'").map_err(|e| e.to_string())?;
+            let active = query.query_map([task_id], |r| r.get::<_,Option<String>>(0)).map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?.into_iter().flatten()
+                .collect::<std::collections::BTreeSet<_>>();
             let root=self.session.workflow.state.join("session/development").join(task_id);
             if root.is_dir(){
-                let mut dirs=fs::read_dir(&root).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-                dirs.sort_by_key(|e|e.file_name());
-                for entry in dirs {
-                    let stage=entry.file_name().to_string_lossy().into_owned();
-                    if active_only && !active.contains(&stage){continue;}
-                    if !entry.path().join("operation.json").is_file(){continue;}
-                    let operation=read(&entry.path().join("operation.json"))?;
-                    if !entry.path().join("active-host-attempt.json").exists(){
+                let dirs = if active_only {
+                    active.iter().filter(|id| Path::new(id).file_name() == Some(id.as_str().as_ref()))
+                        .map(|id| root.join(id)).collect::<Vec<_>>()
+                } else {
+                    let mut dirs = fs::read_dir(&root).map_err(|e| e.to_string())?
+                        .map(|entry| entry.map(|e|e.path())).collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
+                    dirs.sort();
+                    dirs
+                };
+                for dir in dirs {
+                    let stage=dir.file_name().unwrap().to_string_lossy().into_owned();
+                    if !dir.join("operation.json").is_file(){continue;}
+                    let operation=read(&dir.join("operation.json"))?;
+                    if !dir.join("active-host-attempt.json").exists(){
                         operations.push(json!({"stage":stage,"attempt_id":null,"status":"prepared",
                             "output_available":false,"terminal":false,
                             "activity":{"status":"starting","label":"Starting · waiting for host attempt"}}));
                         continue;
                     }
-                    let attempt=Attempt::load(&self.session.workflow.state,&entry.path())?;
+                    let attempt=Attempt::load(&self.session.workflow.state,&dir)?;
                     let activity=if active.contains(&stage){crate::worker_activity::current(&attempt.directory)}else{Value::Null};
                     operations.push(json!({"stage":stage,"attempt_id":attempt.id,"provider":operation["provider"],"model":operation["model"],
                         "terminal":attempt.directory.join("receipt.json").exists(),
@@ -652,7 +690,14 @@ impl Service {
         if self.session.continuous()&&matches!(body["action"].as_str(),Some("withdraw_queued"|"continue_held"|"confirm_question_disposition")){return self.session.dialogue_command(body)}
         if self.session.scope_enabled() && !self.session.development() && !matches!(body["action"].as_str(),Some("submit_message"|"select_coordinator"|"cancel_conversation"|"stop_session"|"resume_session"|"answer_conversation"|"save_proposal_revision"|"authorize_scope")){return Ok(json!({"status":"rejected","code":"outside_increment","message":"Scope only: worker execution, admission and consultation are unavailable"}));}
         if self.session.development()&&body["action"].as_str().is_some_and(|a|a.starts_with("candidate.")){let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;return crate::candidate::command(&self.session,body)}
-        if self.session.development()&&body["action"]=="project.setup" {return crate::project_workflow::command(&self.session,body)}
+        if self.session.development() && body["action"] == "delivery.manage" {
+            let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
+            return crate::deliverable::command(&self.session,body);
+        }
+        if self.session.development() && body["action"] == "project.setup" {
+            let _fence = FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
+            return crate::project_workflow::command(&self.session, body);
+        }
         if self.session.development() && matches!(body["action"].as_str(),Some("development.resume"|"development.steer"|"development.reply"|"development.cancel")) {let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;return self.session.development_command(body)}
         if crate::provider_selection::enabled(&self.session) && body["action"].as_str().is_some_and(|a|a.starts_with("providers.")){
             let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
@@ -818,7 +863,10 @@ impl Service {
     fn attach_direct(&self,pid:u32,payload:&Value)->Result<Value,String>{
         let _guard=self.attach_gate.lock().map_err(|e|e.to_string())?;
         // Serialize new UI claims with the launcher's quiescent service handover.
-        let _execution=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
+        let _execution = FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))
+            .map_err(|error| if error.starts_with("Already owned:") {
+                "busy: Project supervision is updating. Terminal attachment can retry.".to_owned()
+            } else { error })?;
         let executable=fs::read_link(format!("/proc/{pid}/exe")).map_err(|e|e.to_string())?;
         if fs::canonicalize(&self.config.frontend).ok().as_ref()!=Some(&executable) &&
             !(self.host && compatible_frontend(&executable)?){
@@ -1061,7 +1109,7 @@ impl Service {
             directory.join("invocation-reservation.json").exists(){
             return Err("Retry requires an exhausted group of positively retired, never-executed attempts".into());
         }
-        fs::create_dir_all(&grant_dir).map_err(|e|e.to_string())?;
+        crate::execution::create_runtime_dirs(&grant_dir).map_err(|e|e.to_string())?;
         let record=json!({"schema_version":1,"command_id":command,"task_id":task_id,
             "operation_id":read(&directory.join("operation.json"))?["operation_id"],
             "previous_attempt":attempt.id,"retired_attempts":entries.len(),
@@ -1536,7 +1584,21 @@ mod tests {
         assert!(list["operations"][0]["attempt_id"].is_string());
         assert_eq!(list["operations"][0]["activity"]["label"],"Running: cargo test");
         assert!(!list.to_string().contains("never display"));
-        assert_eq!(service.operation_list(&json!({"task_id":id})).unwrap()["operations"].as_array().unwrap().len(),3);
+        // The next coordinator call runs alongside the worker; historical stages stay excluded.
+        let work = json!({"work_id":id,"status":"running","pending":{"kind":"coordinate","operation_id":"coord"}});
+        db.execute("INSERT INTO development_records VALUES('workflow',?1,?1,?2)",rusqlite::params![id,work.to_string()]).unwrap();
+        let coord = state.join("session/development").join(id).join("coord");
+        operation::prepare_host(&state,&coord,&json!({"schema_version":1,"operation_kind":"development-coordinator",
+            "operation_id":"coord","task_id":id,"task_version":1,"run_id":id,"stage":"coordinate",
+            "role":"coordinator","provider":"fake","model":"fake","message":"fixture"}),key).unwrap();
+        let attempt=Attempt::create(&state,&coord,key,&service.config.runner,&service.session.release,service.generation).unwrap();
+        write(&attempt.directory.join("runtime-progress.json"), &json!({"activity":{"label":"Reading files"},
+            "usage":{"input":1234,"context_tokens":1500,"context_window":4096}}), false).unwrap();
+        let concurrent=service.operation_list(&json!({"task_id":id,"active_only":true})).unwrap();
+        assert_eq!(concurrent["operations"].as_array().unwrap().len(),2);
+        assert_eq!(concurrent["operations"][0]["stage"],"coord");
+        assert_eq!(concurrent["operations"][0]["activity"]["usage"]["input"],1234);
+        assert_eq!(service.operation_list(&json!({"task_id":id})).unwrap()["operations"].as_array().unwrap().len(),4);
         assert!(service.operation_list(&json!({"task_id":"other","active_only":true})).is_err());
         service.writer.shutdown().unwrap();
     }
@@ -1816,6 +1878,48 @@ mod tests {
     }
 
     #[test]
+    fn reattached_idle_service_clears_previous_scheduler_warning() {
+        let root = TempDir::new().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let state = project.join(".waywr/state");
+        let key = "a".repeat(32);
+        let socket = root.path().join("runtime/project.sock");
+        let binary = std::env::current_exe().unwrap();
+        let config = || Config {
+            project: project.clone(), state: state.clone(), key: key.clone(), release: "isolated-rust".into(),
+            ipc: socket.clone(), herdr_socket: root.path().join("no-herdr.sock"),
+            runner: binary.clone(), frontend: binary.clone(),
+        };
+        let previous = Service::new(config()).unwrap();
+        previous.publish_owner().unwrap();
+        previous.session.service_attention(Some("previous scheduler fault"), 2).unwrap();
+        previous.writer.shutdown().unwrap();
+        drop(previous);
+
+        let service = Arc::new(Service::new(config()).unwrap());
+        let owner = thread::spawn(move || service.serve());
+        let mut peer = connected(&socket, &key);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let snapshot = loop {
+            send(&mut peer, &frame("snapshot", "status", json!({}))).unwrap();
+            let reply = read_frame(&mut peer).unwrap().unwrap();
+            assert_eq!(reply["kind"], "snapshot");
+            if reply["body"]["service_attention"].is_null() || std::time::Instant::now() >= deadline {
+                break reply["body"].clone();
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        send(&mut peer, &frame("command", "stop", json!({"command_id":"stop","action":"stop_session",
+            "expected_state_revision":snapshot["state_revision"],"payload":{}}))).unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap().unwrap()["body"]["status"], "accepted");
+        drop(peer);
+        owner.join().unwrap().unwrap();
+        assert!(snapshot["service_attention"].is_null(), "reattached idle service still reports recovery");
+        assert_eq!(snapshot["tasks"], json!([]));
+    }
+
+    #[test]
     fn unexpected_scheduler_fault_stops_after_three_and_keeps_ipc_state_readable(){
         let root=TempDir::new().unwrap();
         let project=root.path().join("project");fs::create_dir_all(&project).unwrap();
@@ -1844,27 +1948,37 @@ mod tests {
 impl Service {
     async fn project_history_async(self:Arc<Self>){
         let mut projected_revision=None;
-        while !self.shutting_down.load(Ordering::SeqCst){let service=self.clone();let previous=projected_revision.clone();
+        while !self.shutting_down.load(Ordering::SeqCst){if !self.state_at_registered_path(){time::sleep(Duration::from_millis(500)).await;continue;}
+            let service=self.clone();let previous=projected_revision.clone();
             let result=tokio::task::spawn_blocking(move||->Result<Option<u64>,String>{let revision=service.session.current_revision()?;if previous==Some(revision){return Ok(previous)}
                 let pending=crate::request_history::project(&service.session)?;Ok(if pending{None}else{Some(revision)})
             }).await;
-            match result {Ok(Ok(revision))=>projected_revision=revision,other=>{let path=self.session.workflow.state.join("history/projection-attention.json");let body=json!({"status":"attention","reason":format!("{other:?}"),"action":"Committed source events remain saved; preserve and reconcile the history projection"});let _=tokio::task::spawn_blocking(move||{if read(&path).ok().as_ref()!=Some(&body){let _=write(&path,&body,false);}}).await;}}
+            match result {Ok(Ok(revision))=>projected_revision=revision,other if self.state_at_registered_path()=>{let path=self.session.workflow.state.join("history/projection-attention.json");let body=json!({"status":"attention","reason":format!("{other:?}"),"action":"Committed source events remain saved; preserve and reconcile the history projection"});let _=tokio::task::spawn_blocking(move||{if read(&path).ok().as_ref()!=Some(&body){let _=write(&path,&body,false);}}).await;},_=>{}}
             time::sleep(Duration::from_millis(500)).await;
         }
-        let service=self.clone();let _=tokio::task::spawn_blocking(move||crate::request_history::project(&service.session)).await;
+        if self.state_at_registered_path(){let service=self.clone();let _=tokio::task::spawn_blocking(move||crate::request_history::project(&service.session)).await;}
     }
     async fn schedule_async(self:Arc<Self>){
         let mut failures=0u8;
+        // An earlier owner may have stopped between recording a fault and its next healthy tick.
+        let mut clear_attention_on_success = true;
         while !self.shutting_down.load(Ordering::SeqCst){
             let service=self.clone();
+            if !self.state_at_registered_path(){time::sleep(Duration::from_millis(250)).await;continue;}
             let result=tokio::task::spawn_blocking(move||service.tick()).await
                 .unwrap_or_else(|error|Err(format!("Project scheduler task failed: {error}")));
             match result{
                 Ok(())=>{
-                    if failures>0{let service=self.clone();let _=tokio::task::spawn_blocking(move||service.session.service_attention(None,0)).await;}
+                    if clear_attention_on_success {
+                        let service = self.clone();
+                        let cleared = tokio::task::spawn_blocking(move || service.session.service_attention(None, 0)).await;
+                        clear_attention_on_success = !matches!(cleared, Ok(Ok(())));
+                    }
                     failures=0;
                 }
                 Err(error)=>{
+                    if !self.state_at_registered_path(){continue;}
+                    clear_attention_on_success = true;
                     failures=failures.saturating_add(1).min(3);
                     let service=self.clone();
                     let _=tokio::task::spawn_blocking(move||{
@@ -1927,6 +2041,7 @@ impl Service {
             if !self.session.development()&&fresh_packet["execution"]["mode"]=="native"{
                 fresh_packet["execution"]=crate::provider_selection::with_client(fresh_packet["execution"].clone());
             }
+            if self.session.development() && self.session.development_record("chat-capacity",id)?.is_some_and(|r|r["refusal"]["can_compact"]==true) {fresh_packet["minimal_context"]=json!(true);}
             // Scope packet construction includes bounded development context before its final check.
             if fresh_packet["execution"]["profile"]=="development-profiles-v1"{if let Err(error)=crate::development_context::prepare(&self.session,&directory,&mut fresh_packet){self.session.conversation_block_queued(id,&error)?;return Ok(())}}
             let limit=if fresh_packet["execution"]["profile"]=="development-profiles-v1"{crate::development_context::MEMORY_LIMIT}else{crate::native_contract::PACKET_LIMIT};
@@ -2127,6 +2242,12 @@ impl Service {
                         "action":"reconcile exact unit; never repeat start"}),true);
             }
             return Ok(None);
+        }
+        if attempt.directory.join("result.json").is_file() {
+            if let Some(receipt) = attempt.reconcile_completed_coordinator(&self.session.key)
+                .map_err(|detail| OpError { kind: ErrorKind::Uncertain, detail })? {
+                return Ok(Some(receipt));
+            }
         }
         let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()
             .map_err(|e|OpError::from(e.to_string()))?;

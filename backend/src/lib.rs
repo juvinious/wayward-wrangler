@@ -38,6 +38,7 @@ pub mod task_scope;
 
 pub mod continuous;
 pub mod continuous_adapter;
+pub mod deliverable;
 pub mod development;
 pub mod development_context;
 pub mod development_recovery;

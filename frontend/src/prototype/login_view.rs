@@ -1,6 +1,7 @@
 // Ephemeral local provider authentication; deliberately absent from journal/drafts.
 #[derive(Default)]
 struct LoginView {
+    assignment:Option<Value>,
     providers:Vec<Value>,provider:usize,method:usize,stage:u8,
     prompt:Value,prompt_id:String,input:Composer,choice:usize,status:String,url:String,return_settings:bool,
 }
@@ -27,6 +28,24 @@ impl App {
             },
             Some("auth.completed")=>{
                 login.stage=3;login.prompt=Value::Null;login.input=Composer::default();login.url.clear();
+                if let Some(choice)=login.assignment.take() {
+                    let answer=match event["status"].as_str(){
+                        Some("authenticated")=>Some("retry"),
+                        Some("failed") if choice["fallback_available"]==true=>Some("fallback"),
+                        _=>None,
+                    };
+                    self.login=None;
+                    self.open(Modal::Actions);
+                    if let Some(answer)=answer {
+                        let mut payload=choice["reply"].clone();
+                        payload["text"]=serde_json::json!(answer);
+                        self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"development.reply","payload":payload})));
+                        self.modal=Modal::None;
+                        self.notice=if answer=="retry"{"Signed in. Retrying the assignments."}else{"Sign-in failed. Requesting the approved fallback."}.into();
+                    } else {self.notice="Sign-in incomplete. The assignments are waiting in F9.".into();}
+                    self.mark();
+                    return;
+                }
                 login.status=match event["status"].as_str(){Some("authenticated")=>"Signed in. Credentials saved privately. Send again when ready; held messages will not retry automatically.",Some("cancelled")=>"Sign-in cancelled. Your draft and project work are unchanged.",_=>"Sign-in did not complete. Check provider/account setup and try again."}.into();
                 self.notice=login.status.clone();
             },
@@ -41,8 +60,8 @@ impl App {
             if k.kind==KeyEventKind::Repeat&&k.code==KeyCode::Enter{return;}
             if matches!(k.code,KeyCode::PageUp|KeyCode::PageDown){self.modal_scroll=if k.code==KeyCode::PageUp{self.modal_scroll.saturating_sub(8)}else{self.modal_scroll.saturating_add(8).min(self.modal_scroll_limit)};self.mark();return;}
             if k.code==KeyCode::Esc||(k.modifiers.contains(KeyModifiers::CONTROL)&&k.code==KeyCode::Char('c')){
-                if k.code==KeyCode::Esc&&login.stage==1{login.stage=0;self.mark();return;}
-                let parent=if login.return_settings{Modal::Settings}else{Modal::None};
+                if k.code==KeyCode::Esc&&login.stage==1&&login.assignment.is_none(){login.stage=0;self.mark();return;}
+                let parent=if login.assignment.is_some(){Modal::Actions}else if login.return_settings{Modal::Settings}else{Modal::None};
                 if login.stage==2{self.intent(LiveIntent::AuthCancel);self.notice="Sign-in cancelled; draft and project work retained".into();}
                 self.login=None;self.modal=parent;self.mark();return;
             }
@@ -94,6 +113,7 @@ impl App {
         let Some(login)=&self.login else{return ("Sign in".into(),"No sign-in is active.".into());};
         let provider=login.providers.get(login.provider).and_then(|p|p["id"].as_str()).unwrap_or("provider");
         let mut body="Provider/account authentication, shared by its models. Model choice and project authority stay unchanged.\n\n".to_owned();
+        if let Some(q)=&login.assignment {body=format!("{}\n\n",q["reason"].as_str().unwrap_or("Sign in to resume the assignments."));}
         match login.stage{
             0=>{
                 body.push_str("Choose provider (Up/Down, Enter):\n");

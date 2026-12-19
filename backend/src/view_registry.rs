@@ -2,7 +2,7 @@
 //! A grant has no execution authority and is never put in a model packet.
 use crate::execution::{FileLock,random_token,read,write};
 use serde_json::{Value,json};
-use std::{fs,path::{Path,PathBuf}};
+use std::path::{Path,PathBuf};
 
 fn valid_id(value:&str)->bool{value.len()==32 && value.bytes().all(|b|b.is_ascii_hexdigit() && !b.is_ascii_uppercase())}
 pub fn intent(state:&Path,id:&str)->Result<Value,String>{
@@ -60,7 +60,6 @@ pub fn workspace_record(state:&Path,server:&Value)->Result<PathBuf,String>{
     Ok(state.join("views/workspaces").join(format!("{digest}.json")))
 }
 pub fn record_workspace_intent(path:&Path,label:&str,server:&Value)->Result<(),String>{
-    fs::create_dir_all(path.parent().ok_or("View workspace path has no parent")?).map_err(|e|e.to_string())?;
     write(&path.with_extension("intent.json"),&json!({"schema_version":1,"label":label,"server":server}),true)
 }
 

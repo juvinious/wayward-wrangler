@@ -1,14 +1,15 @@
 # Waywr handoff
 
-Waywr v0.1.0 is published as the latest normal Linux release. The installation
-and release preparation PRs merged through CI. The tag workflow validated the
-source, built the bundle and passed its security audit. Its final tag lookup
-failed. The verified job artifacts and notes were published from that run, then
-the public latest installer returned `waywr 0.1.0 (v0.1.0)` in an isolated prefix.
+Waywr v0.2.0 is ready for maintainer review. Release commit `7ee600c` produced
+the local Linux bundle. An isolated installation of the published v0.1.0
+upgraded through `waywr update` and reopened the same project with its draft,
+saved settings history, custom profile, and branch selection intact. The
+packaged installer and slow IPC checks passed. Both checks used local download
+transport and direct project services.
 
-This branch corrects the publish lookup. The regression uses real annotated
-and lightweight Git refs and checks that a mismatch prevents publication.
-The next tag will exercise the corrected publisher on GitHub.
-
-[Installation](distribution.md) · [Release guide](releases.md) ·
-[Task-based QA](agents/task-profile-routing.md)
+PR #26 passed audit and CodeQL on `c6757ab`. Linux CI expected detailed
+usage in Simple view. The corrected reopen check verifies the compact summary,
+switches to Advanced, and verifies the usage and saved profile after reopening.
+The exact CI invocation passed locally. Next: push the test fix and confirm
+hosted Linux CI before merging and tagging the reviewed main commit.
+[Release guide](releases.md) · [Workboard trial](reports/workboard-review-repair.md)

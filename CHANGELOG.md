@@ -4,6 +4,16 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+- Review, revise, and approve plans in Simple view. Use Advanced or `/status` for detailed activity and usage.
+- New projects deliver checked work to `waywr-work`. Review it there and use `/deliverable` to merge into the configured target branch.
+- Assign named profiles to coordinator, worker, reviewer, and QA roles. Set a project worker limit and resolve sign-in requests from the inbox.
+- Coordinator questions and deliveries ring the terminal bell. Answer with Shift+← or F9, attach a project text file with Ctrl-O, and see your responses in chat history.
+- QA runs available checks, records outstanding prerequisites, and shares check output with the coordinator.
+- Coordinators can return submissions for repair, resume a worker’s saved changes, and read long histories and check output in pages.
+- Reopen moved projects with their drafts and worktrees. Idle service upgrades can clean up verified leftover worker processes.
+
 ## [0.1.0] - 2026-12-15
 
 - Open a project in the terminal, approve a plan, and follow delegated work through review, checks and local delivery.

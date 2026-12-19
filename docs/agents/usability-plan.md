@@ -11,40 +11,68 @@ of completed ordinary use.
    do not reintroduce native model allowlists or provider-specific coordinators.
 2. Application fluidity and distribution. Interrupt/leave/pause, live input,
    compatible busy attachment and obsolete-session renewal are implemented.
-   Complete public install, update and uninstall using the existing paired bundle.
+   Public install and update shipped in v0.1.0. Uninstall remains planned.
 3. Coordination through a substantial application. Use actual task delivery across
    selected models to improve it; catalog coverage and fixtures are insufficient.
 
-## Current priority
+## Plan review checkpoint and next slice
 
-Finish build, installation and upgrades on this branch, then hand it to the
-user for review and merge. Carry usability and delegated QA into the next
-branch. The [QuickCalc result](release-acceptance.md#quickcalc-live-result)
-satisfies the ordinary workflow trial for this checkpoint.
+Simple view opens a readable approval decision and accepts natural-language
+revision requests. Advanced retains the detailed scope editor. Isolated
+acceptance covers revising a plan and approving the updated revision.
 
-## Completed local slice: public installation
+Combined checks now surface recognizable missing tools and packages on the main
+screen. F9 reruns the saved commands after setup. An isolated project exercised
+failure, operator recheck and coordinator continuation on the same revision.
+See [check prerequisites](../ordinary-project-workflow.md#when-a-check-needs-a-system-dependency).
 
-- **Outcome:** public HTTPS downloads need neither gh nor login, select the latest
-  stable release by default and accept an explicit version. A real isolated
-  archive installs through the stable launcher and opens the CLI/service/TUI.
-- **Original failure:** exact-version installation called authenticated gh;
-  installation without a version was rejected before download. Both behavioral
-  failures were observed before changing the installer.
-- **Acceptance:** actual archive/install/CLI components in isolated HOME pass;
-  only HTTPS transport is a fixture. Corrupt/missing downloads preserve an
-  existing selected release. Unit checks retain digest/archive validation and
-  explicit private opt-in. Node >=22.19, Git and flock are checked before download.
-- **Limits:** no public release download has occurred; Node remains external.
-  No operator installation, account call, remote change or publication occurred.
+Simple view pins the open topic’s activity and required action above the
+composer. Both views show agent messages, live activity and elapsed time. Advanced includes inline usage and detailed service events. Simple offers usage through `/status`. Terminal checks cover
+assignment, coordinator, checks, question and delivery, plus reconnecting and
+a stopped scheduler. See [everyday status](../tui-controls.md).
 
-See the [installer report](../reports/public-installer-2026-11-11.md) for exact
-scope/artifacts. The latest hosted build reached packaged TUI startup; the earlier
-builder DNS failure is no longer its current blocker. The
-[CI review](../reports/ci-review-2026-11-12.md) records the startup fix and pending
-hosted rerun. Remaining distribution items include uninstall, first
-release/publication and Debian packaging. Do not
-silently include these in the completed authentication fix. Update-source metadata ships with the installer. Artifact collection is deferred. No global/private Node
-provisioning or cross-platform expansion was added.
+Simple view now takes the coordinator from model and thinking selection to one
+context-sharing confirmation. A stored switch applies after the current turn.
+The isolated acceptance checks the active and pending labels, next-call routing
+and worker profile after reopening. See [model selection](../provider-selection.md#runtime-and-model-selection).
+
+The [team controls](../provider-selection.md#team-profiles-and-max-workers) support
+role defaults, per-assignment choices and a project worker limit. Isolated checks
+cover named-profile selection, mixed worker/reviewer packets, live project limits
+and ceilings retained in approved requests. Simple plan review shows the team
+and F6 shows reserved assignment models.
+
+The operator verified revision, approval, delegation, detach, reopen and final
+delivery on a live follow-up, and checked Simple, Advanced and `/status`.
+The subsequent [Workboard trial](../reports/workboard-review-repair.md) reached
+local `main` after operator verification of the application and its editor handbook.
+
+## Coordinator continuity and delegated QA
+
+The [provider guide](../provider-selection.md#when-the-coordinator-hits-a-provider-limit)
+describes the implemented call boundaries and recovery actions. Coverage includes
+the shared bridge, two HTTP protocols through the runner, and a service handover
+with a previously reserved worker and a reopened project. The scheduler test
+uses saved receipts and a fixture worker result. Live account exhaustion remains
+unverified. Keep discussion grants, request policy and task pins distinct when
+extending routing. See [delegated verification](task-profile-routing.md#delegated-verification) for tester routing, observed results and verification limits.
+
+## Workflow recovery checkpoint
+
+The operator confirmed the live task recovered and completed after its request
+log exceeded the old reader limit. Waywr rebuilds model-facing history from
+committed events and collapses repeated attention notices. History, Git output,
+records and captured checks share the same paged evidence store. Provider context
+limits and mandatory packet inputs still apply.
+
+Delivered follow-ups now get a fresh approvable workflow. F9 opens the current
+topic's requests and accepts answers to individual questions while preserving
+the draft. Both preceded this slice. QuickCalc completed the
+[ordinary workflow trial](release-acceptance.md#quickcalc-live-result).
+The operator also confirmed the terminal delivery bell.
+
+The [installer report](../reports/public-installer-2026-11-11.md) records the
+earlier local acceptance. The [release guide](../releases.md) covers publication.
 
 ## Preserve while implementing
 

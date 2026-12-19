@@ -9,13 +9,18 @@ current requirements, one approved policy, frozen execution selection, unresolve
 findings and relevant execution state remain mandatory. Repeated policy/routing,
 completed reports and resolved obligation rationale become concise outcomes and
 exact evidence references. Existing approvals and provider pins are unchanged.
+Check output, manifest and continuation references for project-local state are
+saved relative to the project root. Older absolute evidence references resolve
+inside the moved project's state and retain their original integrity checks.
 Relevant submitted/review-target diff pages are supplied initially when they fit
 the soft working target; explicit retrieval supplies the remaining or other details.
 
 `context_bytes` is a soft working-set preference (legacy values remain valid), not
 a model capacity or authority grant. Mandatory input and newly requested pages may
 exceed that target. The independent application packet memory bound is 4 MiB;
-evidence objects have a 32 MiB reader bound and pages carry at most 16 KiB raw.
+new evidence snapshots stream into 256 KiB blocks. A page carries at most 16 KiB
+of raw content. The 32 MiB bound applies to chunk indexes and older single-blob
+snapshots.
 Oversized required material refuses explicitly, never silently truncates.
 TUI IPC keeps its separate frame/command bounds; model packets travel through
 project-owned files, not that IPC frame.
@@ -48,7 +53,16 @@ The service validates the frozen project/request/scope/manifest identity, then r
   filesystem or read Waywr/Git state; Git symlink blobs are data, never followed.
 - Content-addressed immutable snapshots of task/workflow records, combined checks,
   hash-verified captured check output, accepted knowledge and relevant request history.
-  An unpublished readable log uses the existing redacted journal projection rules.
+  Request history comes from committed events for the request. It uses the same
+  redaction and membership rules as the readable log. Consecutive equivalent
+  attention events include an occurrence count and their first and last event
+  numbers. The service can prepare a decision even if the exported log is
+  missing, oversized or damaged.
+
+When creating a snapshot, Waywr can replace a damaged local block with bytes
+regenerated from its source under the same SHA-256 identity. Reads verify their
+blocks. The source journal, Git revisions, approvals and execution receipts remain
+authoritative. Preparing a fresh history still scans the request’s events.
 
 Pages identify content hash, range, total bytes, encoding, next cursor and completeness.
 Snapshot cursors cannot silently switch to newer record/history bytes. Unavailable

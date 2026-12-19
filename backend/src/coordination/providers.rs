@@ -31,7 +31,7 @@ pub(super) fn prepare(
     }
     let words = t.split_whitespace().collect::<Vec<_>>();
     let (mode, role, wanted) = match words.as_slice() {
-        ["use", name, "for", role] if matches!(*role, "review" | "implementation") => {
+        ["use", name, "for", role] if matches!(*role, "review" | "implementation" | "qa") => {
             ("after_current_turn", *role, *name)
         }
         ["use", name, "as", "coordinator"]
@@ -56,6 +56,9 @@ pub(super) fn prepare(
     let name = &names[0];
     let profile = prefs.profile_value(name)?;
     let mut next = prefs.value();
+    if next["roles"][role].is_null() {
+        next["roles"][role] = json!({"default":prefs.role_default(role),"allowed":prefs.role_allowed(role)});
+    }
     let allowed = next["roles"][role]["allowed"]
         .as_array_mut()
         .ok_or("Role preferences are missing")?;

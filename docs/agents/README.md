@@ -8,8 +8,8 @@ This index is not an instruction to load every document.
 | --- | --- |
 | [Development approach](development-approach.md) | Implementing a behavior change through an observable acceptance example and focused TDD |
 | [Implementation plan](usability-plan.md) | Checking the current slice, acceptance example, exclusions and product order |
-| [Task profile routing proposal](task-profile-routing.md) | Designing work types, profile selection and delegated QA |
-| [Real workflow acceptance](release-acceptance.md) | Preparing/observing significant delegated delivery before the first release |
+| [Task profile routing](task-profile-routing.md) | Assignment roles, profile selection and delegated QA |
+| [Real workflow acceptance](release-acceptance.md) | Reviewing completed live trials or planning a future delegated delivery |
 | [Release notes](releases.md) | Changing tag/version/changelog validation or release workflow wiring |
 | [Distribution notes](distribution.md) | Changing installers, packaging, lifecycle or release validation |
 | [Interaction references](interaction-reference.md) | Revisiting control design or the prior Codex/Pi comparison |

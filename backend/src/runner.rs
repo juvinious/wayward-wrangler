@@ -24,6 +24,8 @@ use std::{
 use tokio::{io::{AsyncRead,AsyncReadExt},process::Command as TokioCommand,
     sync::mpsc,time::timeout};
 
+mod descendants;
+
 const STREAM_QUEUE_CHUNKS:usize=16;
 const TRANSCRIPT_LIMIT:usize=output_capture::TRANSCRIPT_LIMIT;
 const EVENT_LIMIT:usize=50_000;
@@ -209,6 +211,7 @@ fn execute(
     op: &Value,
     packet: &Value,
     me: &Value,
+    supervise_children: bool,
     display: Option<(&Herdr, &str)>,
 ) -> Result<WorkerOutcome, String> {
     if directory.join("cancel.json").exists(){
@@ -258,7 +261,7 @@ fn execute(
         PathBuf::from(required(packet,"worktree")?)
     }else if chat||development{
         let scratch=directory.join("client-scratch");
-        if let Err(error)=fs::create_dir_all(&scratch){
+        if let Err(error)=crate::execution::create_runtime_dirs(&scratch){
             let reason=format!("Cannot prepare child working directory {}: {error}",scratch.display());
             // This is before dispatch or spawn, so no provider process exists.
             // A local preparation error must not become an ambiguous invocation.
@@ -336,6 +339,10 @@ fn execute(
     loop {
         if exit.is_none() {
             exit = child.try_wait().map_err(|e| e.to_string())?;
+            if exit.is_some() && supervise_children {
+                // Helpers can retain the stream pipes. Settle before waiting for EOF.
+                descendants::settle()?;
+            }
         }
         if native && !development && started.elapsed() > Duration::from_secs(if chat{120}else{600}) && exit.is_none() {
             terminate_group(&identity, libc::SIGTERM)?;
@@ -441,6 +448,7 @@ fn execute(
             }
             Ok(None) if exit.is_some() => break,
             Ok(None) | Err(_) => {
+                if rx.is_closed() && exit.is_none() { thread::sleep(Duration::from_millis(25)); }
                 if let Err(error)=transcript.flush(){
                     return output_failure(&runtime,&mut child,&identity,directory,&error,
                         transcript.committed(),retained,"index");
@@ -465,18 +473,38 @@ fn execute(
         return Ok(("cancelled".into(), status.code(), None, None));
     }
     if development && native {
-      let settled=group_settled(&identity)?;
+      let settled=supervise_children || group_settled(&identity)?;
       let decoded=crate::development::finish_native(&events,directory,packet,status.code());
-      let terminal=events.iter().rev().find(|e|e["type"]=="runtime.completed");
-      let refusal=terminal.filter(|e|e["category"]=="capacity").cloned();let capacity=refusal.is_some();
-      let remote_unknown=terminal.is_none()||terminal.is_some_and(|e|e["outcome"]!="completed"&&e["request_sent"]==true&&e["response_complete"]!=true);
-      let no_request=terminal.is_some_and(|e|e["request_sent"]==false);
-      let category=if remote_unknown||!settled{"uncertain"}else if no_request{"configuration"}else if capacity{"capacity"}else if decoded.is_ok(){"completed"}else{"format"};
-      evidence(directory,"completion.json",&json!({"schema_version":1,"provider_selection_v1":true,"category":category,"no_model_request_sent":no_request,"known_completion":status.code().is_some()&&!remote_unknown,"settled":settled,"capabilities_valid":true,"action_valid":decoded.is_ok()&&settled,"reason":decoded.as_ref().err(),"capacity":refusal}))?;
+      let mut terminals=events.iter().filter(|e|e["type"]=="runtime.completed");
+      let terminal=terminals.next().filter(|e|terminals.next().is_none()
+          && e["provider"]==packet["provider"] && e["model"]==packet["model"]);
+      let failure=terminal.filter(|e|status.code().is_some_and(|code|code!=0) && settled
+          && e["outcome"]=="failed" && e["request_sent"]==true && e["response_complete"]==true);
+      let remote_unknown=terminal.is_none()||terminal.is_some_and(|e|e["outcome"]!="completed"&&e["request_sent"]!=false&&failure.is_none());
+      let no_request=terminal.is_some_and(|e|e["request_sent"]==false && e["outcome"]=="failed");
+      let refusal=failure.and_then(|e| {
+          let kind=match e["category"].as_str() {
+              Some("capacity")=>e["refusal_kind"].as_str().unwrap_or("rate_limit"),
+              Some("context_overflow") if matches!(packet["operation_kind"].as_str(),Some("conversation"|"development-coordinator"))=>"context_overflow",
+              _=>return None,
+          };
+          Some(json!({"refusal_kind":kind,"reason":e["reason"],"retry_after_secs":e["retry_after_secs"].as_u64(),
+              "can_compact":kind=="context_overflow" && packet["context_delivery"]["has_optional_context"]==true,
+              "provider":packet["provider"],"model":packet["model"]}))
+      });
+      let capacity=refusal.is_some();
+      let category=if remote_unknown||!settled{"uncertain"}else if no_request && terminal.is_some_and(|e|e["category"]=="authentication"){"authentication"}else if no_request{"configuration"}else if capacity{"capacity"}
+          else if failure.is_some_and(|e|e["category"]=="authentication"){"authentication"}
+          else if decoded.is_ok(){"completed"}else{"format"};
+      evidence(directory,"completion.json",&json!({"schema_version":1,"provider_selection_v1":true,"category":category,"local_exit_observed":supervise_children,"no_model_request_sent":no_request,"known_completion":status.code().is_some()&&!remote_unknown,"settled":settled,"capabilities_valid":true,"action_valid":decoded.is_ok()&&settled,"reason":decoded.as_ref().err(),"capacity":refusal}))?;
       if !settled{return Ok(("failed".into(),status.code(),None,Some("Worker descendants not quiescent; no synchronization".into())))}
       return match decoded {Ok((result,runtime))=>{evidence(directory,"runtime-result.json",&runtime)?;evidence(directory,"result.json",&result)?;Ok(("completed".into(),status.code(),Some(result),None))},Err(reason)=>Ok((if capacity{"capacity-waiting"}else{"failed"}.into(),status.code(),None,Some(reason)))};
     }
     if local && !group_settled(&identity)?{return Ok(("failed".into(),status.code(),None,Some("Combined check descendants are not quiescent; acceptance refused".into())))}
+    if local && packet["qa_plan_operation"].is_string() {
+        evidence(directory,"completion.json",&json!({"schema_version":1,"category":"local_check",
+            "known_completion":status.code().is_some(),"settled":true,"exit_code":status.code()}))?;
+    }
     if continuous {
       let mut proof=crate::continuous_adapter::completion(&events,packet["model"].as_str().unwrap_or(""),status.code());
       proof["settled"]=json!(group_settled(&identity)?);
@@ -582,7 +610,7 @@ pub fn run(directory: &Path, state: &Path, launch_token: &str) -> Result<(), Str
             if canonical_sha256(&packet).map_err(|e| e.to_string())? != op["packet_sha256"] {
                 return Err("Packet was modified".into());
             }
-            execute(&directory, &op, &packet, &me, Some((&herdr, &pane)))
+            execute(&directory, &op, &packet, &me, false, Some((&herdr, &pane)))
         })();
         match outcome {
             Ok((status, code, value, reason)) => {
@@ -686,7 +714,16 @@ pub fn run_host(operation: &Path, state: &Path, attempt_id: &str) -> Result<(), 
     // the logical operation packet; the hash was checked before publication.
     write_bytes(&attempt.directory.join("packet.json"),
         &fs::read(attempt.operation.join("packet.json")).map_err(|e|e.to_string())?,true)?;
-    let outcome=execute(&attempt.directory,&op,&packet,&me,None);
+    let delegated = matches!(packet["operation_kind"].as_str(),
+        Some("development-worker" | "development-review" | "development-qa"))
+        || packet["qa_plan_operation"].is_string();
+    if delegated { descendants::adopt()?; }
+    let outcome=execute(&attempt.directory,&op,&packet,&me,delegated,None);
+    // An invalid output or I/O error can return before the ordinary exit path.
+    // The runner is dedicated to this invocation even on these early exits.
+    let outcome = if delegated {
+        descendants::settle().and(outcome)
+    } else { outcome };
     let (mut status,code,mut result,error)=match outcome {
         Ok(value)=>value,
         Err(reason)=>{
@@ -703,8 +740,10 @@ pub fn run_host(operation: &Path, state: &Path, attempt_id: &str) -> Result<(), 
             ("failed".into(),None,None,Some(reason))
         }
     };
-    let _project=FileLock::exclusive(&attempt.state.join("supervision/fence.lock"))?;
-    let _operation=FileLock::exclusive(&attempt.operation.join("host-operation.lock"))?;
+    // The child has finished. Wait in the usual project-then-operation order so
+    // a concurrent service tick cannot strand its result before publication.
+    let _project = FileLock::wait_exclusive(&attempt.state.join("supervision/fence.lock"))?;
+    let _operation = FileLock::wait_exclusive(&attempt.operation.join("host-operation.lock"))?;
     // Cancellation and receipt publication share this gate. A cancellation
     // recorded first fences adoption even if decoding just finished. Keep the
     // original result and completion bytes as evidence, never overwrite them.
@@ -808,7 +847,7 @@ mod tests {
         let d=tempfile::tempdir().unwrap();
         fs::write(d.path().join("client-scratch"),b"not a directory").unwrap();
         let packet=json!({"development":true,"provider":"fake","operation_kind":"development-check","worktree":d.path()});
-        let outcome=execute(d.path(),&json!({"provider":"fake"}),&packet,&Value::Null,None);
+        let outcome=execute(d.path(),&json!({"provider":"fake"}),&packet,&Value::Null,false,None);
         assert!(outcome.is_ok(),"A local working-directory preparation failure must produce a settled failure: {outcome:?}");
         let outcome=outcome.unwrap();assert_eq!(outcome.0,"failed");
         let proof=read(&d.path().join("completion.json")).unwrap();
@@ -820,7 +859,7 @@ mod tests {
     }
     #[test]fn provider_preflight_failure_has_positive_nonlaunch_proof_and_is_not_capacity(){
         let d=tempfile::tempdir().unwrap();let packet=json!({"development":true,"provider":"claude","operation_kind":"development-worker","execution":{"profile":"development-profiles-v1","provider":"claude","binary":"/missing/client","model":"claude-sonnet-5-5","effort":"medium"}});
-        let outcome=execute(d.path(),&json!({"provider":"claude"}),&packet,&Value::Null,None).unwrap();
+        let outcome=execute(d.path(),&json!({"provider":"claude"}),&packet,&Value::Null,false,None).unwrap();
         assert_eq!(outcome.0,"failed");let proof=read(&d.path().join("completion.json")).unwrap();assert_eq!(proof["category"],"configuration");assert_eq!(proof["no_provider_process_spawned"],true);assert_eq!(proof["settled"],true);assert!(!d.path().join("child-process.json").exists());
     }
 }

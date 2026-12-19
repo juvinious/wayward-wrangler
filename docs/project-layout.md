@@ -11,6 +11,30 @@ SHA-256 and request ID remain inside the history. Saved legacy paths are unchang
 Explicit external state selections retain their selected history root.
 Init creates no request, task sequence, mock profile or execution approval.
 
+## Moving a project folder
+
+Close the project view when work is idle, move the entire directory including
+`.git` and `.waywr`, and run `waywr` in the new folder. For a same-filesystem
+rename with project-local state, startup checks the registered identity and
+consults the running service. It restarts the verified idle owner at the new
+path. If the service was stopped, a directory identity saved on an earlier open
+lets Waywr recognize the move.
+
+If a view is still open during a rename, its draft and pending messages stay with
+the moved session. Reopen Waywr in the new folder to reconnect.
+
+During startup the coordinator service repairs its linked Git worktrees and
+resolves its worktree, history and evidence references from the current project
+root. New check output and evidence continuations use project-relative paths.
+When a project has already moved with an older build, the service uses its saved
+location history to find earlier evidence in the current folder and verifies
+its original hash. Dirty files, approvals and execution receipts survive the move. A separate copy,
+external state directory, or unresolved execution requires separate attention.
+A project last opened by an older build can be recognized through its running
+service. For a planned offline move, open it with the current build once first.
+
+## Session compatibility
+
 A canonical project's legacy `.waywr/release.json` is retained metadata. Normal
 opening checks project identity, supported storage/semantic contracts and current
 bundle integrity; it does not require or execute the recorded old build. A
@@ -18,6 +42,10 @@ compatible stopped project can reopen after that installation is removed. No
 historical approval, packet or receipt is relabelled. Idle-service handover verifies exact process/socket ownership and positive
 quiescence. Compatible busy owners remain attachable through the current UI;
 execution keeps its original service/attempt identities until idle replacement.
+During release handover the launcher can stop a leftover helper when the failed
+assignment receipt and the transient systemd invocation identify the same exited
+runner and attempt directory. It verifies the group has stopped before replacing
+the service. The original failure and the pending user question remain recorded.
 
 Normal startup renews obsolete provider settings/bindings, unsupported session
 formats or a stranded host attempt carrying unresolved uncertain.json. It stops

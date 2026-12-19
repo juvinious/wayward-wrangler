@@ -11,23 +11,93 @@ Git `info/exclude` for Waywr state instead of editing tracked `.gitignore`.
 Root, nested directory and linked-worktree attachment resolve one canonical project
 identity. Existing project setup and approvals are not replaced by new defaults.
 
-F3 → 7 Project selects committed baseline/ref, named target, checked local or GitHub
-PR completion, human validation, retention and finite argv recipes. Scope approval
+F3 → 7 Project selects the baseline, working branch, local merge target,
+completion method, retention and finite argv recipes. Scope approval
 shows and freezes those choices. Saving preferences does not authorize execution.
-New projects recommend committed HEAD, a detected default/upstream/current target,
-checked local delivery and no universal human validation gate; both validation
-settings are available in Details. The approval card calls out required human review. Ambiguous/missing baseline or target
-blocks execution with the specific setup choice needed.
+First-time interactive setup asks for the working branch (default `waywr-work`)
+and starting revision (default `HEAD`), then suggests a target for a confirmed
+merge using the repository’s default branch or local branch names. In an empty folder Waywr initializes
+`main` with an empty commit and creates the working branch there. In an existing
+repository it creates the working branch at the chosen commit and leaves your
+checkout on its current branch. An existing working branch keeps its tip.
+Later plans start from that tip. Selecting `main` or `master` displays a warning
+because delivery will advance it directly. Existing projects retain their saved
+working branch. For local delivery directly to the configured target, `main`,
+`master` or the known origin default branch, Waywr requires human acceptance
+before advancing it. On a separate working branch such as `waywr-work`, the
+service fast-forwards the branch as soon as combined checks pass on the
+integration commit. **Ready to test on waywr-work** identifies the revision
+you can try in your project checkout. QA runs on its assigned revision.
+QA runs the available project checks even when one walkthrough step lacks a
+prerequisite. F6 shows which criteria passed and which still need attention.
+The coordinator can read the captured QA command output for that commit.
+For repeatable gaps, the coordinator is instructed to arrange an in-scope
+check and delegate verification. A browser walkthrough needs an executable
+browser check or a person with access to the browser. An open walkthrough
+can keep the request open for follow-up.
+Confirm the merge to the target branch separately with `/deliverable`.
 
-For a new local project using HEAD, F5 in chat selects the project files and
-displayed target branch. F3 → 7 Project offers the full set of choices.
-Non-Git/unborn input requires explicit initial-file selection and the initial
-scope approval of a hashed source manifest. Changes after approval refuse import.
-Credential/state/dependency paths and symlinks are excluded. Existing files are never
-implicitly committed. Committed-base development excludes dirty edits and can proceed
-in isolated worktrees without stashing/resetting the primary checkout. Local delivery
-uses the named target, a verified clean target checkout or CAS of an unowned target
-ref. Changed targets and dirty target checkouts remain preserved and block delivery.
+A folder with uncommitted initial files uses a hashed file list. Approval of
+the first plan authorizes that import. Changed inputs require a new review.
+Waywr excludes credential locations, application state, dependency directories
+and symlinks. Checked local delivery advances the working branch after the
+combined checks pass. If the checkout has staged edits or a conflicting file,
+F9 → **Finish local delivery** shows which file needs attention.
+
+## Corrections before integration
+
+When review finds a defect in a submitted change, the coordinator can return the
+submission to its original assignment. The worker starts a new attempt on its
+submitted commit, with correction instructions and the same allowed paths. The
+first submission and its review remain available. The coordinator reviews the
+full replacement diff. If an independent reviewer was assigned, a passing
+review of the replacement commit is required before integration.
+
+## Continue from saved worker files
+
+If an implementation worker stops before submitting, the coordinator can
+continue its assignment from the files it left behind. Waywr checks that the
+local attempt ended, the checkout still matches the saved work, and the same
+profile still has permission to edit those paths. The TUI shows **Continuing
+from saved work** when the coordinator takes this action. The worker inspects
+the files and submits a commit for the usual review and checks.
+
+If the files changed after the worker stopped, or the continued worker stops
+again with identical files, Waywr reports the blocker to the coordinator.
+
+### Assignment outcomes
+
+Workers, reviewers and QA testers can report partial work, an inability to
+finish, or a specific condition they are waiting for. The coordinator receives
+the reason and any saved-work details. A finished review can request changes.
+A completed QA run can report a failing check. Both give the coordinator
+evidence for a repair.
+
+After a delegated runtime exits, its runner gives remaining children a short
+grace period, stops children it can identify as belonging to that attempt, and
+confirms they have exited before publishing the result. Running assignments
+can take as long as their work requires. A desktop, credential or other
+external prerequisite can still require your help.
+
+## Manage a local delivery
+
+Open `/deliverable` after the coordinator and assignments finish. Review the
+delivered task and review the preselected target branch or choose another local destination. The action applies to the
+working branch tip, which can include several deliveries.
+
+- **Merge into…** lets you edit the merge commit title and body. Confirm to
+  merge the work into the destination. If it already contains the work,
+  Waywr reports success without adding a commit.
+- **Rebase onto…** updates the working branch against the destination. You can
+  inspect and test the rebased result before choosing Merge. The delivery
+  record retains the commit that originally passed checks.
+- **Delete working branch…** removes the local branch once the destination
+  contains its tip. The checked delivery remains in history.
+
+Switch any checkout using the working branch to another branch before rebasing
+or deleting it. Waywr protects primary branches from these two operations.
+Conflicting changes leave both branch tips intact. If either tip moves while
+you review an action, reopen the command to review the current branches.
 
 ## Project knowledge and recipes
 
@@ -45,6 +115,15 @@ finite check execution; preview recipes remain instructions and do not start ser
 Existing tracked-script checks remain compatible. No model call occurs at discovery
 or initialization. General project guidance never substitutes for exact receipts.
 
+### When a check needs a system dependency
+
+If a check reports a missing executable or build package, the main screen shows
+the dependency name and the command that needed it. Make the tool or development
+files available on the machine running Waywr. Press **F9**, select **Run checks
+again**, and press **Enter**. Waywr runs the saved check commands on the same
+integration commit. When they pass, the coordinator continues from that result.
+To discuss another way to verify the work, use `/reply` on the request.
+
 ## Candidate and resource lifecycle
 
 New requests use their one readable governing `/integration` branch. Legacy aliases
@@ -55,13 +134,23 @@ A saved candidate binds scope/generation, commit, reviews, checks and obligation
 Its conversation card is marked presented only after it is visible. Inspect retains
 full details; conversation shows a concise selection.
 
+If an older request is still waiting for review after an update, open Waywr in
+the project as usual. It checks the saved commit against the working branch.
+If the commit is already there, review it in your normal checkout. If the
+branch is still at the approved starting point, **Review on working branch**
+offers to place the checked commit there. Press Enter to proceed or Esc to
+decide later. F9 reopens the request. Any required human review stays pending,
+and promotion to the configured target is a separate decision. If the working
+branch moved or is missing, the inbox explains how to review the saved candidate.
+
 After required validation is selected, the service persists a handoff, verifies a
 clean exact governing checkout and detaches it, freeing the branch for ordinary
 `git switch`. Say `check out candidate` to switch a clean registered primary
 checkout through the TUI. Dirty or competing ownership refuses without overwrite.
 The service holds governing writes during validation; independent workers continue.
 `accept candidate` or `looks good` accepts only the exact presented candidate bound
-to that input. `candidate feedback: …` returns scoped feedback to coordination.
+to that input. Chat shows your timestamped message and then the result. Both
+appear again when you reopen the project. `candidate feedback: …` returns scoped feedback to coordination.
 Clear source-bound feedback in normal chat can also be classified by the live
 coordinator through existing steering output; it becomes exact candidate feedback,
 not a new approval or an unbound generation change.

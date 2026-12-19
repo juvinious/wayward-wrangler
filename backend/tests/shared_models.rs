@@ -121,13 +121,17 @@ fn shared_models_freeze_runtime_and_configuration_without_granting_a_changed_end
 // Real runner/SDK loop. Host permit is an isolated fixture, not a systemd proof.
 #[test]
 fn shared_models_runner_executes_two_protocols_with_tools_and_retains_usage() {
-    exercise_runner("development-worker");
+    exercise_runner("development-worker",false);
 }
 #[test]
 fn shared_models_runner_starts_conversation_and_workflow_coordinators() {
-    for kind in ["conversation","development-coordinator"] {exercise_runner(kind);}
+    for kind in ["conversation","development-coordinator"] {exercise_runner(kind,false);}
 }
-fn exercise_runner(kind:&str) {
+#[test]
+fn shared_models_runner_preserves_coordinator_rate_limit() {
+    exercise_runner("development-coordinator",true);
+}
+fn exercise_runner(kind:&str, rate_limited:bool) {
     use std::{io::{BufRead,BufReader},path::Path,process::{Command,Stdio},thread,time::{Duration,Instant}};
     use waywr_backend::{host_attempt::Attempt,operation,systemd_host::HostStatus,execution::read};
     let runner=std::env::var_os("WAYWR_FIXTURE_RUNNER").map(std::path::PathBuf::from)
@@ -140,7 +144,7 @@ fn exercise_runner(kind:&str) {
         git(&["init","--quiet"]);git(&["commit","--quiet","--allow-empty","-m","Fixture baseline"]);
         let tree=root.path().join("worker");git(&["worktree","add","--quiet","-b","waywr/request/tasks/job/work",tree.to_str().unwrap(),"HEAD"]);
         let mut server=Command::new("node").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../model-runtime/tests/http-fixture.mjs"))
-            .arg(api).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            .arg(api).arg(if rate_limited {"rate-limit"} else {"success"}).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut endpoint=String::new();BufReader::new(server.stdout.take().unwrap()).read_line(&mut endpoint).unwrap();
         let config=root.path().join("models.json");
         let provider=format!("custom-{api}");
@@ -180,13 +184,61 @@ fn exercise_runner(kind:&str) {
         let cgroup=fs::read_to_string(format!("/proc/{}/cgroup",child.id())).unwrap().lines().find_map(|s|s.strip_prefix("0::").map(str::to_owned)).unwrap();
         a.permit(&HostStatus{name:a.unit.clone(),active:"active".into(),sub:"running".into(),invocation_id:"b".repeat(32),control_group:cgroup,
             main_pid:child.id(),result:"success".into(),restart:"no".into(),exit_type:"cgroup".into(),remain_after_exit:true,collect_mode:"inactive".into()},7).unwrap();
+        if kind == "development-coordinator" && !rate_limited {
+            // A concurrent service tick holds this lock when the child finishes.
+            while !a.directory.join("child.json").exists() {
+                assert!(Instant::now() < deadline, "coordinator child never started");
+                thread::sleep(Duration::from_millis(2));
+            }
+            let fence = waywr_backend::execution::FileLock::exclusive(&state.join("supervision/fence.lock")).unwrap();
+            while !a.directory.join("result.json").exists() {
+                assert!(Instant::now() < deadline, "coordinator never produced its result");
+                thread::sleep(Duration::from_millis(2));
+            }
+            thread::sleep(Duration::from_millis(100));
+            assert!(!a.directory.join("receipt.json").exists(), "receipt bypassed the publication lock");
+            if api == "anthropic-messages" {
+                // Crash between recording the decoded coordinator result and publishing its receipt.
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+            drop(fence);
+        }
         while child.try_wait().unwrap().is_none(){if Instant::now()>deadline {
             let diagnostic=fs::read_to_string(a.directory.join("runner-diagnostic.log")).unwrap_or_default();
             let _=child.kill();let _=child.wait();drop(server.stdin.take());let _=server.wait();
             panic!("{kind} runner failed to settle: {diagnostic}")
         };thread::sleep(Duration::from_millis(10));}
         drop(server.stdin.take());server.wait().unwrap();
+        if kind == "development-coordinator" && api == "anthropic-messages" && !rate_limited {
+            // Neither a cancellation nor a different saved result may be adopted.
+            let cancel_path = a.directory.join("cancel.json");
+            write(&cancel_path, &json!({"attempt_id":a.id,"command_id":"fixture-cancel"}), true).unwrap();
+            assert!(a.reconcile_completed_coordinator(&key).unwrap().is_none());
+            assert!(!a.directory.join("receipt.json").exists());
+            fs::remove_file(cancel_path).unwrap();
+            let result_path = a.directory.join("result.json");
+            let original = fs::read(&result_path).unwrap();
+            write(&result_path, &json!({"unexpected":"conflict"}), false).unwrap();
+            assert!(a.reconcile_completed_coordinator(&key).is_err());
+            assert!(!a.directory.join("receipt.json").exists());
+            fs::write(result_path, original).unwrap();
+            let receipt = a.reconcile_completed_coordinator(&key).unwrap()
+                .expect("a settled coordinator should resume without another invocation");
+            assert_eq!(receipt["published_by"], "coordinator-reconciliation");
+            assert_eq!(a.reconcile_completed_coordinator(&key).unwrap(), Some(receipt));
+        }
         let receipt=a.validated_receipt().unwrap().unwrap_or_else(||panic!("{kind} did not settle: {}",fs::read_to_string(a.directory.join("runner-diagnostic.log")).unwrap_or_default()));
+        if rate_limited {
+            let proof=read(&a.directory.join("completion.json")).unwrap();
+            assert_eq!(receipt["status"],"capacity-waiting","{proof}");
+            assert_eq!(proof["capacity"]["retry_after_secs"],123);
+            assert_eq!(proof["capacity"]["refusal_kind"],"rate_limit");
+            assert_eq!(proof["known_completion"],true);
+            assert_eq!(proof["settled"],true);
+            assert!(!a.directory.join("result.json").exists());
+            continue;
+        }
         assert_eq!(receipt["status"],"completed","{}",fs::read_to_string(a.directory.join("runner-diagnostic.log")).unwrap_or_default());
         if kind=="development-worker" {
             assert_eq!(fs::read_to_string(tree.join("delivered.txt")).unwrap(),"Created by the actual SDK tool loop");

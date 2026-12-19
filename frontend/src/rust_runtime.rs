@@ -7,6 +7,7 @@ use std::{env,fs,io::{self,Write},os::unix::ffi::OsStrExt,path::{Component,Path,
     process::{Command,Stdio},thread,time::{Duration,Instant}};
 use waywr_backend::execution::{FileLock,random_token,read,write,write_bytes};
 
+mod moved;
 #[derive(Clone)]
 struct Ready {project:PathBuf,state:PathBuf,key:String,release:String,ipc:PathBuf,
     herdr:PathBuf,unit:String}
@@ -20,15 +21,55 @@ fn selected(input:Option<String>,project:&Path,default:&Path)->io::Result<PathBu
         fs::create_dir_all(parent)?;Ok(parent.canonicalize()?.join(path.file_name().ok_or_else(||err("Path has no name"))?))
     }
 }
+fn prompt_project_defaults(project:&Path, input:&mut impl io::BufRead, output:&mut impl Write)->io::Result<(String,String,String)> {
+    use waywr_backend::project_workflow::{DEFAULT_WORK_BRANCH,primary_branch,valid_working_branch};
+    fn field(input:&mut impl io::BufRead, output:&mut impl Write,label:&str,default:&str)->io::Result<String>{
+        write!(output,"{label} [{default}]: ")?; output.flush()?;
+        let mut line=String::new();
+        if input.read_line(&mut line)? == 0 {return Err(err("Project setup cancelled"));}
+        Ok(if line.trim().is_empty(){default.to_owned()}else{line.trim().to_owned()})
+    }
+    let working=loop {
+        let name=field(input,output,"Working branch for deliveries",DEFAULT_WORK_BRANCH)?;
+        if !valid_working_branch(&name){writeln!(output,"Choose a valid local Git branch name.")?;continue;}
+        if primary_branch(&name) {
+            writeln!(output,"Warning: accepted deliveries will advance {name} directly.")?;
+            if !matches!(field(input,output,"Use this primary branch? yes/no","no")?.to_lowercase().as_str(),"y"|"yes"){continue;}
+        }
+        break name;
+    };
+    let observed=waywr_backend::project_workflow::detect(project);
+    let start=loop {
+        let rev=field(input,output,"Starting revision for a new working branch","HEAD")?;
+        if (!rev.starts_with('-') && !rev.chars().any(char::is_control)) &&
+           (observed["head"].is_null() && rev=="HEAD" || waywr_backend::development::git(project,&["rev-parse","--verify",&format!("{rev}^{{commit}}")]).is_ok()) { break rev; }
+        writeln!(output,"Choose an existing commit or ref (HEAD for a new repository).")?;
+    };
+    let suggested = waywr_backend::project_workflow::suggested_merge_target(&observed, &working);
+    let target = loop {
+        let name = field(input, output, "Target branch for a later confirmed merge", suggested)?;
+        if valid_working_branch(&name) { break name; }
+        writeln!(output, "Choose a valid local target branch name.")?;
+    };
+    Ok((working,start,target))
+}
+
 fn init_project(project:&Path)->io::Result<()> {
     waywr_backend::project_layout::check(project).map_err(err)?;
+    use std::io::IsTerminal;
+    let (working,start,merge_target)=if io::stdin().is_terminal() && io::stderr().is_terminal() {
+        let (work, start, target) = prompt_project_defaults(project,&mut io::stdin().lock(),&mut io::stderr().lock())?;
+        (work, start, Some(target))
+    }else{(waywr_backend::project_workflow::DEFAULT_WORK_BRANCH.to_owned(),"HEAD".to_owned(),None)};
     let preferences=waywr_backend::model_runtime::initial_preferences().map_err(err)?;
+    let baseline_input=waywr_backend::project_workflow::initialize_git(project,&working,&start).map_err(err)?;
     let root=project.join(".waywr");fs::create_dir_all(&root)?;
     let key=random_token().map_err(err)?;
-    write_bytes(&root.join("project.toml"),format!("schema_version = 2\nproject_key = \"{key}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 6\n").as_bytes(),true).map_err(err)?;
+
     write(&root.join("coordinator.json"),&preferences,true).map_err(err)?;
 
-    waywr_backend::project_workflow::initialize(project).map_err(err)?;
+    waywr_backend::project_workflow::initialize_with_target(project,&working,&start,baseline_input,merge_target.as_deref()).map_err(err)?;
+    write_bytes(&root.join("project.toml"),format!("schema_version = 2\nproject_key = \"{key}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 6\n").as_bytes(),true).map_err(err)?;
     Ok(())
 }
 fn registry(args:&[String])->io::Result<PathBuf>{
@@ -122,20 +163,66 @@ where F:Fn(&str)->io::Result<()> {
     if let Some(old)=projects.get(key){
         if old!=&entry{return Err(err("Project key has a different registered location; explicit rebind required"));}
     }
-    if !projects.contains_key(key) || !conflicts.is_empty(){
-        for old in conflicts{projects.remove(&old);}
-        projects.insert(key.into(),entry);
+    let entry_changed = !projects.contains_key(key) || !conflicts.is_empty();
+    for old in &conflicts { projects.remove(old); }
+    if entry_changed { projects.insert(key.into(),entry); }
+    let directory = moved::directory_identity(project)?;
+    if entry_changed || document["directory_ids"][key] != directory {
+        if let Some(ids) = document["directory_ids"].as_object_mut() {
+            for old in conflicts { ids.remove(&old); }
+        }
+        document["directory_ids"][key] = directory;
         write(&index,&document,false).map_err(err)?;
     }
     let marker=state.join("project-identity.json");
     write(&marker,&json!({"schema_version":1,"project_key":key}),true).map_err(err)?;
     Ok(())
 }
+fn attachment_can_retry(state: &Path, reply: &Value) -> bool {
+    if reply["code"] == "busy" && reply["execution_state"] == "not_accepted" {
+        return true;
+    }
+    // A compatible service from an earlier build used invalid_request for this
+    // pre-claim lock refusal. Match only the fence for the selected project.
+    reply["code"] == "invalid_request" && reply["execution_state"] == "not_applicable"
+        && reply["message"] == format!("Already owned: {}", state.join("supervision/fence.lock").display())
+}
+
+fn service_peer(ready: &Ready) -> io::Result<std::os::unix::net::UnixStream> {
+    session(ready.ipc.to_str().ok_or_else(||err("Non-UTF8 IPC path"))?, &ready.key, &ready.release, "command")
+}
 fn request_service(ready:&Ready,kind:&str,body:Value)->io::Result<Value>{
-    let mut peer=session(ready.ipc.to_str().ok_or_else(||err("Non-UTF8 IPC path"))?,&ready.key,&ready.release,"command")?;
+    let mut peer = service_peer(ready)?;
     let result=request(&mut peer,kind,"bootstrap",body)?;
     if result.kind=="error"{return Err(err(result.body));}
     Ok(result.body)
+}
+fn attach_terminal(ready: &Ready, pane: Value) -> io::Result<Value> {
+    let mut peer = service_peer(ready)?;
+    let body = json!({"pane":pane});
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(10);
+    let mut delay = Duration::from_millis(25);
+    let mut announced = false;
+    loop {
+        let result = request(&mut peer, "ui.attach_direct", "attach", body.clone())?;
+        if result.kind == "ui.attach_direct_result" { return Ok(result.body); }
+        if result.kind != "error" { return Err(err("Unexpected reply while opening the project terminal")); }
+        if !attachment_can_retry(&ready.state, &result.body) {
+            return Err(err(result.body["message"].as_str().unwrap_or("Terminal attachment refused")));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut,
+                "The project service is still busy. Reopen Waywr to attach to it."));
+        }
+        if !announced && start.elapsed() >= Duration::from_millis(500) {
+            eprintln!("waywr: Waiting for the project service to accept this terminal…");
+            announced = true;
+        }
+        thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(250));
+    }
 }
 fn unit_state(unit:&str)->io::Result<String>{
     let output=Command::new("systemctl").args(["--user","show","--property=ActiveState","--value",unit]).output()?;
@@ -209,10 +296,10 @@ fn handover_idle_service(ready:&Ready)->io::Result<Option<String>> {
         return Err(err("Previous service did not prove this project's state; service preserved"));
     }
     drop(peer);
-    if super::rust_maintenance::stop_quiescent_project(&ready.project,&ready.state,&ready.key).is_err(){
+    if let Err(reason) = super::rust_maintenance::stop_quiescent_project(&ready.project,&ready.state,&ready.key){
         // The UI speaks the existing wire contract. A busy owner is a connection
         // target, not an update error. Retain its exact release in IPC only.
-        eprintln!("waywr: Connected to the running project service; application replacement will occur when idle.");
+        eprintln!("waywr: Using the previous project service ({prior}). Update deferred: {reason}");
         return Ok(Some(prior.to_owned()));
     }
     // Owned units are transient --collect units. Never rewrite a persistent or
@@ -276,6 +363,10 @@ fn ensure_service(root:&Path,ready:&mut Ready)->io::Result<()> {
         if request_service(ready,"session.status",json!({})).is_ok(){return Ok(());}
         thread::sleep(Duration::from_millis(100));
     }
+    if let Ok(pending) = read(&ready.state.join("pending-location.json"))
+        && let Some(reason) = pending["error"].as_str() {
+        return Err(err(format!("Could not finish moving this project: {reason}")));
+    }
     Err(io::Error::new(io::ErrorKind::TimedOut,format!("Project service {} did not become ready; inspect its journal",ready.unit)))
 }
 fn prepare(root:&Path,manifest:&Value,args:&[String],setup:bool)->io::Result<Option<Ready>> {
@@ -291,6 +382,7 @@ fn prepare(root:&Path,manifest:&Value,args:&[String],setup:bool)->io::Result<Opt
     // Outside the replaceable state directory so renewal remains serialized
     // across its rename and a crash can resume the journal on the next launch.
     let _startup=FileLock::exclusive(&project.join(".waywr/startup.lock")).map_err(err)?;
+    moved::adopt_if_moved(&project,&state,args)?;
     super::rust_session::prepare(&project,&state,manifest)?;
     check_project_compatibility(root,manifest,&project,args)?;
     let config:toml::Value=toml::from_str(&fs::read_to_string(&configuration)?).map_err(err)?;
@@ -495,6 +587,14 @@ pub fn launch(root:&Path,manifest:&Value,args:&[String])->io::Result<()> {
         if !approved{return Err(err("Project setup declined"));}
         prepare(root,manifest,args,true)?.ok_or_else(||err("Project setup did not complete"))?
     };
+    if manifest["release_id"] != ready.release {
+        let recovery = waywr_backend::session_store::Session::open_existing(
+            &ready.project, &ready.state, &ready.key, &ready.release,
+        ).and_then(|session| session.reconcile_blocked_coordinators());
+        if let Err(reason) = recovery {
+            eprintln!("waywr: Coordinator recovery could not finish: {reason}");
+        }
+    }
     if session_resume(args){
         let until=Instant::now()+Duration::from_secs(40);
         loop{
@@ -531,7 +631,7 @@ pub fn launch(root:&Path,manifest:&Value,args:&[String])->io::Result<()> {
             "tab_id":env::var("HERDR_TAB_ID").map_err(|_|err("Herdr pane lacks tab ID"))?,
             "workspace_id":env::var("HERDR_WORKSPACE_ID").map_err(|_|err("Herdr pane lacks workspace ID"))?}))
     }else{None};
-    let attached=request_service(&ready,"ui.attach_direct",json!({"pane":pane}))?;
+    let attached=attach_terminal(&ready,pane.unwrap_or(Value::Null))?;
     if attached["status"]!="attached"{return Err(err(format!("UI attachment refused: {attached}")));}
     let outbox=ready.state.join("session/outbox");
     run_ui(ready.ipc.to_string_lossy().into_owned(),ready.key,ready.release,
@@ -555,6 +655,62 @@ pub fn backend_info(root:&Path,manifest:&Value)->io::Result<()> {
 mod registry_tests {
     use super::*;
     #[test]
+    fn only_preclaim_refusals_from_a_compatible_service_are_retryable() {
+        let state=Path::new("/fixture/state");
+        let mut error=json!({"code":"invalid_request","execution_state":"not_applicable",
+            "message":"Already owned: /fixture/state/supervision/fence.lock"});
+        assert!(attachment_can_retry(state,&error));
+        assert!(!attachment_can_retry(Path::new("/another/state"),&error));
+        error["message"]=json!("Project UI is already attached in another terminal");
+        assert!(!attachment_can_retry(state,&error));
+        assert!(!attachment_can_retry(state,&json!({"code":"busy","execution_state":"unknown"})));
+        assert!(attachment_can_retry(state,&json!({"code":"busy","execution_state":"not_accepted"})));
+    }
+    #[test]
+    fn launcher_attaches_to_running_project_after_temporary_fence_contention() {
+        use waywr_backend::session_service::{Config, Service};
+        let temp = tempfile::tempdir().unwrap();
+        let ready = Ready {
+            project: temp.path().into(), state: temp.path().join(".waywr/state"),
+            ipc: temp.path().join("runtime/service.sock"), key: "a".repeat(32),
+            release: "isolated-attach".into(), herdr: PathBuf::new(), unit: String::new(),
+        };
+        write(&ready.state.join("state-contract.json"), &json!({"schema_version":1,
+            "state_schema":3,"execution_host":"systemd-user-v1","project_key":ready.key}), true).unwrap();
+        let executable = env::current_exe().unwrap();
+        let service = std::sync::Arc::new(Service::new(Config {
+            project: ready.project.clone(), state: ready.state.clone(), ipc: ready.ipc.clone(),
+            key: ready.key.clone(), release: ready.release.clone(), herdr_socket: PathBuf::new(),
+            frontend: executable.clone(), runner: executable,
+        }).unwrap());
+        let owner = thread::spawn(move || service.serve());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ready.ipc.exists() {
+            if owner.is_finished() { panic!("Isolated service exited during startup: {:?}", owner.join()); }
+            assert!(Instant::now() < deadline, "Isolated service socket did not become ready");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let fence = FileLock::exclusive(&ready.state.join("supervision/fence.lock")).unwrap();
+        let release = thread::spawn(move || { thread::sleep(Duration::from_millis(450)); drop(fence); });
+        let attached = attach_terminal(&ready,Value::Null);
+        release.join().unwrap();
+        if attached.is_ok() {
+            let again = attach_terminal(&ready,Value::Null).unwrap();
+            assert_eq!(again["reconnected"],true);
+            assert_eq!(again["token"],attached.as_ref().unwrap()["token"]);
+            let conflict = attach_terminal(&ready,json!({"pane_id":"different"})).unwrap_err();
+            assert!(conflict.to_string().contains("already attached"));
+        }
+        let snap = request_service(&ready,"snapshot",json!({})).unwrap();
+        request_service(&ready,"command",json!({"command_id":"stop-fixture","action":"stop_session",
+            "expected_state_revision":snap["state_revision"],"payload":{}})).unwrap();
+        owner.join().unwrap().unwrap();
+        let claim = attached.expect("A temporary project lock prevented opening the TUI");
+        assert_eq!(claim["status"], "attached");
+        assert_eq!(read(&ready.state.join("session/ui-current.json")).unwrap()["token"],claim["token"]);
+        assert_eq!(fs::read_dir(ready.state.join("session/ui-claims")).unwrap().count(),1);
+    }
+    #[test]
     fn handover_checks_actual_executable_and_exact_project_command_for_portable_pairs(){
         let ready=Ready{project:"/fixture/project".into(),state:"/fixture/project/.waywr/state".into(),key:"a".repeat(32),
             release:"new-build".into(),ipc:"/fixture/run/project.sock".into(),herdr:PathBuf::new(),unit:"fixture.service".into()};
@@ -574,6 +730,20 @@ mod registry_tests {
         other=ready.clone();other.ipc="/fixture/run/other.sock".into();
         assert!(previous_service_root(&other,"old-build",&arguments,&executable).is_err());
         assert!(previous_service_root(&ready,"wrong-build",&arguments,&executable).is_err());
+    }
+    #[test]
+    fn ordinary_init_prompts_for_branch_and_start_and_warns_about_primary() {
+        let d=tempfile::tempdir().unwrap();
+        let mut output=Vec::new();
+        let pair=prompt_project_defaults(d.path(),&mut &b"main\n\n\n\n\n"[..],&mut output).unwrap();
+        assert_eq!(pair,("waywr-work".into(),"HEAD".into(),"main".into()));
+        assert!(String::from_utf8(output).unwrap().contains("advance main directly"));
+        waywr_backend::project_workflow::initialize_git(d.path(),&pair.0,&pair.1).unwrap();
+        let observed=waywr_backend::project_workflow::detect(d.path());
+        assert_eq!(observed["branch"],"main");
+        assert!(observed["head"].is_string());
+        assert_eq!(observed["branches"]["waywr-work"],observed["head"]);
+        assert_eq!(observed["dirty"],"");
     }
     #[test]fn normal_init_has_live_profile_without_seeded_requests_or_fake_workflow(){
         let d=tempfile::tempdir().unwrap();init_project(d.path()).unwrap();let root=d.path().join(".waywr");let p=read(&root.join("coordinator.json")).unwrap();assert_eq!(p["schema_version"],3);assert_eq!(p["coordinator"],"default");assert!(waywr_backend::provider_selection::Preferences::parse(&p).is_ok());assert!(!root.join("workflow.toml").exists());assert!(!root.join("state/state.sqlite").exists());

@@ -832,7 +832,15 @@ impl Session {
         let workflows:i64=conn.query_row("SELECT count(*) FROM ww_workflows WHERE status NOT IN ('approved','rejected','failed','cancelled')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
         let coordinators:i64=conn.query_row("SELECT count(*) FROM session_coordinator_calls WHERE status='reserved'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
         let native_active=if self.conversation_enabled()?{conn.query_row("SELECT count(*) FROM conversation_turns WHERE status IN ('reserved','queued')",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?}else{0};
-        if self.development(){let unsettled:i64=conn.query_row("SELECT count(*) FROM development_records WHERE (kind='workflow' AND json_type(record_json,'$.pending')='object') OR (kind='unit' AND json_extract(record_json,'$.status')='running')",[],|r|r.get(0)).map_err(|e|e.to_string())?;if unsettled>0{return Err("Development has pending operations to settle; no active work interrupted for upgrade".into())}}
+        if self.development() {
+            let running: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM development_records WHERE kind='unit' AND json_extract(record_json,'$.status')='running')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if running { return Err("Development has running workers; release change refused".into()); }
+            for work in self.development_records("workflow")? {
+                if work["pending"].is_object() && (work["status"] != "attention" || crate::development::failed_coordinator_reply(self,&work)?.is_none()) {
+                    return Err("Development has pending operations to settle; no active work interrupted for upgrade".into());
+                }
+            }
+        }
         // Compatible state8 upgrades preserve proposed/approved scopes and quiescent work.
         // Exact attempts are checked separately; unresolved human decisions are not running processes.
         if (!self.development() && unresolved>0) || workflows>0 || coordinators>0 || native_active>0{

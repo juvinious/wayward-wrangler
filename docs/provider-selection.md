@@ -10,20 +10,21 @@ is evidence only. The [product direction](execution-adapter-decision.md) owns th
 breadth requirement; no native compatibility route is maintained for this rewrite.
 
 An explicitly connected IPC inspection client can still display retired settings;
-they cannot execute. This is not the normal startup path. For a model change in
-a current session, choose the provider/model and thinking level, S save, then A
-uses the saved model for the coordinator and shares the selected project context. Saving alone
-does not replace the active binding. Existing request policies may require a
+they cannot execute. This is not the normal startup path. In Simple view, `/model` lets you choose the coordinator model and confirm the switch.
+In F3, S saves a profile and A activates it for the coordinator. Existing request policies may require a
 separate amendment in section6 Policy before that request can use a new model;
 they do not veto a new discussion's model choice. Old preference revisions and bindings stay
 as evidence; no prior approval grants a newly selected destination authority.
 
 ## Runtime and model selection
 
-/model opens the complete model picker for the coordinator profile; /thinking
-opens its runtime-advertised thinking choices. Selection remains a draft until
-saved/activated. /status shows the saved/active model, connection, current queue
-and reported usage without executing work. [Live steering](live-input.md) uses
+`/model` searches all providers. Choose a model and, when offered, its thinking
+level. Confirm **Use model and share project context** to apply the choice after
+the current coordinator turn. The header shows the active model and any pending
+switch. Worker and reviewer assignments keep their own profiles. Use `/thinking`
+to change just the active model’s thinking level. Esc goes back one step.
+Advanced view opens the F3 profile draft. `/status` shows the connection, queue
+and reported usage. [Live steering](live-input.md) uses
 the active attempt's frozen selection; it never redirects an existing call to
 a newly saved model or expands its grants.
 
@@ -77,11 +78,13 @@ F3, section1 Profiles:
   A request excluding the target keeps its policy and state and cannot dispatch
   through that model. Changing the project conversation model does not grant or
   resume excluded requests. Reserved/uncertain calls still fence replacement.
+- In Profiles, select a profile with ←/→ and press **N** to rename it. Enter accepts the name and S saves. Role assignments, fallbacks and active work keep using the same profile.
 - `+` duplicates a profile. To remove one, select it with ←/→ in Profiles,
   press Delete, then S to save. To undo all draft changes before saving, press L.
   Removal also clears that profile from role allowed lists and fallback lists.
-  The project needs one profile. If the selected profile is a default, choose
-  its replacement in section 2 Roles first. Review any task overrides or
+  Keep at least one profile. When you delete a default, the only other profile
+  takes over its defaults. If several remain, choose the replacement. Profiles
+  added in the same draft are available immediately. Review any task overrides or
   request policies that explicitly pin the profile before removing it.
 - Sections2–6 retain role defaults/allowed profiles,
   fallback, coordinator switching, unreserved task overrides and policy amendments.
@@ -91,6 +94,81 @@ F3, section1 Profiles:
 Catalog inspection reports authentication as not checked. It does not read the
 private credential store. Known catalog models must not be advertised as tested
 or authenticated. Use `waywr models list --search QUERY` outside a project as well.
+
+## Team profiles and max workers
+
+Open `/roles` or **F3 → 2 Roles**. Use ↑/↓ to select **Coordinator**, **Worker**,
+**Reviewer** or **QA / Tester**, then ←/→ to browse profiles in the draft. Space makes a profile
+available to that role or removes it. Enter makes it the default and S saves.
+Removing the default promotes the first remaining profile. Delete clears the entire selected role in the draft. Space adds the first profile back as its default. Each role needs at least one profile when you save.
+One profile can serve several roles. A role can have several available profiles.
+
+For example, assign a coding profile as the Worker default and add a second
+profile for test-writing assignments. Give Reviewer a separate profile. The
+coordinator can choose among the profiles approved for each assignment. The
+plan review shows the defaults and any choices fixed for that request. F6 shows
+the model selected for each reserved assignment. Use `/model` to switch the
+active coordinator.
+
+A Reviewer inspects submitted changes and reports findings. A QA / Tester selects
+commands to exercise a behavior on a specific commit. Waywr runs those commands
+in a separate checkout and shows the tested commit and outcomes in F6. A tester
+can also identify a missing prerequisite or a check that needs a person. For
+example, ask the coordinator to delegate verification of division by zero to QA.
+You can give QA the same profile as Reviewer or choose another.
+
+Saving a Worker, Reviewer or QA default affects the next eligible assignment.
+An assignment already running finishes with its reserved profile. A request
+can pin a role or require approval for a changed profile. The highlighted role
+in **F3 → 2 Roles** shows the pin or points to **6 Policy** for an additional
+grant. A coordinator change takes effect after its current call settles. Workers
+can continue during the handover.
+
+**Max workers** defaults to **2**. Each worker, reviewer or tester uses one slot.
+The coordinator can keep planning while both slots are occupied. Choose **1–16**
+or **No limit**, then press S. No limit lets every independent, ready assignment
+start as capacity permits. Concurrent calls to paid providers can use credits quickly.
+
+Lowering the project limit lets running assignments finish. New assignments wait
+for a slot. Each request also retains the limit shown when you approved its plan,
+so increasing the project limit applies within that request’s approved ceiling.
+
+### When an assignment needs sign-in
+
+If a worker, reviewer or tester lacks credentials or receives a confirmed
+authentication refusal before using tools, Waywr pauses new work on that
+request. It keeps the assignment and checkout. Open **F9 → Sign in to
+continue**. Assignments waiting on the same provider can resume together.
+You can detach and return to the same question.
+
+Successful sign-in retries the assignments with their selected profiles. If
+you signed in outside Waywr, choose **Already signed in**. If sign-in fails or
+the provider rejects the retry, Waywr uses the displayed fallback when one is
+approved. You can also select **Use approved fallback** directly. Waywr prefers
+the coordinator’s profile when the assignment’s role and policy allow it.
+Cancelling sign-in leaves the choice open. Credentials stay in the provider
+runtime’s private store or SDK environment.
+
+## When the coordinator hits a provider limit
+
+- **Rate limit.** Waywr keeps the request and outstanding assignments. It uses
+  the next configured fallback approved for that role and request, or waits to
+  retry. A provider retry interval takes precedence. Without one, Waywr schedules
+  its own retry after a minute. You can detach during the wait.
+- **Quota exhausted.** If an approved fallback is available, Waywr can use it.
+  Without a fallback or reset interval, the request waits. Use `/model` to
+  switch, or select the same model to retry after restoring quota.
+- **Credentials rejected.** Open `/login`. For an active development request,
+  use **F3 → 1 Profiles → A** to resume with the saved profile. For a stopped
+  conversation, send a new message after signing in.
+- **Context full.** Waywr makes a smaller call when it can page optional
+  material such as diffs, project previews or recent knowledge. The call keeps
+  the current request, approval, needed evidence pages and worker outcomes.
+  If those inputs still exceed the model’s window, Waywr uses an approved
+  fallback if available, or asks you to choose a larger model with `/model`.
+- **Incomplete reply.** Waywr discards a decision cut off by the output limit.
+  A lost connection with an unknown provider outcome requires explicit recovery.
+
 
 ## Configuration and authentication
 
@@ -156,7 +234,7 @@ For the built-in Anthropic provider, run `waywr models login anthropic --method 
 for its subscription login flow or `waywr models login anthropic --method apiKey`
 for an API key. A missing-credentials reply does not retry
 automatically: sign in, then deliberately send again. Older queued inputs remain
-held. To use another provider, choose it in /model, save and review activation.
+held. To use another provider, choose it with `/model` in Simple view and confirm the destination.
 
 Never place actual keys/tokens in model options or tracked configuration. Runtime
 options cannot override credentials, headers, endpoint, signal or process identity.
@@ -198,8 +276,9 @@ not change that route. Filesystem/tool effects are adopted only through the exis
 host settlement, scope, exact commit/review and receipt checks.
 
 Activity and usage are carried into existing worker views and retained evidence.
-The main conversation also shows its current coordinator conversation call, or
-the most recent call with telemetry for the selected subject. It names that
+In Simple view, open `/status` for the current coordinator conversation call or
+the most recent call with telemetry for this topic. Advanced also shows these
+details in the main conversation. The readout names that
 call's selected provider/model and thinking level, separate from saved preferences.
 Active calls refresh through a small read-only telemetry request once per second;
 missing refreshes and disconnected views are labelled. A disconnected view does

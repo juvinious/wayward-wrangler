@@ -1,20 +1,29 @@
 import {createServer} from 'node:http';
 import assert from 'node:assert/strict';
-export async function fixture(api) {
+export async function fixture(api,mode='success') {
   let calls=0;
   const requests=[];
   const server=createServer(async(req,res)=>{
     let raw='';for await(const c of req)raw+=c;
     const input=JSON.parse(raw);requests.push(input);assert.equal(input.model,'model-outside-core');
     if(api==='openai-completions')assert.equal(input.temperature,0.2);
+    if (mode==='rate-limit') {
+      res.writeHead(429,{'content-type':'application/json','retry-after':'123'});
+      res.end(JSON.stringify({error:{type:'rate_limit_error',message:'Rate limit reached'}}));
+      return;
+    }
     const tools=input.tools||[];
     const properties=tools.find(t=>(t.name||t.function?.name)==='submit_result');
     const schema=properties?.input_schema||properties?.function?.parameters||{};
     const coordinator=!!schema.properties?.assistant_text;
     const first=calls++===0;
-    const name=first&&!coordinator?'write':'submit_result';
+    let name=first&&!coordinator?'write':'submit_result';
     let args=first?{path:'delivered.txt',content:'Created by the actual SDK tool loop'}:
       {schema_version:1,summary:'HTTP fixture result',commit:'',checks:['fixture tool loop'],remaining_obligations:['No real model was called']};
+    if(mode==='deferred'){
+      name='report_incomplete';
+      args={outcome:'DEFERRED',reason:'Desktop unavailable',saved_work:'',resume_when:'A desktop session is available'};
+    }
     if(coordinator){
       assert.equal(tools.length,1,'Coordinator fixture must not receive worker tools');
       args=schema.properties.evidence_refs?{schema_version:3,assistant_text:'HTTP fixture coordinator reply',evidence_refs:[],action:null}:
@@ -38,4 +47,4 @@ export async function fixture(api) {
   return {endpoint:`http://127.0.0.1:${server.address().port}/v1`,calls:()=>calls,requests:()=>requests,close:()=>new Promise(done=>server.close(done))};
 }
 
-if(process.argv[2]){const server=await fixture(process.argv[2]);console.log(server.endpoint);process.stdin.resume();process.stdin.on('end',()=>server.close());}
+if(process.argv[2]){const server=await fixture(process.argv[2],process.argv[3]);console.log(server.endpoint);process.stdin.resume();process.stdin.on('end',()=>server.close());}

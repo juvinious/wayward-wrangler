@@ -31,12 +31,9 @@ additional channels come later. More platforms require their own release builds.
 ## Coordination through a substantial application
 
 QuickCalc completed the request-to-delivery journey with delegated arithmetic and
-GUI work. After distribution, the next coordination milestone is a substantial
-web application with independent verification and browser inspection.
-
-The proposed [Workboard acceptance brief](../examples/release-acceptance-brief.md)
-covers a local web app with login/roles, persistent projects/tasks/comments,
-search/filtering, CSV export and a documented run path. It requires useful
-connected software, not a model reply or UI mockup. Normal review/rework is part
-of the journey; provider quality and application correctness are judged from
-the delivered work and evidence. The run has not yet been performed.
+GUI work. Workboard extended that trial to a persistent full-stack web app
+with role-based access, task filtering, and CSV export. Codex coordinated,
+Opus contributed implementation, and the operator verified delivery on the
+working branch and promotion to local `main`. The trial exposed recovery
+and QA handoff issues along the way. The operator also verified and delivered
+the subsequent editor handbook. [Workboard trial](reports/workboard-review-repair.md)

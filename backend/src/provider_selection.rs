@@ -59,11 +59,11 @@ fn event(
     }
     Ok(out)
 }
-pub const ROLES: [&str; 3] = ["coordinator", "implementation", "review"];
+pub const ROLES: [&str; 4] = ["coordinator", "implementation", "review", "qa"];
 pub fn narrow_routing(prefs:&Preferences,role:&str,name:&str)->Result<Value,String>{
     if !ROLES.contains(&role)||!prefs.role_allowed(role).contains(&name.to_owned()){return Err("Profile is outside this configured role".into())}
     let profile=prefs.profile_value(name)?;let hash=digest(&profile)?;
-    let mut routing=json!({"profiles":{},"roles":{"coordinator":[],"implementation":[],"review":[]}});
+    let mut routing=json!({"profiles":{},"roles":{"coordinator":[],"implementation":[],"review":[],"qa":[]}});
     routing["profiles"][&hash]=json!({"name":name,"profile":profile});routing["roles"][role]=json!([hash]);Ok(routing)
 }
 pub fn digest(v: &Value) -> Result<String, String> {
@@ -96,22 +96,62 @@ pub struct RolePreference {
     pub default: String,
     pub allowed: Vec<String>,
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum WorkerLimit {
+    #[serde(rename = "unlimited")]
+    Unlimited,
+    #[serde(untagged)]
+    Limited(u64),
+}
+
+impl WorkerLimit {
+    pub const MAX_FINITE: u64 = 16;
+
+    pub fn slots(self, running: u64) -> u64 {
+        match self {
+            Self::Limited(n) => n.saturating_sub(running),
+            Self::Unlimited => u64::MAX,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preferences {
     pub schema_version: u64,
     pub profile: String,
     pub profiles: BTreeMap<String, Profile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profile_labels: BTreeMap<String, String>,
     pub coordinator: String,
     pub worker_default: String,
     pub roles: BTreeMap<String, RolePreference>,
     pub fallback: BTreeMap<String, Vec<String>>,
-    pub concurrency: u64,
+    pub concurrency: WorkerLimit,
     pub dependency_network: bool,
     pub main_policy: String,
     #[serde(default)]
     pub quality_preference: String,
 }
+/// Names shown to the operator. Routing and request pins use the stable profile ID.
+pub fn profile_label<'a>(prefs: &'a Value, id: &'a str) -> &'a str {
+    prefs["profile_labels"][id].as_str().unwrap_or(id)
+}
+
+pub fn validate_profile_label(prefs: &Value, id: &str, label: &str) -> Result<(), String> {
+    if label.is_empty() || label.trim() != label || label.chars().count() > 64 || label.chars().any(char::is_control) {
+        return Err("Use a profile name of 1–64 characters on one line.".into());
+    }
+    let profiles = prefs["profiles"].as_object().ok_or("Missing profiles")?;
+    if !profiles.contains_key(id) {
+        return Err("Cannot rename an unknown profile.".into());
+    }
+    if profiles.keys().any(|other| other != id && profile_label(prefs, other) == label) {
+        return Err(format!("A profile named {label} already exists."));
+    }
+    Ok(())
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -182,11 +222,14 @@ impl Preferences {
             || p.profile != "development-profiles-v1"
             || p.profiles.is_empty()
             || p.profiles.len() > 32
-            || !(1..=16).contains(&p.concurrency)
+            || matches!(p.concurrency, WorkerLimit::Limited(n) if !(1..=WorkerLimit::MAX_FINITE).contains(&n))
             || p.main_policy != "checked-fast-forward"
             || p.quality_preference.len() > 2000
         {
             return Err("Invalid project routing preferences".into());
+        }
+        for (id, label) in &p.profile_labels {
+            validate_profile_label(value, id, label)?;
         }
         for (name, profile) in &p.profiles {
             if !valid_name(name)
@@ -591,15 +634,7 @@ pub fn save(s: &Session, body: &Value) -> Result<Value, String> {
     Preferences::parse(&value)?;
     for (_, profile) in value["profiles"].as_object_mut().unwrap() {
         profile["transport"]["destination"]=crate::model_runtime::destination(profile["provider"].as_str().ok_or("Provider missing")?,&profile["transport"])?;
-        if profile["binary_sha256"].is_null() {
-            if let Some(binary) = profile["binary"]
-                .as_str()
-                .map(Path::new)
-                .filter(|p| p.is_file())
-            {
-                profile["binary_sha256"] = json!(crate::execution::hash_file(binary)?);
-            }
-        }
+        pin_available_binary(profile)?;
     }
     let value = &value;
     let mut c = s.workflow.connection()?;
@@ -609,6 +644,14 @@ pub fn save(s: &Session, body: &Value) -> Result<Value, String> {
     if let Some(v) = prior(&tx, body)? {
         return Ok(v);
     }
+    let rev = save_revision(s, &tx, p, value)?;
+    let out = json!({"status":"accepted","preferences_revision":rev});
+    commit(&tx, body, &out)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    reconcile(s)?;
+    Ok(out)
+}
+fn save_revision(s: &Session, tx: &rusqlite::Transaction<'_>, payload: &Value, value: &Value) -> Result<u64, String> {
     let raw: String = tx
         .query_row(
             "SELECT value FROM session_metadata WHERE name='provider_preferences'",
@@ -617,7 +660,7 @@ pub fn save(s: &Session, body: &Value) -> Result<Value, String> {
         )
         .map_err(|e| e.to_string())?;
     let head: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    if p["expected_revision"] != head["revision"] {
+    if payload["expected_revision"] != head["revision"] {
         return Err("Preferences changed; reload before saving".into());
     }
     if digest(&read(&s.project.join(".waywr/coordinator.json"))?)? != head["sha256"] {
@@ -632,17 +675,65 @@ pub fn save(s: &Session, body: &Value) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     tx.execute("UPDATE session_metadata SET value=?1 WHERE name='provider_preferences'",[encode(&json!({"revision":rev,"sha256":hash,"published_sha256":head["sha256"],"value":value,"publication_pending":true}))?]).map_err(|e|e.to_string())?;
     event(
-        &tx,
+        tx,
         "providers.preferences_saved",
         None,
-        &json!({"revision":rev,"sha256":hash,"preferences":value,"subject_id":p["subject_id"],"applies":"unreserved future attempts; active coordinator changes only through Switch"}),
+        &json!({"revision":rev,"sha256":hash,"preferences":value,"subject_id":payload["subject_id"],"applies":"unreserved future attempts; active coordinator changes only through Switch"}),
     )?;
-    let out = json!({"status":"accepted","preferences_revision":rev});
-    commit(&tx, body, &out)?;
-    tx.commit().map_err(|e| e.to_string())?;
-    reconcile(s)?;
-    Ok(out)
+    Ok(rev)
 }
+
+fn pin_available_binary(profile: &mut Value) -> Result<(), String> {
+    if profile["binary_sha256"].is_null() {
+        if let Some(binary) = profile["binary"].as_str().map(Path::new).filter(|p| p.is_file()) {
+            profile["binary_sha256"] = json!(crate::execution::hash_file(binary)?);
+        }
+    }
+    Ok(())
+}
+
+/// Resolve the exact route shown for consent and checked again on acceptance.
+pub fn coordinator_choice_profile(base: &Value, provider: &str, model: &str, level: Option<&str>) -> Result<Value, String> {
+    let mut profile = base.clone();
+    if base["provider"] != provider || base["model"] != model {
+        profile["options"] = json!({});
+    }
+    profile["provider"] = json!(provider);
+    profile["model"] = json!(model);
+    profile["effort"] = json!("provider_default");
+    let options = profile["options"].as_object_mut().ok_or("Coordinator options unavailable")?;
+    if let Some(level) = level {
+        options.insert("reasoning".into(), json!(level));
+    } else {
+        options.remove("reasoning");
+    }
+    profile["transport"]["destination"] = crate::model_runtime::destination(provider, &profile["transport"])?;
+    pin_available_binary(&mut profile)?;
+    Ok(profile)
+}
+
+fn select_coordinator(prefs: &mut Preferences, profile: Value) -> Result<String, String> {
+    let previous = &prefs.coordinator;
+    let shared = prefs.worker_default == *previous || ROLES.iter()
+        .any(|role| *role != "coordinator" && prefs.role_allowed(role).contains(previous));
+    let name = if !shared || prefs.profile_value(previous)? == profile {
+        previous.clone()
+    } else {
+        if prefs.profiles.len() >= 32 { return Err("All 32 profiles are in use. Remove an unused profile in F3.".into()); }
+        (1..).map(|i| if i == 1 { "coordinator".into() } else { format!("coordinator_{i}") })
+            .find(|id| !prefs.profiles.contains_key(id) && !prefs.profile_labels.values().any(|label| label == id))
+            .ok_or("No free coordinator profile slot. Review project profiles in F3.")?
+    };
+    prefs.profiles.insert(name.clone(), serde_json::from_value(profile).map_err(|e|e.to_string())?);
+    prefs.coordinator = name.clone();
+    if let Some(role) = prefs.roles.get_mut("coordinator") {
+        role.default = name.clone();
+        if !role.allowed.contains(&name) { role.allowed.push(name.clone()); }
+    }
+    Preferences::parse(&prefs.value())?;
+    Ok(name)
+}
+
 pub fn snapshot(s: &Session) -> Result<Value, String> {
     let (p, revision) = preferences(s)?;
     let coordinator = current(s)?;
@@ -762,7 +853,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     }
     crate::conversation_store::valid_command(body, body["action"].as_str().unwrap_or(""))
         .map_err(|e| e.to_string())?;
-    let (prefs, revision) = preferences(s)?;
+    let (mut prefs, mut revision) = preferences(s)?;
     let payload = &body["payload"];
     if body["action"] == "providers.refresh" {
         let discovery = discover_with(Some(&prefs));
@@ -790,14 +881,34 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
         return Err("Provider preferences changed; reload settings".into());
     }
     let out = match body["action"].as_str().unwrap_or("") {
-        "providers.switch" => {
+        "providers.switch" | "providers.choose_model" => {
             if prefs.schema_version != 3 { return Err("Save shared-runtime profiles in F3 before switching".into()); }
             if switch_pending(s) {
                 return Err("A coordinator switch is pending; inspect or cancel it first".into());
             }
-            let name = payload["profile_id"]
-                .as_str()
-                .ok_or("Choose a coordinator profile")?;
+            let selected_name;
+            let name = if body["action"] == "providers.choose_model" {
+                if payload["grant_context"] != true || payload["mode"] != "after_current_turn" {
+                    return Err("Confirm the coordinator destination and selected project context".into());
+                }
+                let selected = &payload["profile"];
+                let current = current(s)?;
+                let base = if current["profile"]["transport"]["entry"].is_string() {
+                    current["profile"].clone()
+                } else { prefs.profile_value(&prefs.coordinator)? };
+                let profile = coordinator_choice_profile(&base,
+                    selected["provider"].as_str().ok_or("Choose a provider")?,
+                    selected["model"].as_str().ok_or("Choose a model")?,
+                    selected["options"]["reasoning"].as_str())?;
+                if profile != *selected {
+                    return Err("The coordinator route or options changed. Reopen the picker to review the destination.".into());
+                }
+                selected_name = select_coordinator(&mut prefs, profile)?;
+                revision = save_revision(s, &tx, payload, &prefs.value())?;
+                selected_name.as_str()
+            } else {
+                payload["profile_id"].as_str().ok_or("Choose a coordinator profile")?
+            };
             if !prefs.role_allowed("coordinator").contains(&name.to_owned()) {
                 return Err("Profile is outside the configured coordinator set".into());
             }
@@ -1015,6 +1126,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     };
     commit(&tx, body, &out)?;
     tx.commit().map_err(|e| e.to_string())?;
+    if body["action"] == "providers.choose_model" { reconcile(s)?; }
     Ok(out)
 }
 /// Invoked by the existing scheduler after receipt adoption. Workers and Git lanes keep running.
@@ -1090,17 +1202,19 @@ pub fn advance_switch(s: &Session) -> Result<(), String> {
     tx.execute("UPDATE conversation_turns SET binding_generation=?1 WHERE status='queued' AND project_key=?2",params![generation+1,s.key]).map_err(|e|e.to_string())?;
     let changed = current(s)?["profile_sha256"] != target["profile_sha256"];
     put(&tx, "provider_coordinator", &target)?;
-    if changed {
-        tx.execute("UPDATE development_records SET record_json=json_set(record_json,'$.retry_at',0) WHERE kind='chat-capacity' AND id IN (SELECT turn_id FROM conversation_turns WHERE status='queued')",[]).map_err(|e|e.to_string())?;
+    let explicit = target["source"]=="explicit human coordinator switch";
+    if changed || explicit {
+        tx.execute("UPDATE development_records SET record_json=json_set(record_json,'$.retry_at',0) WHERE kind='chat-capacity' AND (?1 OR json_extract(record_json,'$.refusal.refusal_kind')='quota') AND id IN (SELECT turn_id FROM conversation_turns WHERE status='queued')",[changed]).map_err(|e|e.to_string())?;
     }
 
     // Replacement can recover known configuration/policy blocks, never substantive questions.
     for mut work in works {
+        crate::project_layout::references::store_development(&s.project, "workflow", &mut work)?;
         if !normalized_policy(s,&work["policy"]).is_ok_and(|policy|policy_allows(
             &policy,"coordinator",target["profile_sha256"].as_str().unwrap_or(""),&target["profile"])){
             continue; // An excluded request neither resumes nor changes on a discussion switch.
         }
-        if changed
+        if (changed || explicit && work["capacity_refusal"]["refusal_kind"]=="quota")
             && work["capacity_refusal"].is_object()
             && work["pending"].is_null()
             && !matches!(work["status"].as_str(), Some("delivered" | "cancelled"))
@@ -1298,6 +1412,7 @@ pub fn fallback_choice(
         return Ok(None);
     };
     let approved = policy["fallback"][role].as_array();
+    let previous_hash=previous["profile_sha256"].as_str();
     let continuing = previous["source"] == "settled capacity fallback";
     let previous = previous["profile_id"].as_str().unwrap_or("");
     let offset = if continuing {
@@ -1321,7 +1436,7 @@ pub fn fallback_choice(
             "explicit settled capacity fallback",
         ) {
             // A task pin may intentionally resolve back to its pin; it is not an alternative.
-            if selected["profile_id"] == *candidate {
+            if selected["profile_id"] == *candidate && previous_hash.is_none_or(|h|selected["profile_sha256"]!=h) {
                 return Ok(Some(candidate.clone()));
             }
         }
@@ -1372,10 +1487,10 @@ pub fn capacity_switch(
     Ok(true)
 }
 /// Requeue a positively settled discussion attempt, retaining immutable packet/receipt in its call revision.
-pub fn requeue_capacity(s: &Session, turn: &str, proof: &Value) -> Result<(), String> {
+pub fn requeue_capacity(s: &Session, turn: &str, proof: &Value, record: &Value) -> Result<(), String> {
     if let Some(w) = &s.workflow.writer {
-        let (t, p) = (turn.to_owned(), proof.clone());
-        return w.call(move |s| requeue_capacity(s, &t, &p));
+        let (t, p, r) = (turn.to_owned(), proof.clone(), record.clone());
+        return w.call(move |s| requeue_capacity(s, &t, &p, &r));
     }
     if proof["category"] != "capacity"
         || proof["known_completion"] != true
@@ -1385,7 +1500,9 @@ pub fn requeue_capacity(s: &Session, turn: &str, proof: &Value) -> Result<(), St
     }
     let mut c = s.workflow.connection()?;
     let tx = c.transaction().map_err(|e| e.to_string())?;
-    tx.execute("UPDATE conversation_turns SET status='queued',packet_sha256=NULL,context_sha256=NULL,budget_bucket=NULL WHERE turn_id=?1 AND status='reserved'",[turn]).map_err(|e|e.to_string())?;
+    let changed = tx.execute("UPDATE conversation_turns SET status='queued',packet_sha256=NULL,context_sha256=NULL,budget_bucket=NULL WHERE turn_id=?1 AND status='reserved' AND packet_sha256=?2",params![turn,record["receipt"]["packet_sha256"].as_str()]).map_err(|e|e.to_string())?;
+    if changed != 1 { return Err("Capacity refusal differs from the reserved turn".into()); }
+    crate::development::save(&s.project,&tx,"chat-capacity",turn,record)?;
     event(
         &tx,
         "providers.capacity_requeued",
@@ -1492,6 +1609,31 @@ pub(crate) mod recovery_tests {
         assert_eq!(s.development_record("workflow","old-request").unwrap().unwrap(),work,"Changing the discussion model must not resume or rewrite excluded work");
         assert!(execution(&s,"coordinator",&Value::Null,None,&work["policy"],"old request").unwrap_err().contains("approved provider policy"));
         assert!(execution(&s,"coordinator",&Value::Null,None,&discussion_policy(&s).unwrap(),"new discussion").is_ok());
+    }
+    #[test]
+    fn coordinator_continuity_quota_preserves_the_message_until_explicit_same_model_retry() {
+        let (_root,s)=fixture();
+        let sent=s.conversation_submit(&json!({"command_id":"quota-message","action":"submit_message","payload":{"text":"Retain this request","subject_id":"discussion"}})).unwrap();
+        let id=sent["turn_id"].as_str().unwrap();
+        let profile=effective(&s).unwrap();
+        let packet=s.scope_packet(&s.dialogue_next().unwrap().unwrap(),&profile,&json!(digest(&profile).unwrap())).unwrap();
+        assert_eq!(s.conversation_reserve(id,&packet,"conversation").unwrap()["status"],"accepted");
+        let proof=json!({"category":"capacity","known_completion":true,"settled":true,"capacity":{"refusal_kind":"quota"}});
+        let mut record=json!({"refusal":proof["capacity"],"retry_at":null,"next_attempt":2,"receipt":{"packet_sha256":"wrong"}});
+        assert!(requeue_capacity(&s,id,&proof,&record).is_err());
+        assert!(s.development_record("chat-capacity",id).unwrap().is_none());
+        record["receipt"]["packet_sha256"]=json!(digest(&packet).unwrap());
+        requeue_capacity(&s,id,&proof,&record).unwrap();
+        let reopened=Session::open_existing(&s.project,&s.workflow.state,&s.key,&s.release).unwrap();
+        assert!(reopened.development_chat_attempt(id).unwrap().is_none());
+        assert_eq!(reopened.dialogue_state().unwrap()["queue"][0]["provider_wait"]["refusal_kind"],"quota");
+        let mut command=switch_command("after_current_turn");
+        command["payload"]["expected_revision"]=json!(1);
+        command["payload"]["profile_id"]=json!("codex");
+        assert_eq!(super::command(&reopened,&command).unwrap()["status"],"accepted");
+        advance_switch(&reopened).unwrap();
+        assert!(reopened.development_chat_attempt(id).unwrap().unwrap().ends_with("call-v2"));
+        assert_eq!(reopened.dialogue_next().unwrap().unwrap()["text"],"Retain this request");
     }
     #[test]
     fn provider_switch_waits_restarts_and_applies_once_preserving_workers_and_questions() {
@@ -1852,11 +1994,16 @@ mod migration_tests {
         let legacy = json!({"schema_version":1,"profile":"codex-development-v1","provider":"codex","mode":"native","binary":"/missing/preserved-codex","model":"gpt-6.1-sol","effort":"medium","concurrency":2,"fallback":[],"dependency_network":true,"main_policy":"checked-fast-forward"});
         write(&project.join(".waywr/coordinator.json"), &legacy, true).unwrap();
         std::fs::write(project.join(".waywr/project.toml"),format!("schema_version = 2\nproject_key = \"{key}\"\n[execution]\nhost = \"systemd-user-v1\"\n[conversation]\nschema_version = 5\n")).unwrap();
-        let original = Session::open(project, &state, &key, "fixture-state8").unwrap();
+        // Seed the persisted schema-8 input directly. Opening it as a new
+        // session would ask today's runtime to initialize the retired provider.
+        let original = crate::workflow_store::Store::open(&state).unwrap();
+        let db = original.connection().unwrap();
+        db.execute_batch("CREATE TABLE development_records(kind TEXT NOT NULL,id TEXT NOT NULL,
+            work_id TEXT,record_json TEXT NOT NULL,PRIMARY KEY(kind,id))").unwrap();
         let row = json!({"work_id":"retained-request","status":"delivered","authorization":{"command_id":"historical-fixture-only"},"policy":{"provider":"codex"},"scope_base":{"revision":1},"head":"recorded"});
-        original
-            .development_save("workflow", "retained-request", &row, "fixture")
-            .unwrap();
+        db.execute("INSERT INTO development_records VALUES('workflow','retained-request','retained-request',?1)",
+            [row.to_string()]).unwrap();
+        drop(db);
         let history = project.join(".waywr/history/fixture.log");
         std::fs::create_dir_all(history.parent().unwrap()).unwrap();
         std::fs::write(&history, "Exact retained fixture history\n").unwrap();
@@ -1892,6 +2039,14 @@ mod migration_tests {
         let before =
             crate::development::git(project, &["worktree", "list", "--porcelain"]).unwrap();
         let head = crate::development::git(project, &["rev-parse", "HEAD"]).unwrap();
+        let profile_path = project.join(".waywr/coordinator.json");
+        assert!(migrate_project(project, &state, &key).unwrap_err().contains("retired"));
+        assert_eq!(read(&profile_path).unwrap(), legacy);
+        assert_eq!(read(&state.join("state-contract.json")).unwrap(), contract);
+        assert!(!project.join(".waywr/provider-migration.json").exists());
+
+        let supported = recovery_tests::prefs();
+        write(&profile_path, &supported, false).unwrap();
         assert!(migrate_project(project, &state, &key).unwrap());
         assert!(!migrate_project(project, &state, &key).unwrap());
         let imported = Session::open(project, &state, &key, "fixture-state9").unwrap();
@@ -1915,10 +2070,10 @@ mod migration_tests {
             head
         );
         let (p, _) = preferences(&imported).unwrap();
-        assert_eq!(p.profiles["codex"].binary, "/missing/preserved-codex");
+        assert_eq!(read(&profile_path).unwrap(), supported);
         for role in ROLES {
             assert_eq!(p.role_allowed(role), vec!["codex"]);
-            assert!(p.fallback[role].is_empty());
+            assert!(p.fallback.get(role).is_none_or(Vec::is_empty));
         }
         assert_eq!(
             read(&state.join("state-contract.json")).unwrap()["state_schema"],
@@ -1959,6 +2114,7 @@ pub fn discussion_policy(s: &Session) -> Result<Value, String> {
     routing["roles"]["coordinator"] = json!(allowed);
     routing["roles"]["implementation"] = json!([]);
     routing["roles"]["review"] = json!([]);
+    routing["roles"]["qa"] = json!([]);
     Ok(
         json!({"routing":routing,"fallback":{"coordinator":p.fallback.get("coordinator").cloned().unwrap_or_default()},"authority":"selected discussion context only; no worker execution"}),
     )
@@ -2045,6 +2201,7 @@ pub fn packet_authorized(s: &Session, work: &Value, packet: &Value) -> Result<bo
     let role = match packet["operation_kind"].as_str() {
         Some("development-worker") => "implementation",
         Some("development-review") => "review",
+        Some("development-qa") => "qa",
         Some("development-coordinator") => "coordinator",
         Some("development-check") => return Ok(true),
         _ => return Ok(false),

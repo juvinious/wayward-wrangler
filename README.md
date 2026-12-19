@@ -49,6 +49,12 @@ a paused dispatch state; `waywr resume` explicitly resumes execution. Repeated
 `/exit` also closes an already paused view. Explicit selection uses `waywr --project DIR`;
 both `--project DIR` and `--project=DIR` are routed.
 
+On first setup, choose a **working branch** (default `waywr-work`), a starting
+revision (default `HEAD`) and a **target branch** for a later merge. Change
+these under **F3 → 7 Project**. After local checks pass, review the result with
+`git switch waywr-work` in your project directory. When ready, open
+`/deliverable` and confirm **Merge into…** to advance your target branch. [Working with deliveries](docs/ordinary-project-workflow.md#manage-a-local-delivery)
+
 Linux with a systemd user manager, Node >=22.19, Git and util-linux `flock` is the
 current execution platform. Configure the selected provider's SDK authentication;
 no Codex/Claude executable is required. The model runtime is trusted same-UID code,
@@ -69,14 +75,21 @@ See the [ordinary-project contract](docs/ordinary-project-workflow.md) for curre
 implementation boundaries.
 
 New projects select a default from runtime configuration/catalog data, not a model
-constant in Rust. Configure authentication explicitly, then choose a provider/model
-in F3 before requesting work:
+constant in Rust. Configure authentication for the provider you want to use:
 
 ```bash
 waywr models refresh PROVIDER
 waywr models list --search MODEL_OR_PROVIDER
 waywr models login PROVIDER --method oauth # or --method apiKey when supported
 ```
+
+In Simple view, type `/model`, choose a model and its thinking level if available,
+then confirm **Use model and share project context**. The header shows when the
+coordinator switches. Use `/thinking` to change the level alone.
+
+Open `/roles` to assign profiles to the coordinator, workers, reviewers and testers.
+Delegated assignments share two slots by default. Use **Max workers** to
+adjust the limit. [Team profiles and limits](docs/provider-selection.md#team-profiles-and-max-workers)
 
 F3 →1 Profiles supports F search, V provider, C model, manual IDs and options JSON.
 S saves. Press Ctrl-R in the model picker, or R in Profiles, to refresh the
@@ -85,14 +98,31 @@ launch. New models on supported providers and protocols can arrive this way. The
 `.waywr/coordinator.json` (preferences schema3). `/plan` reviews saved scope/policy.
 When a new project needs a first commit, chat offers **F5 Use project files** and
 shows the target branch. F3 → 7 Project lets you choose a different starting
-point or branch. Once **Approve this plan?** appears, type `approve this plan`
-and press Enter, or describe the change you want. Tab focuses the plan options,
-including Details. `/plan` shows the deliverables, acceptance checks and full
-permissions. Approval applies to the displayed revision and its settings.
+point or branch.
 
-When a check needs your help, chat shows the coordinator’s question. Press **F9**
-(or type `/actions`) for the full request and other pending actions on this topic.
-Press Enter there to compose a reply to the blocker.
+**Simple view** opens **Review your plan** when a plan is ready and the composer
+is idle. Read the goal, deliverables, checks and open decisions. Scroll with
+↑/↓. **Enter** on **Approve** starts work on that revision. To revise it, choose
+**Request changes** with → or Tab, type what you want changed, and press Enter.
+The coordinator brings the updated plan back for approval. Your chat draft stays
+in place. Esc sets the plan aside. Reopen it with `/plan` or from F9.
+
+Choose **Advanced** within the review to inspect the full scope and policy or
+edit the proposal directly. To keep the detailed workflow for this project,
+type `/mode` and choose **Advanced**. Choose **Simple** to return to guided
+review. Follow-up plans use the same flow and retain the earlier delivery in
+project history.
+
+When the coordinator asks a question, Waywr rings the terminal bell and shows
+the question above the composer. Press **Shift+←** to answer in place. For an
+open-ended workflow question, type your answer or press **Tab** to select
+**Go ahead** or **Decline**. For a proposed fix, choose **Approve**, **Decline**
+or **Custom reply**. **Enter** sends the selected answer. **Esc** returns to
+your chat draft.
+
+When several requests are waiting, **Shift+←** opens the inbox. **F9** or
+`/actions` opens it any time. Use **↑/↓** to select a request, **D** for its
+details and **Enter** to act on it.
 
 F6 inspects tasks. `/discuss` switches the conversation to the inspected request.
 

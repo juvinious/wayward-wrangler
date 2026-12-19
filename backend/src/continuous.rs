@@ -67,7 +67,7 @@ pub(crate) fn stop_tx(
             Ok(reject("outcome_conflict", "Outcome evidence changed"))
         };
     }
-    let configuration=kind=="configuration"&&proof["provider_selection_v1"]==true&&(proof["no_provider_process_spawned"]==true||proof["no_model_request_sent"]==true);
+    let configuration=proof["provider_selection_v1"]==true && (kind=="authentication" || (kind=="configuration" && (proof["no_provider_process_spawned"]==true || proof["no_model_request_sent"]==true)));
     let recovery = (matches!(kind, "format" | "interrupted")||configuration)
         && proof["settled"] == true
         && proof["capabilities_valid"] == true
@@ -131,6 +131,12 @@ impl Session {
         let mut q=tx.prepare("SELECT t.turn_id,t.status,m.text,m.message_id,d.subject_id,d.interrupt_command_id,d.request_revision,s.task_id FROM dialogue_inputs d JOIN conversation_turns t USING(turn_id) JOIN conversation_messages m ON m.message_id=t.message_id JOIN dialogue_subjects s USING(subject_id) WHERE t.status IN ('queued','held','reserved') ORDER BY m.seq LIMIT 16").map_err(|e|e.to_string())?;
         let mut rows=q.query_map([],|r|Ok(json!({"turn_id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,"text":r.get::<_,String>(2)?.chars().take(4096).collect::<String>(),"message_id":r.get::<_,String>(3)?,"subject_id":r.get::<_,String>(4)?,"interrupt_requested":r.get::<_,Option<String>>(5)?.is_some(),"request_revision":r.get::<_,bool>(6)?,"task_id":r.get::<_,Option<String>>(7)?}))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
         if self.development() {
+            if crate::provider_selection::enabled(self) {
+                for row in rows.iter_mut().filter(|row| row["status"] == "queued") {
+                    let wait: Option<String> = tx.query_row("SELECT json_object('refusal_kind',json_extract(record_json,'$.refusal.refusal_kind'),'retry_at',json_extract(record_json,'$.retry_at')) FROM development_records WHERE kind='chat-capacity' AND id=?1",[row["turn_id"].as_str()],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+                    if let Some(wait)=wait {row["provider_wait"]=serde_json::from_str(&wait).map_err(|e|e.to_string())?;}
+                }
+            }
             for row in rows.iter_mut().filter(|row| row["status"] == "reserved") {
                 let at: Option<f64> = tx.query_row("SELECT h.at FROM session_events e JOIN request_history_events h USING(seq) WHERE e.type='conversation.turn_reserved' AND json_extract(e.body,'$.turn_id')=?1 ORDER BY e.seq DESC LIMIT 1", [row["turn_id"].as_str()], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
                 if let Some(at) = at { row["started_at"] = json!(at); }
@@ -342,8 +348,8 @@ impl Session {
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
-        let mut stmt=tx.prepare("SELECT m.message_id,m.seq,m.role,m.text,m.content_sha256,t.status FROM conversation_messages m JOIN conversation_turns t ON t.turn_id=m.turn_id JOIN dialogue_inputs d ON d.turn_id=t.turn_id JOIN conversation_messages source ON source.message_id=t.message_id WHERE source.seq<?1 AND d.subject_id=?2 AND ((m.role='user' AND (t.status IN ('completed','output-invalid','cancelled') OR (?3 AND t.status='blocked'))) OR (m.role='assistant' AND t.status='completed')) ORDER BY source.seq DESC,m.role ASC LIMIT 6").map_err(|e|e.to_string())?;
-        let mut messages=stmt.query_map(params![through,next["subject_id"].as_str(),self.development()],|r|{let mut v=json!({"message_id":r.get::<_,String>(0)?,"seq":r.get::<_,i64>(1)?,"role":r.get::<_,String>(2)?,"text":r.get::<_,String>(3)?,"text_sha256":r.get::<_,String>(4)?});if r.get::<_,String>(5)?=="blocked"{v["delivery_state"]=json!("blocked before reservation; saved user input, not an executed call");}Ok(v)}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        let mut stmt=tx.prepare("SELECT m.message_id,m.seq,m.role,m.text,m.content_sha256,t.status,t.packet_sha256 FROM conversation_messages m JOIN conversation_turns t ON t.turn_id=m.turn_id JOIN dialogue_inputs d ON d.turn_id=t.turn_id JOIN conversation_messages source ON source.message_id=t.message_id WHERE source.seq<?1 AND d.subject_id=?2 AND ((m.role='user' AND (t.status IN ('completed','output-invalid','cancelled') OR (?3 AND t.status='blocked'))) OR (m.role='assistant' AND t.status='completed')) ORDER BY source.seq DESC,m.role ASC LIMIT 6").map_err(|e|e.to_string())?;
+        let mut messages=stmt.query_map(params![through,next["subject_id"].as_str(),self.development()],|r|{let mut v=json!({"message_id":r.get::<_,String>(0)?,"seq":r.get::<_,i64>(1)?,"role":r.get::<_,String>(2)?,"text":r.get::<_,String>(3)?,"text_sha256":r.get::<_,String>(4)?});if r.get::<_,String>(5)?=="blocked"{v["delivery_state"]=json!(if r.get::<_,Option<String>>(6)?.is_none(){"blocked before reservation; saved user input, not an executed call"}else{"provider setup blocked; saved user input without an accepted reply"});}Ok(v)}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
         messages.reverse();
         loop {
             packet["selected_context"]["last_outcome"] = pause(&tx)?;
@@ -653,9 +659,8 @@ impl Session {
         // Read immutable evidence outside the writer transaction; a duplicate
         // completed result reuses the same immutable exchange, never a model call.
         let exchange=if let Some(Action::RetrieveEvidence{requests})=&parsed.action{
-            let file=std::path::Path::new(packet["evidence_index"]["manifest_file"].as_str().ok_or("Missing frozen evidence manifest")?);
+            let file=crate::project_layout::references::evidence_file(self,packet["evidence_index"]["manifest_file"].as_str().ok_or("Missing frozen evidence manifest")?)?;
             let parent=file.parent().ok_or("Invalid evidence manifest")?;
-            if !parent.canonicalize().map_err(|e|e.to_string())?.starts_with(self.workflow.state.canonicalize().map_err(|e|e.to_string())?){return Err("Evidence manifest leaves project state".into())}
             let prior=json!({"delivered":packet["evidence_receipts"],"unresolved_findings":packet["working_summary"]["unresolved_findings"],"scope_base":packet["scope_base"],"requirement_generation":packet["requirement_generation"]});
             Some(crate::development_context::retrieve(self,parent,&packet,requests,&prior,&parsed.assistant_text,&json!([]))?)
         }else{None};
@@ -812,8 +817,9 @@ impl Session {
                         tx.execute("INSERT INTO conversation_turns(turn_id,schema_version,project_key,message_id,binding_generation,status,intent) VALUES(?1,1,?2,?3,?4,'queued','discussion')",params![next,self.key,message,generation]).map_err(|e|e.to_string())?;
                         tx.execute("INSERT INTO dialogue_inputs(turn_id,subject_id,request_revision) VALUES(?1,?2,0)",params![next,subject]).map_err(|e|e.to_string())?;
                         crate::coordination::save_turn_context(&tx,&next,&json!({"version":1,"subject_id":subject,"intent_kind":"evidence_continuation","source_turn":turn}))?;
-                        let file=std::path::Path::new(packet["evidence_index"]["manifest_file"].as_str().unwrap()).parent().unwrap();
-                        let record=json!({"work_id":target,"request_id":packet["request_id"],"subject_id":subject,"evidence_context":crate::development_context::reference(file,exchange)?});
+                        let manifest=crate::project_layout::references::evidence_file(self,packet["evidence_index"]["manifest_file"].as_str().unwrap())?;
+                        let file=manifest.parent().ok_or("Missing manifest directory")?;
+                        let record=json!({"work_id":target,"request_id":packet["request_id"],"subject_id":subject,"evidence_context":crate::development_context::reference(self,file,exchange)?});
                         tx.execute("INSERT INTO development_records(kind,id,work_id,record_json) VALUES('discussion_context',?1,?2,?3) ON CONFLICT(kind,id) DO UPDATE SET record_json=excluded.record_json",params![subject,target,encode(&record)?]).map_err(|e|e.to_string())?;
                         tx.execute("UPDATE conversation_actions SET status='applied' WHERE action_id=?1",[&action_id]).map_err(|e|e.to_string())?;
                     }
@@ -852,9 +858,8 @@ impl Session {
                             .unwrap_or_else(|| format!("t-{}", &sha256(subject.as_bytes())[..24]));
                         let mut deps = context.clone();
                         deps["questions"] = json!(selected);
-                        saved = task_scope::save(
+                        saved = self.save_proposal(
                             &tx,
-                            &self.key,
                             &task,
                             proposal,
                             &deps,
@@ -863,7 +868,7 @@ impl Session {
                         )?;
                         tx.execute(
                             "UPDATE dialogue_subjects SET task_id=?1 WHERE subject_id=?2",
-                            params![task, subject],
+                            params![saved["base"]["task_id"].as_str(), subject],
                         )
                         .map_err(|e| e.to_string())?;
                     }

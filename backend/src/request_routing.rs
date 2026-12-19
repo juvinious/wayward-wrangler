@@ -42,6 +42,7 @@ fn choices(s: &Session, text: &str) -> Result<Value, String> {
         }
         let role = match word {
             "review" | "reviewer" | "reviewing" => "review",
+            "qa" | "tester" | "testing" => "qa",
             "coordinator" | "coordinating" | "coordination" => "coordinator",
             "implementation" | "implementer" | "implementing" => "implementation",
             _ => continue,
@@ -182,10 +183,28 @@ pub fn requires_contract(s: &Session) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn require_pinned_qa(work: &Value, units: &[Value]) -> Result<(), String> {
+    let pin = &work["policy"]["request_roles"]["qa"];
+    if pin.is_null() || units.iter().any(|u|
+        u["role"] == "qa" && u["status"] == "verified" &&
+        u["qa_result"]["checked_commit"] == work["head"] &&
+        u["requirement_generation"] == work["requirement_generation"] &&
+        u["selection"]["profile_sha256"] == pin["profile_sha256"] &&
+        u["selection"]["profile_id"] == pin["profile_id"])
+    {
+        return Ok(());
+    }
+    Err("This request pins a QA profile. Delegate verification on the current integration head before delivery.".into())
+}
+
 pub fn require_review(policy: &Value, unit: &Value, all: &[Value]) -> Result<(), String> {
     if unit["role"]!="review"{crate::review_findings::require_clear(unit,all)?;}
     let pin = &policy["request_roles"]["review"];
-    if pin.is_null() || unit["role"] == "review" {
+    let reviewed_repair = unit["repair"].is_object() && all.iter().any(|r|
+        r["role"] == "review" && r["work_id"] == unit["work_id"] && r["status"] != "superseded"
+        && r["requirement_generation"] == unit["requirement_generation"]
+        && r["review_target_names"].as_array().is_some_and(|names| names.contains(&unit["name"])));
+    if (pin.is_null() && !reviewed_repair) || unit["role"] == "review" {
         return Ok(());
     }
     let covered = all.iter().any(|r| {
@@ -194,7 +213,8 @@ pub fn require_review(policy: &Value, unit: &Value, all: &[Value]) -> Result<(),
             && r["requirement_base"] == unit["requirement_base"]
             && r["requirement_generation"] == unit["requirement_generation"]
             && r["review_stale"] != true
-            && r["selection"]["profile_sha256"] == pin["profile_sha256"]
+            && r["work_id"] == unit["work_id"]
+            && (pin.is_null() || r["selection"]["profile_sha256"] == pin["profile_sha256"])
             && !crate::review_findings::effective_requires_changes(r,all)
             && r["review"]["reviewed_commits"]
                 .as_array()

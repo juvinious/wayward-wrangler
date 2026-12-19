@@ -386,14 +386,24 @@ def main():
                 assert ready_text in screen, (
                     'Normal launch failed before the composer opened: ' +
                     screen.decode(errors='replace')[-1200:])
-                if args.coordinator_usage:
+                def wait_for_text(*markers):
                     deadline = time.monotonic() + 10
-                    while '$0.0123' not in terminal_text(screen, rows, columns) and time.monotonic() < deadline:
+                    while True:
+                        visible = terminal_text(screen, rows, columns)
+                        if all(marker in visible for marker in markers):
+                            return visible
+                        if time.monotonic() >= deadline:
+                            raise AssertionError(f'Missing {markers} on screen:\n{visible}')
                         if select.select([master], [], [], .1)[0]:
                             screen.extend(os.read(master, 65536))
-                    visible = terminal_text(screen, rows, columns)
-                    assert '$0.0123' in visible and '1234' in visible and '2606' in visible, visible
-                    assert 'fixture-provider/fixture-model' in visible
+
+                if args.coordinator_usage:
+                    if expected_draft is None:
+                        simple = wait_for_text('fixture-provider/fixture-model')
+                        assert 'Tokens in' not in simple and '$0.0123' not in simple, simple
+                        os.write(master, b'/mode advanced\r')
+                    # The saved Advanced view also exposes detailed usage after reopening.
+                    wait_for_text('fixture-provider/fixture-model', '$0.0123', '1234', '2606')
                     inspect_coordinator_usage()
                 if args.idle_cpu and expected_draft is None:
                     def cpu_seconds(pid):
@@ -441,23 +451,14 @@ def main():
                     wait_for(profile_saved, 'The explicit picker selection/save did not reach project preferences')
                     before[profile_path] = profile_path.read_bytes()
                     if args.activate_profile:
-                        def wait_for_text(pattern, message):
-                            deadline = time.monotonic() + 10
-                            while time.monotonic() < deadline:
-                                text = terminal_text(screen, rows, columns).encode()
-                                if re.search(pattern, text):
-                                    return
-                                if select.select([master], [], [], .1)[0]:
-                                    screen.extend(os.read(master, 65536))
-                            raise AssertionError(message + ': ' + screen.decode(errors='replace')[-1200:])
-                        wait_for_text(rb'Preferences\s+saved', 'The form did not acknowledge its durable save')
+                        wait_for_text('Profiles saved')
                         if args.blocked_send:
                             os.write(master, b'\x1b')
                             time.sleep(.2)
                             os.write(master, b'Review this saved model\r')
                         else:
                             os.write(master, b'a')
-                        wait_for_text(rb'Activate\s+saved\s+model', 'Profiles did not open its activation review')
+                        wait_for_text('Activate saved model')
                         os.write(master, b'\x1b[C\r')
                         def activation_applied():
                             with sqlite3.connect(state / 'state.sqlite') as database:

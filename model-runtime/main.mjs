@@ -1,5 +1,5 @@
 import {cachedModels,refreshCatalog,resolvedModel} from './catalog.mjs';
-import {PI_AI_VERSION} from '@earendil-works/pi-ai';
+import {PI_AI_VERSION,isContextOverflow} from '@earendil-works/pi-ai';
 import {builtinModels} from '@earendil-works/pi-ai/providers/all';
 import {createProvider,getSupportedThinkingLevels,clampThinkingLevel} from '@earendil-works/pi-ai';
 import {openAICompletionsApi} from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -80,7 +80,7 @@ async function describe(input) {
   const list=groups.flat().map(m=>({provider:m.provider,model:m.id,name:m.name,
     context_window:m.contextWindow||null,reasoning:m.reasoning,
     thinking_levels:getSupportedThinkingLevels(m),thinking_default:clampThinkingLevel(m,'off'),source:'runtime catalog/configuration',
-    authentication:'not checked',capabilities:['conversation','coordinator','implementation','review']}));
+    authentication:'not checked',capabilities:['conversation','coordinator','implementation','review','qa']}));
   const first=config.defaults||{provider:list[0]?.provider,model:list[0]?.model};
   emit({protocol:1,catalog_version:3,providers:models.getProviders().map(p=>({id:p.id,name:p.name,authentication:'not checked',
     methods:Object.entries(p.auth).filter(([,v])=>v).map(([k])=>k),
@@ -88,12 +88,31 @@ async function describe(input) {
     login_method_labels:Object.fromEntries(Object.entries(p.auth).filter(([,v])=>typeof v?.login==='function').map(([k,v])=>[k,v.name||k]))})),models:list,default:first,
     configured_providers:(config.providers||[]).map(p=>p.id),inference:false});
 }
+// Only a response observed on this exact request establishes an HTTP refusal.
+function observedResponse({status,headers}) {
+  const hint=headers['retry-after'];
+  let seconds;
+  if (/^\d+$/.test(hint)) seconds=Number(hint);
+  else if (hint && Number.isFinite(Date.parse(hint))) seconds=Math.ceil((Date.parse(hint)-Date.now())/1000);
+  return {status,...(Number.isSafeInteger(seconds)&&seconds>=0?{retry_after_secs:seconds}:{})};
+}
+function confirmedFailure(last,response) {
+  if (last?.stopReason==='length') return {category:'output_limit',reason:'Reply reached the output limit before a complete decision. No decision was accepted.'};
+  if (last?.stopReason!=='error'||!response) return;
+  if (response.status===401) return {category:'authentication',reason:'Credentials were rejected. Open /login or select an authorized profile with /model.'};
+  if ([400,413].includes(response.status)&&isContextOverflow(last)) return {category:'context_overflow',reason:'The provider rejected the input as too large for this model.'};
+  if (response.status===429||response.status===402) {
+    const quota=response.status===402||/insufficient[_ ]quota|exceeded your current quota|quota (exhausted|depleted|exceeded)|billing limit|out of credits|usage[_ ]limit[_ ]reached|hit your .*usage limit/i.test(last.errorMessage||'');
+    return {category:'capacity',refusal_kind:quota?'quota':'rate_limit',reason:quota?'Provider quota exhausted.':'Provider rate limit reached.',
+      ...(response.retry_after_secs===undefined?{}:{retry_after_secs:response.retry_after_secs})};
+  }
+}
 async function run(input) {
   const p=input.packet,profile=p.execution;
   let submitted,sent=false,responseComplete=false,usage={input:0,output:0,cacheRead:0,cacheWrite:0,cost:null,context_tokens:null,context_window:null};
   const runtime={provider:p.provider,requested_model:p.model,reported_model:null,
     model_identity:'SDK route; provider canonical identity not independently verified',usage,cost:null};
-  let agent;
+  let agent,response,failure,toolStarted=false;
   const inbox=liveInput(input.directory,input.control_scope,emit);
   const cancel=()=>agent?.abort();process.on('SIGTERM',cancel);process.on('SIGINT',cancel);
   try {
@@ -112,17 +131,27 @@ async function run(input) {
     let authenticated;
     try{authenticated=await models.getAuth(model);}catch{
       // OAuth refresh errors may contain token-exchange response bodies.
+      failure={category:"authentication"};
       throw Error(`Provider ${p.provider} credentials could not be loaded or refreshed; open /login in Waywr to sign in again`);
     }
-    if(!authenticated)throw Error(`Provider ${p.provider} needs credentials; open /login in Waywr, use waywr models login, or configure its SDK environment variable`);
+    if(!authenticated){failure={category:"authentication"};throw Error(`Provider ${p.provider} needs credentials; open /login in Waywr, use waywr models login, or configure its SDK environment variable`);}
     const submit={name:'submit_result',label:'Submit result',description:'Finish this assigned operation with the exact required structured result.',parameters:input.schema,
       execute:async(_id,value)=>{if(submitted!==undefined)throw Error('Result already submitted');submitted=value;return {content:[{type:'text',text:'Result recorded for application validation'}],details:{},terminate:true};}};
+    const finishTools=[submit];
+    let finishInstructions='Finish by calling submit_result; prose alone does not complete this operation.';
+    if(input.incomplete_schema){
+      finishTools.push({...submit,name:'report_incomplete',label:'Report incomplete assignment',
+        description:'Report PARTIAL with saved work, UNABLE with the blocker, or DEFERRED with a specific wake condition.',
+        parameters:input.incomplete_schema});
+      finishInstructions+=' Use report_incomplete if you cannot finish. A completed review with findings or a QA plan for a failing check is a normal submit_result.';
+    }
     const worker=p.operation_kind==='development-worker';
-    agent=new Agent({initialState:{model,thinkingLevel:thinking,systemPrompt:input.instructions+'\nFinish by calling submit_result; prose alone does not complete this operation.',
-      tools:[...(worker?taskTools(p.worktree):[]),submit]},toolExecution:'sequential',identity:{attribution:null},
-      streamFn:(model,context,base)=>{sent=true;return models.streamSimple(model,context,{...base,...requestOptions,signal:base.signal});},
-      finishTurn:async()=>{for(const message of await inbox.claim())agent.steer(message);}});
+    agent=new Agent({initialState:{model,thinkingLevel:thinking,systemPrompt:input.instructions+'\n'+finishInstructions,
+      tools:[...(worker?taskTools(p.worktree):[]),...finishTools]},toolExecution:'sequential',identity:{attribution:null},
+      streamFn:(model,context,base)=>{sent=true;response=undefined;return models.streamSimple(model,context,{...base,...requestOptions,maxRetries:0,onResponse:r=>{response=observedResponse(r);},signal:base.signal});},
+      finishTurn:async turn=>{if(turn.message.stopReason==="length")return {action:"end"}; for(const message of await inbox.claim())agent.steer(message);}});
     agent.subscribe(async e=>{
+      if(e.type==='tool_execution_start')toolStarted=true;
       if(e.type==='message_start'&&await inbox.appliedMessage(e.message))submitted=undefined;
       if(e.type==='turn_start')emit({type:'runtime.activity',id:'model',label:'Requesting model response',status:'running'});
       if(e.type==='message_update'&&e.assistantMessageEvent.type==='text_delta')emit({type:'runtime.text',text:e.assistantMessageEvent.delta});
@@ -139,8 +168,9 @@ async function run(input) {
     emit({type:'runtime.started',provider:p.provider,model:p.model,thinking_level:thinking});
     await agent.prompt(JSON.stringify(p));
     const last=agent.state.messages.filter(m=>m.role==='assistant').at(-1);
-    responseComplete=!!last&&!['error','aborted','pending'].includes(last.stopReason);
-    if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||last.stopReason);
+    failure=(!toolStarted||last?.stopReason==='length')?confirmedFailure(last,response):undefined;
+    responseComplete=!!failure||!!last&&!['error','aborted','pending'].includes(last.stopReason);
+    if(last?.stopReason==='length'||last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||last.stopReason);
     if(submitted===undefined)throw Error('Model finished without a structured result');
     runtime.cost=usage.cost;
     runtime.steering_inputs=inbox.applied;
@@ -149,7 +179,7 @@ async function run(input) {
     // Do not publish provider response bodies or resolved credentials as diagnostics.
     const reason=sent?'Model request did not produce a valid result; inspect provider setup or retry as new work':String(error.message).slice(0,500);
     emit({type:'runtime.completed',outcome:'failed',provider:p.provider,model:p.model,request_sent:sent,
-      category:sent?'provider':'configuration',response_complete:responseComplete,reason,runtime});process.exitCode=3;
+      category:sent?'provider':'configuration',response_complete:responseComplete,reason,...failure,runtime});process.exitCode=3;
   } finally {process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}
 }
 async function login(provider,type='oauth') {

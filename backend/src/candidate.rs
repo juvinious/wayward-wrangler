@@ -32,14 +32,14 @@ fn clean(path: &Path) -> Result<(), String> {
     Ok(())
 }
 pub fn instruction() -> &'static str {
-    "Ordinary project workflow v1: project_workflow freezes baseline, target, completion, human validation and retention. Do not invent a mandatory human gate when human_validation is false. When checks/reviews support a usable candidate, choose action candidate with delivery instructions derived from its actual README/manifests: environment, prerequisites, build/run/inspect commands, expected result and shutdown. Suggestions are not execution receipts. The service presents and binds feedback/acceptance to that commit, handles checkout ownership, policy completion and safe cleanup. Candidate readiness is not delivery. A user acceptance report is separate from check receipts. While validation owns the governing branch, no integration/promotion writes are allowed. Human feedback is context within existing scope, never scope expansion. Use refresh_target to integrate a newly observed target commit before rechecking when the target advanced. Complete automatically after agreed checks/reviews/obligations and required candidate validation; no second approval for unchanged scope."
+    "Ordinary project workflow v1: project_workflow freezes baseline, target, completion, human validation and retention. Do not invent a mandatory human gate when human_validation is false. When working_summary.integration_checkout.review_branch is available, direct human verification to that branch and commit in a normal checkout. Keep outstanding verification visible. When checks/reviews support a usable candidate, choose action candidate with delivery instructions derived from its actual README/manifests: environment, prerequisites, build/run/inspect commands, expected result and shutdown. Suggestions are not execution receipts. The service presents and binds feedback/acceptance to that commit, handles checkout ownership, policy completion and safe cleanup. Candidate readiness is not delivery. A user acceptance report is separate from check receipts. While validation owns the governing branch, no integration/promotion writes are allowed. Human feedback is context within existing scope, never scope expansion. Use refresh_target to integrate a newly observed target commit before rechecking when the target advanced. Complete automatically after agreed checks/reviews/obligations and required candidate validation; no second approval for unchanged scope."
 }
 pub fn context_instruction(packet: &Value) -> &'static str {
     if packet["ordinary_project_contract"] != 1 {
         return "";
     }
     if packet["operation_kind"] == "conversation" {
-        return "For ordinary-project candidates, give the presented candidate's project instructions and exact branch/commit, distinguish readiness from delivery, and suggest Check out candidate for a normal checkout instead of a private path. Normal candidate feedback can use the existing source-bound propose_steering action when selected_context.interaction.candidate names the exact presented candidate and the human clearly reports an in-scope change; the application records it as candidate feedback and releases validation safely. Questions/hypotheticals remain action:null. Never accept a candidate on the user's behalf; direct human acceptance is application-routed. Ending validation releases checkout ownership without satisfying any required acceptance.";
+        return "For ordinary-project candidates, give the presented candidate's project instructions and exact branch/commit, distinguish readiness from delivery, and suggest Check out candidate for a normal checkout instead of a private path. When an older local delivery is waiting for pre-delivery review, Waywr offers Review on working branch automatically or in F9 when eligible. That action places the exact checked commit on its separate working branch and keeps browser review pending. For checked work, use integration_checkout.review_branch and its exact commit as soon as available, including before a candidate exists. For an older candidate use candidate.review_branch when set. Normal candidate feedback can use the existing source-bound propose_steering action when selected_context.interaction.candidate names the exact presented candidate and the human clearly reports an in-scope change; the application records it as candidate feedback and releases validation safely. Questions/hypotheticals remain action:null. Never accept a candidate on the user's behalf; direct human acceptance is application-routed. Ending validation releases checkout ownership without satisfying any required acceptance.";
     }
     if packet["role"] == "coordinator" {
         instruction()
@@ -93,6 +93,7 @@ pub fn prepare(
         .into_iter()
         .filter(|u| u["work_id"] == w["work_id"])
         .collect::<Vec<_>>();
+    crate::request_routing::require_pinned_qa(w, &all)?;
     for unit in all
         .iter()
         .filter(|u| matches!(u["status"].as_str(), Some("integrated" | "accepted")))
@@ -143,7 +144,7 @@ pub fn prepare(
             sequence
         ]))?[..24]
     );
-    let record = json!({"version":1,"candidate_id":id,"work_id":w["work_id"],"request_id":w["request_id"],"generation":w["requirement_generation"],"scope_base":w["scope_base"],"commit":w["head"],"branch":w["result_branch"].as_str().or(w["integration_branch"].as_str()),"governing_branch":w["integration_branch"],"checkout":s.project,"service_checkout":w["integration_worktree"],"target":w["main_branch"],"completion":w["policy"]["project_workflow"]["completion"],"human_validation":w["policy"]["project_workflow"]["human_validation"],"checks_sha256":check_hash,"checks":w["checks"],"reviews":all.iter().filter(|u|u["role"]=="review"&&u["status"]=="reviewed").map(|u|json!({"unit_id":u["unit_id"],"operation_id":u["operation_id"],"effective_requires_changes":crate::review_findings::effective_requires_changes(u,&all)})).collect::<Vec<_>>(),"open_obligations":w["obligations"].as_array().into_iter().flatten().filter(|o|o["status"]!="resolved").cloned().collect::<Vec<_>>(),"delivery":delivery,"instruction_provenance":"Coordinator suggestions at this commit, not execution receipts","source_operation":op,"remaining":"Target has not advanced. Required human validation, unresolved obligations or policy completion remain visible separately."});
+    let record = json!({"version":1,"candidate_id":id,"work_id":w["work_id"],"request_id":w["request_id"],"generation":w["requirement_generation"],"scope_base":w["scope_base"],"commit":w["head"],"branch":w["result_branch"].as_str().or(w["integration_branch"].as_str()),"governing_branch":w["integration_branch"],"checkout":s.project,"service_checkout":w["integration_worktree"],"target":w["main_branch"],"completion":w["policy"]["project_workflow"]["completion"],"human_validation":w["policy"]["project_workflow"]["human_validation"],"checks_sha256":check_hash,"checks":w["checks"],"reviews":all.iter().filter(|u|u["role"]=="review"&&u["status"]=="reviewed").map(|u|json!({"unit_id":u["unit_id"],"operation_id":u["operation_id"],"effective_requires_changes":crate::review_findings::effective_requires_changes(u,&all)})).collect::<Vec<_>>(),"open_obligations":w["obligations"].as_array().into_iter().flatten().filter(|o|o["status"]!="resolved").cloned().collect::<Vec<_>>(),"delivery":delivery,"instruction_provenance":"Coordinator suggestions at this commit, not execution receipts","source_operation":op,"remaining":"Final delivery still requires the outstanding checks, obligations and any required acceptance."});
     w["candidate_sequence"] = json!(sequence);
     w["candidate"] = json!({"candidate_id":id,"commit":w["head"],"generation":w["requirement_generation"],"checks_sha256":check_hash,"state":"ready","presented":false,"validation":null});
     if record["human_validation"] == true {
@@ -151,6 +152,45 @@ pub fn prepare(
     }
     Ok(Some(record))
 }
+// A saved human review remains pending after an update. When the check and
+// approved working branch still agree, offer a bounded transition on attach.
+fn review_destination<'a>(w: &'a Value, settings: &Value, default: Option<&str>) -> Option<&'a str> {
+    let policy = &w["policy"]["project_workflow"];
+    let branch = policy["target"].as_str()?;
+    (policy["completion"] == "checked-local" && policy["human_validation"] == true
+        && w["main_branch"] == branch && crate::project_workflow::valid_working_branch(branch)
+        && settings["merge_target"] != branch
+        && !crate::project_workflow::review_before_local_delivery(policy, default)
+        && !matches!(w["status"].as_str(), Some("delivered" | "cancelled" | "cancelling"))
+        && w["pending"].is_null() && w["candidate"]["presented"] == true
+        && matches!(w["candidate"]["state"].as_str(), Some("ready" | "validating"))
+        && w["candidate"]["commit"] == w["head"] && w["candidate"]["generation"] == w["requirement_generation"]
+        && w["checks"]["commit"] == w["head"] && w["checks"]["result"]["passed"] == true
+    ).then_some(branch)
+}
+
+pub(crate) fn branch_review(w: &Value, setup: &Value) -> Option<Value> {
+    let observed = &setup["observed"];
+    let branch = review_destination(w, &setup["settings"], observed["default_branch"].as_str())?;
+    let expected = w["target_base_commit"].as_str().or(w["base_commit"].as_str())?;
+    let tip = observed["branches"][branch].as_str();
+    let commit = w["head"].as_str()?;
+    if tip == Some(commit) {
+        return Some(json!({"state":"available","branch":branch,"commit":commit}));
+    }
+    if tip != Some(expected) {
+        let reason = if tip.is_some() {
+            format!("The working branch {branch} has moved since approval. Review the saved candidate in its checkout or reconcile the branch first.")
+        } else {
+            format!("The working branch {branch} is missing. You can still review the saved candidate in its checkout.")
+        };
+        return Some(json!({"state":"unavailable","branch":branch,"reason":reason}));
+    }
+    Some(json!({"state":"offered","branch":branch,"action":{
+        "work_id":w["work_id"],"candidate_id":w["candidate"]["candidate_id"],
+        "commit":commit,"expected_head":expected,"branch":branch}}))
+}
+
 pub fn accepted(w: &Value) -> bool {
     w["candidate"]["validation"]["accepted"] == true
         && w["candidate"]["validation"]["commit"] == w["head"]
@@ -240,6 +280,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     if !matches!(
         action,
         "candidate.present"
+            | "candidate.review_on_branch"
             | "candidate.checkout"
             | "candidate.accept"
             | "candidate.feedback"
@@ -275,7 +316,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     {
         return Err("Candidate belongs to a closed/cancelling request; discussion remains available without reopening work".into());
     }
-    let _card = s
+    let card = s
         .development_record("candidate", text(p, "candidate_id")?)?
         .ok_or("Candidate record missing")?;
     let _lock = FileLock::exclusive(&s.workflow.state.join("development-git.lock"))?;
@@ -284,7 +325,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     }
     let command_id = text(body, "command_id")?;
     let intent = if let Some(saved) = s.development_record("candidate_action", command_id)? {
-        if saved["payload"] != *p {
+        if saved["payload"] != *p || saved["action"] != action {
             return Err("Candidate action identity reused with different input".into());
         }
         saved
@@ -307,6 +348,24 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     let message = p["text"].as_str().unwrap_or("");
     match action {
         "candidate.present" => w["candidate"]["presented"] = json!(true),
+        "candidate.review_on_branch" => {
+            let branch = text(p, "branch")?;
+            let commit = text(p, "commit")?;
+            let settings = crate::project_workflow::settings(s)?.unwrap_or(Value::Null);
+            if review_destination(&w, &settings, crate::project_workflow::origin_default(&s.project).as_deref()) != Some(branch)
+                || card["target"] != branch || card["work_id"] != w["work_id"] || card["commit"] != commit
+                || w["candidate"]["checks_sha256"] != card["checks_sha256"] || card["checks"] != w["checks"]
+                || crate::project_workflow::ref_head(&s.project, text(&w, "integration_branch")?)? != commit {
+                return Err("The checked candidate or working branch changed. Reopen the current review.".into());
+            }
+            let expected = text(p, "expected_head")?;
+            if Some(expected) != w["target_base_commit"].as_str().or(w["base_commit"].as_str()) {
+                return Err("The working branch baseline changed. Reopen the current review.".into());
+            }
+            crate::project_workflow::advance_target(&s.project, branch, expected, commit)?;
+            w["target_base_commit"] = json!(commit);
+            w["candidate"]["review_branch"] = json!(branch);
+        }
         "candidate.checkout" => {
             if !w["pending"].is_null() {
                 return Err("Candidate checkout waits for the current coordinator/check turn to settle; no work interrupted".into());
@@ -444,11 +503,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
                 .into(),
         );
     }
-    tx.execute(
-        "UPDATE development_records SET record_json=?1 WHERE kind='workflow' AND id=?2",
-        params![encode(&w)?, text(&w, "work_id")?],
-    )
-    .map_err(|e| e.to_string())?;
+    crate::development::save(&s.project, &tx, "workflow", text(&w, "work_id")?, &w)?;
     let out = json!({"status":"accepted","work_id":w["work_id"],"candidate_id":p["candidate_id"],"candidate_state":w["candidate"]["state"],"checkout":w["checkout_handoff"],"execution_authorized":false});
     let mut done = intent;
     done["status"] = json!("recorded");
@@ -462,11 +517,13 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
         &tx,
         if action == "candidate.present" {
             "development.candidate_presented"
+        } else if action == "candidate.review_on_branch" {
+            "development.candidate_on_branch"
         } else {
             "development.candidate_feedback"
         },
         w["work_id"].as_str(),
-        &json!({"work_id":w["work_id"],"request_id":w["request_id"],"candidate_id":p["candidate_id"],"commit":p["commit"],"action":action,"text":message,"state":w["candidate"]["state"],"checkout":w["checkout_handoff"]}),
+        &json!({"work_id":w["work_id"],"request_id":w["request_id"],"candidate_id":p["candidate_id"],"commit":p["commit"],"action":action,"text":message,"state":w["candidate"]["state"],"branch":p["branch"],"checkout":w["checkout_handoff"]}),
     )?;
     if let Some(r) = w["request_id"].as_str() {
         crate::request_history::tag(&tx, seq, r, "user / exact candidate")?;
