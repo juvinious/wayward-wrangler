@@ -99,3 +99,6 @@ The passing combined checks on the integrated revision covered only part of
 the walkthrough. The operator later reported running the editor steps and
 referenced a local CSV in a workflow reply. The coordinator received the
 filename and asked for the contents.
+
+On 2026-12-19 the operator confirmed verification and delivery of the editor
+handbook into Workboard’s `main`. This completed the follow-up.
