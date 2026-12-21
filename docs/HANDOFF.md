@@ -12,6 +12,10 @@ TUI exercised real mouse events, terminal OSC 52 output and an isolated X11
 clipboard. See [TUI controls](tui-controls.md). Wayland clipboard integration
 and authenticated model execution were not exercised in this slice.
 
+The clipboard feature added base64 to the shipped crates. Its notices are now
+included. The isolated source-install check rebuilt and updated through the
+installed launcher and verified that existing project state survived.
+
 Open privacy work includes project-specific identifiers, exceptions, and
 checking the actual distribution artifacts. Project recipes can cover these
 today. Four previously observed backend failures also occur on the pre-privacy
