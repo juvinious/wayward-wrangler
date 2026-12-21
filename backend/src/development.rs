@@ -311,7 +311,7 @@ pub fn policy(s: &Session) -> Result<Value, String> {
     if result["project_workflow"]["completion"]=="github-pr"{result["boundary"]=json!("Approved exact GitHub repository/remote/base and merge method only; normal checks/reviews, no force/admin bypass. No unrelated destinations or shared provider configuration changes.");}
     Ok(result)
 }
-fn row(
+pub(crate) fn row(
     project: &Path,
     tx: &Transaction<'_>,
     kind: &str,
@@ -590,7 +590,9 @@ impl Session {
         if kind == "workflow" && value["status"] == "delivered" {
             tx.execute("UPDATE session_tasks SET status='approved',state_revision=state_revision+1 WHERE task_id=?1 AND status!='approved'",[key]).map_err(|e|e.to_string())?;
         }
-        let public = if matches!(event_kind, "development.working_preview" | "development.working_preview_blocked") {
+        let public = if kind == "pull_request" {
+            json!({"work_id":value["work_id"],"topic":value["topic"],"number":value["number"],"phase":value["phase"],"head":value["head"],"url":value["url"]})
+        } else if matches!(event_kind, "development.working_preview" | "development.working_preview_blocked") {
             json!({"work_id":value["work_id"],"checked_preview":value["checked_preview"]})
         } else if event_kind == "development.attention" {
             json!({
@@ -647,7 +649,7 @@ impl Session {
             }).collect()
         };
         Ok(
-            json!({"schema_version":1,"workflows":project("workflow")?,"local_deliveries":project("local_delivery")?,"units":project("unit")?,"effects":project("effect")?,"candidates":project("candidate")?,"cleanup":project("cleanup")?,"notifications":project("notification")?,"requests":requests,"context_diagnostics":crate::development_context::diagnostics(self)?,"history_root":crate::project_layout::history_root(&self.project,&self.workflow.state),"project_setup":setup,"providers":if crate::provider_selection::enabled(self){crate::provider_selection::snapshot(self)?}else{Value::Null},"projection":"Display metadata only; full immutable evidence remains in development_records and operation files. Refreshed every scheduler tick"}),
+            json!({"schema_version":1,"workflows":project("workflow")?,"pr_jobs":self.development_records("pull_request_job")?.iter().map(|j|json!({"work_id":j["work_id"],"status":j["status"],"error":j["error"]})).collect::<Vec<_>>(),"pull_requests":self.development_records("pull_request")?,"local_deliveries":project("local_delivery")?,"units":project("unit")?,"effects":project("effect")?,"candidates":project("candidate")?,"cleanup":project("cleanup")?,"notifications":project("notification")?,"requests":requests,"context_diagnostics":crate::development_context::diagnostics(self)?,"history_root":crate::project_layout::history_root(&self.project,&self.workflow.state),"project_setup":setup,"providers":if crate::provider_selection::enabled(self){crate::provider_selection::snapshot(self)?}else{Value::Null},"projection":"Display metadata only; full immutable evidence remains in development_records and operation files. Refreshed every scheduler tick"}),
         )
     }
     pub fn development_say(&self, work: &Value, text: &str) -> Result<(), String> {

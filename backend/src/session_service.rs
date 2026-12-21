@@ -22,7 +22,7 @@ impl Drop for ReadPermit<'_>{fn drop(&mut self){self.0.fetch_sub(1,Ordering::Seq
 pub struct Config {pub project:PathBuf,pub state:PathBuf,pub key:String,pub release:String,
     pub ipc:PathBuf,pub herdr_socket:PathBuf,pub runner:PathBuf,pub frontend:PathBuf}
 pub struct Service {
-    preview_retries: Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,pub session:Session,pub config:Config,pub generation:u64,
+    pr_wake:tokio::sync::Notify,preview_retries: Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,pub session:Session,pub config:Config,pub generation:u64,
     state_directory:fs::File,writer:Arc<DbWriter>,shutting_down:AtomicBool,shutdown_signal:watch::Sender<bool>,
     dispatch_gate:Mutex<()>,attach_gate:Mutex<()>,output_reads:AtomicUsize,host:bool,conversation:bool}
 
@@ -164,7 +164,7 @@ impl Service {
         let generation=if owner.exists(){read(&owner)?["generation"].as_u64().ok_or("invalid owner generation")?+1}else{1};
         let (shutdown_signal,_)=watch::channel(false);
         let state_directory=fs::File::open(&config.state).map_err(|e|e.to_string())?;
-        Ok(Self{preview_retries:Mutex::default(),session,config,generation,state_directory,writer,shutting_down:AtomicBool::new(false),
+        Ok(Self{pr_wake:tokio::sync::Notify::new(),preview_retries:Mutex::default(),session,config,generation,state_directory,writer,shutting_down:AtomicBool::new(false),
             shutdown_signal,dispatch_gate:Mutex::new(()),attach_gate:Mutex::new(()),
             output_reads:AtomicUsize::new(0),host,conversation})
     }
@@ -211,6 +211,7 @@ impl Service {
         let listener=UnixListener::from_std(std_listener).map_err(|e|e.to_string())?;
         let scheduler=tokio::spawn(self.clone().schedule_async());
         let history=if self.session.development(){Some(tokio::spawn(self.clone().project_history_async()))}else{None};
+        let monitor=if self.session.development(){Some(tokio::spawn(self.clone().monitor_pull_requests()))}else{None};
         let dispatch_slots=Arc::new(Semaphore::new(MAX_BLOCKING_DISPATCH));
         let mut clients=JoinSet::new();
         let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e|e.to_string())?;
@@ -248,6 +249,7 @@ impl Service {
             }
         }
         scheduler.await.map_err(|e|e.to_string())?;
+        if let Some(monitor)=monitor{monitor.await.map_err(|e|e.to_string())?;}
         if let Some(history)=history{history.await.map_err(|e|e.to_string())?;}
         let writer=self.writer.clone();let ipc=self.config.ipc.clone();
         tokio::task::spawn_blocking(move||->Result<(),String>{
@@ -690,6 +692,7 @@ impl Service {
         if self.session.continuous()&&matches!(body["action"].as_str(),Some("withdraw_queued"|"continue_held"|"confirm_question_disposition")){return self.session.dialogue_command(body)}
         if self.session.scope_enabled() && !self.session.development() && !matches!(body["action"].as_str(),Some("submit_message"|"select_coordinator"|"cancel_conversation"|"stop_session"|"resume_session"|"answer_conversation"|"save_proposal_revision"|"authorize_scope")){return Ok(json!({"status":"rejected","code":"outside_increment","message":"Scope only: worker execution, admission and consultation are unavailable"}));}
         if self.session.development()&&body["action"].as_str().is_some_and(|a|a.starts_with("candidate.")){let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;return crate::candidate::command(&self.session,body)}
+        if self.session.development() && body["action"] == "delivery.pr" {let result=crate::pull_request::command(&self.session,body)?;self.pr_wake.notify_one();return Ok(result);}
         if self.session.development() && body["action"] == "delivery.manage" {
             let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
             return crate::deliverable::command(&self.session,body);
@@ -1957,6 +1960,25 @@ impl Service {
             time::sleep(Duration::from_millis(500)).await;
         }
         if self.state_at_registered_path(){let service=self.clone();let _=tokio::task::spawn_blocking(move||crate::request_history::project(&service.session)).await;}
+    }
+    async fn monitor_pull_requests(self:Arc<Self>){
+        let mut shutdown=self.shutdown_signal.subscribe();
+        let mut poll_at=time::Instant::now();
+        loop {
+            if self.shutting_down.load(Ordering::SeqCst){break;}
+            let due=time::Instant::now()>=poll_at;
+            if self.state_at_registered_path(){
+                let service=self.clone();
+                let _=tokio::task::spawn_blocking(move||{
+                    let current=||!service.shutting_down.load(Ordering::SeqCst)&&service.state_at_registered_path();
+                    crate::pull_request::process_jobs(&service.session,&current)?;
+                    if due && current(){crate::pull_request::poll(&service.session,&current)?;}
+                    Ok::<(),String>(())
+                }).await;
+            }
+            if due{poll_at=time::Instant::now()+Duration::from_secs(45);}
+            tokio::select!{_=time::sleep_until(poll_at)=>{},_=self.pr_wake.notified()=>{},_=shutdown.changed()=>break}
+        }
     }
     async fn schedule_async(self:Arc<Self>){
         let mut failures=0u8;

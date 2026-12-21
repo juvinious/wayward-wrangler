@@ -2,13 +2,16 @@
 
 Start each session by checking the branch. Follow the
 [Git and review boundary](../AGENTS.md#git-and-review-boundary) before editing,
-creating a branch, or performing GitHub operations involving `main`. The
-approved branch `fix/delivery-privacy-and-closeout` holds the closeout and privacy work. Local `main` is at `81f31f6`.
+creating a branch, or performing GitHub operations involving `main`. PR #28 merged at `56e56ac`. The current branch is `feat/pr-delivery-and-ci`.
 
-After Sumshade closeout, discuss the contribution workflow: keep local delivery
-available and let a reviewed deliverable become a subject-named PR branch based
-on its intended upstream target. Branch naming, publication and merge behavior
-are design questions for that discussion.
+Checked local deliveries now offer explicit draft PR publication, separate
+base and push remotes, local-only preparation, and an editable coordinator
+request for failed CI. A checked follow-up can update the same PR. The
+isolated acceptance test used real Git branches, a bare remote and simulated
+GitHub responses, including an interrupted create. TUI tests cover explicit
+preview, publication and the repair draft. Hosted publication, real CI status
+and authenticated coordinator repair remain operator verification. The next
+step is branch review. See [draft pull requests](ordinary-project-workflow.md#prepare-a-draft-pull-request).
 
 The TUI now retrieves saved worker follow-ups across the project after
 delivery. The picker shows the originating request and task and supports

@@ -154,7 +154,11 @@ impl App {
                     else if let Some(target) = work["delivery"]["target"].as_str().or(work["main_branch"].as_str()) {
                         format!("Delivered to {target}")
                     } else { "Work delivered".into() };
-                (headline, "You can start a follow-up in chat".into())
+                let pr=self.pr_record(&work["work_id"]);
+                let hint=if pr["phase"]=="failed" {"/deliverable · Ask coordinator to fix failed CI"}
+                    else if pr.is_object(){"/deliverable · View pull request"}
+                    else{"/deliverable · Manage branches or prepare a pull request"};
+                (headline, hint.into())
             }
             Some("cancelled") => ("Work cancelled".into(), "You can start a new request".into()),
             Some("cancelling") => ("Stopping work".into(), "Waiting for active assignments to settle".into()),

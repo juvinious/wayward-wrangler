@@ -1,4 +1,4 @@
-const PROJECT_FIELDS: [(&str, &str); 12] = [
+const PROJECT_FIELDS: [(&str, &str); 14] = [
     ("baseline", "Starting commit"),
     ("baseline_input", "Starting files"),
     ("target", "Working branch (receives checked work)"),
@@ -7,10 +7,12 @@ const PROJECT_FIELDS: [(&str, &str); 12] = [
     ("human_validation", "Human review"),
     ("retention", "Worker checkouts"),
     ("generated_outputs", "Generated output folders"),
-    ("remote", "Git remote"),
+    ("remote", "Git push remote"),
     ("repository", "GitHub repository"),
     ("merge_method", "PR merge method"),
     ("command_recipes", "Project commands"),
+    ("pr_default", "After local delivery"),
+    ("pr_base_remote", "PR base remote"),
 ];
 
 impl App {
@@ -122,6 +124,7 @@ impl App {
                 let options: &[&str] = match field {
                     "baseline_input" => &["committed", "initialize-files"],
                     "completion" => &["checked-local", "github-pr"],
+                    "pr_default" => &["local","draft"],
                     "retention" => &["retain", "retire-clean-owned"],
                     "merge_method" => &["squash", "merge", "rebase"],
                     _ => &[],
@@ -145,6 +148,7 @@ impl App {
                 if matches!(
                     field,
                     "baseline_input"
+                        | "pr_default"
                         | "completion"
                         | "human_validation"
                         | "retention"
@@ -205,8 +209,10 @@ impl App {
                 match value.as_str() {
                     Some("committed") => "From a commit".into(),
                     Some("initialize-files") => "Files in this folder".into(),
+                    Some("draft") => "Prepare draft pull request".into(),
+                    _ if *field=="pr_default" => "Local branch actions".into(),
                     Some("checked-local") => "Local integration".into(),
-                    Some("github-pr") => "GitHub pull request".into(),
+                    Some("github-pr") => "Preapproved GitHub merge".into(),
                     Some("retire-clean-owned") => "Remove clean worker checkouts".into(),
                     Some("retain") => "Keep".into(),
                     Some(s) => s.to_owned(),

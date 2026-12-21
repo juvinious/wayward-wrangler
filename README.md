@@ -53,7 +53,7 @@ On first setup, choose a **working branch** (default `waywr-work`), a starting
 revision (default `HEAD`) and a **target branch** for a later merge. Change
 these under **F3 → 7 Project**. After local checks pass, review the result with
 `git switch waywr-work` in your project directory. When ready, open
-`/deliverable` and confirm **Merge into…** to advance your target branch. [Working with deliveries](docs/ordinary-project-workflow.md#manage-a-local-delivery)
+`/deliverable` and confirm **Merge into…** to advance your target branch. Choose **Pull request…** to preview a topic branch, publish a draft PR, and send CI failures to the coordinator. [Local deliveries](docs/ordinary-project-workflow.md#manage-a-local-delivery) · [Draft pull requests](docs/ordinary-project-workflow.md#prepare-a-draft-pull-request)
 
 Linux with a systemd user manager, Node >=22.19, Git and util-linux `flock` is the
 current execution platform. Configure the selected provider's SDK authentication;

@@ -128,3 +128,9 @@ closing the UI. Whole-workflow cancellation and destructive resource removal are
 separate explicit actions. Neither detach nor a new message discards prior work.
 
 After local delivery, `/deliverable` opens branch actions. Use arrows or Tab to choose an action and destination, Enter to continue, and Esc to go back. Merge includes editable title and body steps before confirmation.
+
+In **Pull request…**, **N/T/B** edit the topic branch, title and body. **I**
+toggles earlier unpublished commits. **Enter** previews. On the preview,
+**D** opens the diff (←/→ changes section), **L** prepares a local branch, and
+**Enter** publishes. On a failed PR, **Enter** opens an editable CI repair
+request. **R** refreshes the checks. [Draft pull requests](ordinary-project-workflow.md#prepare-a-draft-pull-request)

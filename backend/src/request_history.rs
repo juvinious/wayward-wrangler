@@ -145,7 +145,7 @@ pub fn tag(tx: &Transaction<'_>, seq: i64, request: &str, actor: &str) -> Result
     .map_err(|e| e.to_string())?;
     Ok(())
 }
-fn redact_text(text: &str) -> String {
+pub(crate) fn redact_text(text: &str) -> String {
     let mut hide_next = false;
     let mut output = String::new();
     for word in text.split_inclusive(char::is_whitespace) {

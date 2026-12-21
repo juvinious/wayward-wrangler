@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Preview a checked delivery in `/deliverable`, prepare a local topic branch or publish a draft GitHub PR, and send failed CI checks to the coordinator for a repair on the same PR.
+
 - Use `/defer` to set aside worker follow-ups at closeout, categorize them, and draft a new request from a saved item after delivery.
 
 - Worker submissions and local deliveries flag embedded project and home-directory paths, including in intermediate commits and tracked binaries.

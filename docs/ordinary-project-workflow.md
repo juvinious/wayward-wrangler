@@ -82,7 +82,7 @@ external prerequisite can still require your help.
 ## Manage a local delivery
 
 Open `/deliverable` after the coordinator and assignments finish. Review the
-delivered task and review the preselected target branch or choose another local destination. The action applies to the
+delivered task and review the preselected target branch or choose another local destination. Local merge, rebase and delete apply to the
 working branch tip, which can include several deliveries.
 
 - **Merge into…** lets you edit the merge commit title and body. Confirm to
@@ -98,6 +98,37 @@ Switch any checkout using the working branch to another branch before rebasing
 or deleting it. Waywr protects primary branches from these two operations.
 Conflicting changes leave both branch tips intact. If either tip moves while
 you review an action, reopen the command to review the current branches.
+
+## Prepare a draft pull request
+
+After a checked local delivery, open `/deliverable` and choose **Pull request…**.
+In **F3 → 7 Project**, keep **Finish work via** set to **Local integration**.
+Set **After local delivery** to **Prepare draft pull request** to preselect
+this action. **Target branch** sets the PR base. **Git push remote** receives
+the topic branch. Set **PR base remote** when the destination is a different
+repository, such as an upstream project and your fork. **GitHub repository**,
+if set, must match the base remote. Publishing uses your Git credentials and
+a signed-in GitHub CLI with access to both repositories.
+
+1. Review the suggested topic branch, title and body. Use **N**, **T**, or
+   **B** to edit. Press **Enter** to fetch the base and preview the change.
+   Waywr builds a squash commit from the selected delivery. The preview
+   lists earlier unpublished commits separately. Press **I** to include
+   them, then preview again.
+2. Check the file summary or press **D** to read the diff. **L** prepares
+   just the local topic branch. **Enter publish draft** pushes the reviewed
+   commit and opens a draft PR. If Waywr finds a matching open PR whose commit
+   is available locally, it shows that PR. After an interrupted publication,
+   reopen the card and resume to check what reached GitHub.
+3. The project service refreshes checks about every 45 seconds. Open
+   `/deliverable` to see the PR number, URL and checks, or press **R** to
+   refresh. A transition to passing or failing checks rings the attached TUI.
+   On failure, press **Enter** to draft a coordinator request with the PR
+   head, failed checks, links and any available failing GitHub Actions steps.
+   Edit and send the request when ready.
+4. When the checked repair directly follows the failed delivery, open
+   `/deliverable` for the repair. Review the preview marked **Updates PR**
+   and confirm to push to that PR's branch. Review and merge upstream on GitHub.
 
 ## Project knowledge and recipes
 

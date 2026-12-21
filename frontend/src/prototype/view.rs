@@ -530,7 +530,8 @@ impl App {
             "development.operation_failed"|"development.worker_report_retained"=>Failure,
             "development.attention"|"development.decision_rejected"|"development.working_preview_blocked"=>Attention,
             "development.recovery"|"development.recovery_resolved"|"development.reassessment"=>if body["recovery"]["phase"]=="resolved"{Activity}else if body["recovery"]["cause"]=="uncertain_execution"{Uncertain}else if body["recovery"]["phase"]=="blocked"||body["recovery"]["decision_needed"]==true{Attention}else{Activity},
-            "development.delivered"=>Success,
+            "delivery.pr_failed"=>Failure,
+            "development.delivered"|"delivery.pr_passed"=>Success,
             kind if kind.starts_with("development.")||kind=="scope.proposed"=>Activity,
             _=>return None,
         })
@@ -654,6 +655,9 @@ impl App {
             "development.combined_checks" if body["question"]["kind"] == "check_prerequisite" =>
                 ("Waywr", format!("Check needs setup · {}", body["question"]["prompt"].as_str().unwrap_or("Open F9 for details."))),
             "development.combined_checks"=>("Waywr",format!("Combined checks {} · Inspect the command results and exact integration commit.",if body["checks"]["result"]["passed"]==true{"passed"}else{"failed"})),
+            "delivery.pr_action" if body["status"]=="error"=>("Waywr",format!("PR action stopped · {} · /deliverable",body["error"].as_str().unwrap_or("Review the PR action"))),
+            "delivery.pr_action"=>return,
+            "delivery.pr_failed"|"delivery.pr_passed"|"delivery.pr_status"|"delivery.pr_publishing"=>("Waywr",format!("Pull request · {} · {} · /deliverable",body["topic"].as_str().unwrap_or("delivery"),body["phase"].as_str().unwrap_or("updating"))),
             "delivery.managed"=>("Waywr",format!("{} · {} {}",body["target"].as_str().unwrap_or("Working branch"), match body["operation"].as_str(){Some("merge")=>"merged into",Some("rebase")=>"rebased onto",_=>"deleted after integration into"},body["destination"].as_str().unwrap_or("destination"))),
             "development.followup_deferred"=>("You",format!("Deferred to follow-up · {}",body["name"].as_str().unwrap_or("Worker follow-up"))),
             "development.delivered"=>("Waywr",if body["delivery"]["kind"]=="github-pr"{format!("Delivery complete · PR merged: {} · local target {}. Inspect the exact merged/candidate commits and history.",body["delivery"]["url"],body["delivery"]["local_target"])}else{format!("Delivery complete · Combined checks passed. Review the result on {}. Open /deliverable when ready to merge.",body["main_branch"].as_str().unwrap_or("main"))}),
@@ -4157,7 +4161,7 @@ impl App {
             rect.height.saturating_sub(2),
         );
         let guided = matches!(self.modal,Modal::ViewMode|Modal::PlanReview|Modal::PlanChanges);
-        let footer_h = if guided {3.min(inner.height)} else if self.scope_mode()&&matches!(self.modal,Modal::Scope|Modal::ScopeEditor){4.min(inner.height)}else{2.min(inner.height)};
+        let footer_h = if guided || self.modal==Modal::Deliverable {3.min(inner.height)} else if self.scope_mode()&&matches!(self.modal,Modal::Scope|Modal::ScopeEditor){4.min(inner.height)}else{2.min(inner.height)};
         let content = Rect::new(
             inner.x,
             inner.y,
@@ -4187,7 +4191,7 @@ impl App {
             let safe = Self::safe(&body);
             frame.render_stateful_widget(List::new(safe.lines()).highlight_symbol("› ")
                 .highlight_style(base.fg(accent).add_modifier(Modifier::REVERSED)), content, &mut state);
-        }else if self.modal==Modal::Deliverable && self.delivery_draft.as_ref().is_some_and(|d|matches!(d.step, DeliveryStep::Title|DeliveryStep::Body)){
+        }else if self.modal==Modal::Deliverable && self.delivery_draft.as_ref().is_some_and(|d|matches!(d.step, DeliveryStep::Title|DeliveryStep::Body) || (d.step==DeliveryStep::PullRequest && d.pr.editing.is_some())){
             self.scope_editor.area.set_style(base);frame.render_widget(&self.scope_editor.area,content);
         }else if self.modal == Modal::InboxReply && let Some(path) = self.reply_file_path.as_mut() {
             path.area.set_style(base);
@@ -4297,7 +4301,7 @@ impl App {
                 inner.width,
                 1,
             ),
-            if self.modal == Modal::InboxReply { &self.notice } else if guided || self.modal==Modal::Actions || (self.modal == Modal::Question && self.question_from_inbox){""}else if self.modal==Modal::Login{"PRIVATE SIGN-IN · credentials stay outside project state"}else if self.chat().is_some(){"PROJECT SERVICE · conversation and decisions are durable"}else if self.live.is_some(){"SIMULATED SERVICE · actions go through durable project IPC"}else{"SIMULATED DEMO · actions affect this isolated journal only"},
+            if matches!(self.modal,Modal::InboxReply|Modal::Deliverable) { &self.notice } else if guided || self.modal==Modal::Actions || (self.modal == Modal::Question && self.question_from_inbox){""}else if self.modal==Modal::Login{"PRIVATE SIGN-IN · credentials stay outside project state"}else if self.chat().is_some(){"PROJECT SERVICE · conversation and decisions are durable"}else if self.live.is_some(){"SIMULATED SERVICE · actions go through durable project IPC"}else{"SIMULATED DEMO · actions affect this isolated journal only"},
             base,
         );
     }
@@ -6734,6 +6738,44 @@ mod tests {
         assert_eq!(msg["payload"]["body"],"Added a tray.");
     }
     #[test]
+    fn ordinary_finished_delivery_offers_a_draft_pr_and_failed_ci_repair() {
+        let mut app = continuous_app();
+        let dev = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
+        *dev = json!({"workflows":[{"work_id":"t-scope","status":"delivered","delivery":{"kind":"checked-local","commit":"abc","target":"waywr-work"}}],
+            "project_setup":{"settings":{"pr_default":"draft","merge_target":"main"},"observed":{"branches":{"main":"old","waywr-work":"abc"}}}});
+        app.command("deliverable");
+        assert!(app.modal_body().1.contains("Pull request"),"The delivery menu must offer the PR workflow");
+        app.input(key(KeyCode::Enter));
+        assert!(app.modal_body().1.contains("Preview"));
+        assert!(app.take_intent().is_none());
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(preview)) = app.take_intent() else { panic!("missing preview"); };
+        assert_eq!(preview["payload"]["operation"], "preview");
+        let token = preview["payload"]["preview_token"].clone();
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(repeated)) = app.take_intent() else { panic!("missing preview retry"); };
+        assert_eq!(repeated["payload"]["preview_token"], token);
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["pull_requests"] = json!([{
+            "work_id":"t-scope","phase":"preview","preview_id":"digest","preview_token":"stale"}]);
+        assert!(app.pr_controls().contains("Enter preview"));
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["pull_requests"][0]["preview_token"] = token.clone();
+        assert!(app.pr_controls().contains("Enter publish draft"));
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(publish)) = app.take_intent() else { panic!("missing publication"); };
+        assert_eq!(publish["payload"]["operation"], "publish");
+        assert_eq!(publish["payload"]["preview_id"], "digest");
+        app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"]["pull_requests"] = json!([{
+            "work_id":"t-scope","phase":"failed","preview_token":token,"number":7,"checked":"abc","head":"deadbee","topic":"feat/example",
+            "repository":"team/app","checks":[{"name":"Linux tests","state":"failed","failed_steps":["Run tests"],"url":"https://github.com/team/app/actions/runs/123"}]}]);
+        assert!(app.modal_body().1.contains("Linux tests"));
+        app.input(key(KeyCode::Enter));
+        assert!(app.composer.text().contains("Linux tests"));
+        assert!(app.composer.text().contains("deadbee"));
+        assert!(app.composer.text().contains("Run tests"));
+        assert!(app.composer.text().contains("/actions/runs/123"));
+        assert!(app.take_intent().is_none(),"Repair starts as an editable coordinator request");
+    }
+    #[test]
     fn ordinary_deliverable_requires_finished_local_work() {
         let mut app = continuous_app();
         app.command("deliverable");
@@ -6886,5 +6928,6 @@ include!("login_view.rs");
 include!("actions_view.rs");
 
 include!("deliverable_view.rs");
+include!("pull_request_view.rs");
 
 include!("followup_view.rs");
