@@ -1,5 +1,17 @@
 # Waywr handoff
 
+Start each session by checking the branch. Follow the
+[Git and review boundary](../AGENTS.md#git-and-review-boundary) before editing,
+creating a branch, or performing GitHub operations involving `main`. The
+approved branch `fix/delivery-privacy-and-closeout` contains the four local
+commits through `71c6529`. Local `main` also points to that commit. Moving
+local `main` requires a separate decision.
+
+After Sumshade closeout, discuss the contribution workflow: keep local delivery
+available and let a reviewed deliverable become a subject-named PR branch based
+on its intended upstream target. Branch naming, publication and merge behavior
+are design questions for that discussion.
+
 Checked closeout now supports `/defer` for individual worker follow-ups. In
 an isolated workflow, a saved user selection resumed the coordinator, preserved
 the check receipt, and reached local delivery with the item still deferred.
