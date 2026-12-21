@@ -110,10 +110,38 @@ initial summaries disclose selection, omissions and exact retrieval handles.
 Credential paths, symlinks and submodules are excluded from automatic ingestion.
 
 Project manifests suggest scoped Cargo/package-manager/Go argv recipes, labelled
-unexecuted. Exact approved check/build/inspect recipes can run through supervised
+unexecuted. Exact approved check/security/build/inspect recipes can run through supervised
 finite check execution; preview recipes remain instructions and do not start services.
 Existing tracked-script checks remain compatible. No model call occurs at discovery
 or initialization. General project guidance never substitutes for exact receipts.
+
+### When a submission contains a local path
+
+Waywr scans incoming Git file contents for paths under the project directory
+and the operator's home directory. This includes intermediate commits and raw
+bytes in tracked binaries. A matching worker submission stays in its checkout.
+The coordinator receives a finding with the Git blob ID and can assign a clean
+replacement from the safe base. The same check runs before the working branch
+advances. A later deletion alone leaves the original blob in incoming history.
+
+The same scan flags private-key headers and recognized GitHub token formats.
+Findings identify the category and Git blob ID. Matching text stays out of the
+diagnostic.
+
+### Running project security checks
+
+In **F3 → Project → Project commands**, add a security check to the command
+list, for example `{"kind":"security","argv":["sh","scripts/check-security.sh"]}`.
+Save the project settings before approving the next request. Project setup
+recognizes tracked `scripts/check-security.sh` and `scripts/check-privacy.sh`.
+Use these checks for application-specific risks, dependencies, release archives,
+and project-specific identifiers.
+
+Waywr adds each approved security command to the combined checks on the
+integration commit, even when the coordinator selects only ordinary tests.
+A failing command blocks a passing check result. The receipt records the command
+and exit status. Scanner output can contain sensitive values, so Waywr
+suppresses it. Run the same command locally on the reported commit for details.
 
 ### When a check needs a system dependency
 
@@ -123,6 +151,28 @@ files available on the machine running Waywr. Press **F9**, select **Run checks
 again**, and press **Enter**. Waywr runs the saved check commands on the same
 integration commit. When they pass, the coordinator continues from that result.
 To discuss another way to verify the work, use `/reply` on the request.
+
+### Deferring a worker follow-up
+
+Use `/defer` to open two lists. Left and Right switch between them.
+
+- **Closeout** shows open worker follow-ups for the selected request when its
+  combined checks have passed and the coordinator is waiting for an answer.
+  Read the coordinator’s question and the originating task to decide which item
+  belongs in a later request. Press Enter to defer that item and resume closeout.
+  Other open items can still block delivery.
+- **Deferred** shows saved items from across the project, including completed
+  requests. Select an item and press Enter to draft a new request. You can edit
+  it, send it for planning, or leave it as a draft. The original deferral stays
+  in the request history.
+
+Type to filter by request, task, category, or item text. Use Up and Down to read
+the matches. Ctrl-G lets you choose Cleanup, Verification, Publication,
+Enhancement, or Uncategorized. During closeout the category is recorded when
+you defer the item. In Deferred you can change the category of a saved item,
+including an older deferral listed under Uncategorized. All categories have the
+same effect on closeout. Plan requirements, review findings, and approval gates
+have their own controls.
 
 ## Candidate and resource lifecycle
 

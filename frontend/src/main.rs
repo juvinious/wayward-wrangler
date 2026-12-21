@@ -371,7 +371,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
             app.dirty=false;
             last_draw=Instant::now();
         }
-        if event::poll(Duration::from_millis(34))? { app.input(event::read()?); }
+        if event::poll(Duration::from_millis(34))? { app.input(event::read()?); app.copy_selection(&mut stdout()); }
         while let Some(intent)=app.take_intent() {
             if !mutations_allowed.load(Ordering::SeqCst) && !matches!(&intent,LiveIntent::Detach|LiveIntent::ProviderLogin{..}|LiveIntent::AuthAnswer{..}|LiveIntent::AuthCancel|LiveIntent::AuthBrowser(_)) {
                 if matches!(&intent,LiveIntent::Dialogue(v) if v["action"]=="cancel_conversation"){app.interrupt_not_sent();}

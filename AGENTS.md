@@ -81,11 +81,18 @@ coordination through a substantial real application. Follow the
 
 ## Git and review boundary
 
-- Use read-only Git inspection for routine tasks. Staging this task's changes and
-  making local commits on the current work branch are authorized checkpoints.
-- Leave remote writes to the user: do not push, create/update PRs, merge remote
-  work, tag/publish releases or change hosted settings. Earlier remote permissions
-  do not carry forward. Prepare local commits and evidence for the user's review.
+- Inspect the local branch and working tree before editing. Make code, fixes,
+  documentation changes, and commits on a topic branch. If the checkout is on
+  `main`, stop before editing and propose a branch name and starting commit.
+- Ask the user before creating any branch in this repository. On an existing
+  topic branch for the task, proceed with in-scope edits, tests, and local
+  checkpoints. Choose names that describe the work, such as `feat/editor-export`.
+- Ask for explicit approval before any GitHub operation involving `main`,
+  including opening or changing a PR targeting it, pushing to it, merging into
+  it, or changing its settings. Identify the repository, branches, and action.
+  Earlier approvals do not carry forward. For GitHub work confined to a topic
+  branch, proceed within the user's requested scope. Release publication and
+  changes to shared repository settings require separate explicit authorization.
 - Do not reset, clean, discard, rebase, delete branches or change checkout/history
   as routine cleanup. Preserve unrelated edits; seek explicit task authorization
   for any additional Git mutation. Isolated test repositories may use the local

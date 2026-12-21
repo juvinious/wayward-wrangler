@@ -1,15 +1,41 @@
 # Waywr handoff
 
-Waywr v0.2.0 is ready for maintainer review. Release commit `7ee600c` produced
-the local Linux bundle. An isolated installation of the published v0.1.0
-upgraded through `waywr update` and reopened the same project with its draft,
-saved settings history, custom profile, and branch selection intact. The
-packaged installer and slow IPC checks passed. Both checks used local download
-transport and direct project services.
+Start each session by checking the branch. Follow the
+[Git and review boundary](../AGENTS.md#git-and-review-boundary) before editing,
+creating a branch, or performing GitHub operations involving `main`. The
+approved branch `fix/delivery-privacy-and-closeout` holds the closeout and privacy work. Local `main` is at `81f31f6`.
 
-PR #26 passed audit and CodeQL on `c6757ab`. Linux CI expected detailed
-usage in Simple view. The corrected reopen check verifies the compact summary,
-switches to Advanced, and verifies the usage and saved profile after reopening.
-The exact CI invocation passed locally. Next: push the test fix and confirm
-hosted Linux CI before merging and tagging the reviewed main commit.
-[Release guide](releases.md) · [Workboard trial](reports/workboard-review-repair.md)
+After Sumshade closeout, discuss the contribution workflow: keep local delivery
+available and let a reviewed deliverable become a subject-named PR branch based
+on its intended upstream target. Branch naming, publication and merge behavior
+are design questions for that discussion.
+
+The TUI now retrieves saved worker follow-ups across the project after
+delivery. The picker shows the originating request and task and supports
+categories, including labeling older deferrals. Enter on a saved item opens
+an editable new request. Isolated service and TUI tests exercised deferral,
+delivery, categorization, and drafting. The next operator check is to open
+`/defer` in Sumshade after updating. See
+[closeout follow-ups](ordinary-project-workflow.md#deferring-a-worker-follow-up).
+
+After v0.2.0, worker submissions and working-branch delivery scan incoming Git
+blobs, including intermediate commits and tracked binaries, for project/home
+paths, private-key headers and recognized GitHub tokens. Approved project
+security commands run with the combined checks. A failing scanner blocks a
+passing result, and its output stays out of the receipt.
+See [project checks](ordinary-project-workflow.md#running-project-security-checks).
+
+Left-drag copies visible chat and read-only panel text on release. The scripted
+TUI exercised real mouse events, terminal OSC 52 output and an isolated X11
+clipboard. See [TUI controls](tui-controls.md). Wayland clipboard integration
+and authenticated model execution were not exercised in this slice.
+
+The clipboard feature added base64 to the shipped crates. Its notices are now
+included. The isolated source-install check rebuilt and updated through the
+installed launcher and verified that existing project state survived.
+
+Open privacy work includes project-specific identifiers, exceptions, and
+checking the actual distribution artifacts. Project recipes can cover these
+today. Four previously observed backend failures also occur on the pre-privacy
+baseline (native worker result, capacity continuation, neutral planning and
+default profile validation). Changes are local for review.

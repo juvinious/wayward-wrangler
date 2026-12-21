@@ -49,8 +49,10 @@ Root LICENSE and THIRD_PARTY_NOTICES.md are manifest-hashed with explicit MIT/
 notice metadata. New declarations missing either are refused; older manifests
 without that metadata retain their compatibility. Rust notices cover the locked Linux
 normal/build dependencies. Runtime npm attributions/license texts ship separately
-in resources/model-runtime/THIRD_PARTY_NOTICES.md. Regenerate Rust notices after
-dependency changes with `python3 scripts/generate-notices.py`, review and check.
+in resources/model-runtime/THIRD_PARTY_NOTICES.md. When a dependency or feature
+change alters the shipped crates, run `python3 scripts/generate-notices.py`.
+Review the diff, verify with `python3 scripts/generate-notices.py --check`, and
+commit the notices alongside the dependency change.
 Python/npm/Rust are build tools, not installed runtime requirements; Node and
 flock remain runtime requirements. Scan source, all three remapped binaries and
 the complete bundle with `scripts/check-public-content.py`.

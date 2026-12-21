@@ -14,6 +14,8 @@ and execution approvals. Browsing never grants authority or executes work.
 | Read-only content popup | Up/Down scrolls a line; PageUp/PageDown scrolls eight lines; Home/End goes to the start/end. Alt+PageUp/PageDown moves one line. |
 | Modal action row | Left/Right or Tab/Shift-Tab selects an action. Enter activates it. The initial choice stays non-destructive. |
 | Existing task, queue, question and history lists | Up/Down selects a row. Actions remain in their own action row. Page keys scroll displayed content. |
+| Select and copy text | Drag the left mouse button across visible chat or read-only detail text. Release to copy the highlight. |
+| Worker follow-ups | `/defer` opens Closeout for eligible items or Deferred for saved items. Left/Right switches lists. Type to filter, Up/Down or Tab/Shift-Tab selects, PgUp/PgDn scrolls, and Ctrl-G chooses a category. Enter in Closeout defers one item. Enter in Deferred opens a new request draft. Esc goes back. |
 | Mouse wheel | Over conversation: scroll three lines per notch, keep the reading anchor through new output, and return to following latest at the bottom. Over a popup: scroll its content; provider/model pickers move their highlight without applying. Outside those regions: ignore. Focus, composer text and actions are unchanged. |
 | Main composer | Up/Down moves within multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter inserts a newline; F2 is the fallback. Enter sends idle input or steers an active coordinator; Alt+Enter queues a follow-up. Ctrl-C/Esc clears nonempty input or interrupts with empty input. Tab/Shift-Tab changes focus. |
 | Request inbox | F9 or `/actions` opens pending requests for the current topic. Up/Down, Tab/Shift-Tab or the wheel selects a row. Page keys move a page, Home/End selects the first/last request. Enter opens the selection. D shows its full text and reason. Esc backs out. |
@@ -39,8 +41,10 @@ whether you hear a sound or see an indicator in a background tab. Opening a
 project with an existing question or delivery is quiet.
 
 Mouse capture is enabled only while the TUI runs and is restored on leave or
-startup failure. Other mouse events do not act as clicks or change focus. Terminal
-text selection may require Shift while capture is active.
+startup failure. On local desktops, Waywr can copy with `wl-copy` (Wayland)
+or `xclip` (X11). Otherwise it sends the selection to the terminal using OSC 52.
+Clipboard access then depends on terminal and multiplexer settings. Terminals
+that support Shift-drag also offer their own selection.
 
 Esc closes a popup only after its nested picker/editor has been left. Page and
 Escape handling must not bypass the focused editor. Holding navigation keys

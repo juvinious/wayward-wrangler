@@ -367,7 +367,8 @@ pub fn requests(s: &Session) -> Result<Vec<Value>, String> {
 }
 pub(crate) fn compact_workflow(w: &Value) -> Value {
     let all = w["obligations"].as_array().cloned().unwrap_or_default();
-    let unresolved: Vec<_> = all.iter().filter(|o| o["status"] != "resolved").collect();
+    let unresolved: Vec<_> = all.iter().filter(|o| crate::development::obligation_blocks_closeout(o)).collect();
+    let deferred: Vec<_> = all.iter().filter(|o| o["status"] == "deferred").collect();
     let checks = w["checks"]["result"]["checks"]
         .as_array()
         .map(|all| {
@@ -384,7 +385,7 @@ pub(crate) fn compact_workflow(w: &Value) -> Value {
     };
     json!({"work_id":w["work_id"],"status":w["status"],"requirement_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"commit":w["head"],
         "checks":{"commit":w["checks"]["commit"],"passed":w["checks"]["result"]["passed"],"evidence":w["checks"]["evidence"],"receipt_status":w["checks"]["receipt"]["status"],"result_sha256":w["checks"]["receipt"]["result_sha256"],"commands":checks},
-        "obligations":{"total":all.len(),"resolved":all.len()-unresolved.len(),"unresolved_count":unresolved.len(),"unresolved":unresolved.iter().take(16).map(|o|json!({"name":bounded(&o["name"],512),"owner":o["owner"],"status":o["status"]})).collect::<Vec<_>>(),"additional_unresolved":unresolved.len().saturating_sub(16),"details":"Full names, resolution rationale and provenance remain in the append-only request log and Inspect"},
+        "obligations":{"total":all.len(),"resolved":all.len()-unresolved.len()-deferred.len(),"deferred_count":deferred.len(),"deferred":deferred.iter().take(16).map(|o|json!({"name":bounded(&o["name"],512),"owner":o["owner"]})).collect::<Vec<_>>(),"unresolved_count":unresolved.len(),"unresolved":unresolved.iter().take(16).map(|o|json!({"name":bounded(&o["name"],512),"owner":o["owner"],"status":o["status"]})).collect::<Vec<_>>(),"additional_unresolved":unresolved.len().saturating_sub(16),"details":"Full names, resolution rationale and provenance remain in the append-only request log and Inspect"},
         "summary":if w["summary"].is_null(){Value::Null}else{json!({"label":w["summary"]["label"],"text":bounded(&w["summary"]["text"],4096),"rationale":bounded(&w["summary"]["rationale"],2048),"commit":w["summary"]["commit"],"source_operation":w["summary"]["source_operation"],"details":"Full coordinator narrative remains in the request log"})},
         "recovery":if w["recovery"].is_object(){crate::development_recovery::summary(&w["recovery"])}else{Value::Null},
         "progress":{"current_sha256":w["progress"]["current"]["sha256"],"wait_state":w["progress"]["wait_state"]},
