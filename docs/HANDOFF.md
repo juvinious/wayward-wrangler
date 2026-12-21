@@ -1,17 +1,19 @@
 # Waywr handoff
 
-After v0.2.0, the first project privacy check covers actual checkout and home
-directory prefixes in incoming Git blobs. A worker submission containing one
-is withheld from review. A clean replacement can start at the safe base.
-Branch advancement also checks intermediate commits and tracked binaries.
-See [project workflow](ordinary-project-workflow.md#when-a-submission-contains-a-local-path).
+After v0.2.0, worker submissions and working-branch delivery scan incoming Git
+blobs, including intermediate commits and tracked binaries, for project/home
+paths, private-key headers and recognized GitHub tokens. Approved project
+security commands run with the combined checks. A failing scanner blocks a
+passing result, and its output stays out of the receipt.
+See [project checks](ordinary-project-workflow.md#running-project-security-checks).
 
-Isolated regressions reproduced the original submission and delivery failures.
-Existing working-branch preview, repair and delegated QA tests cover the normal
-flow. Four additional backend tests also fail on the unmodified baseline
-(native worker result, capacity continuation, neutral planning and default profile
-validation). No authenticated model run or operator installation was performed.
+Left-drag copies visible chat and read-only panel text on release. The scripted
+TUI exercised real mouse events, terminal OSC 52 output and an isolated X11
+clipboard. See [TUI controls](tui-controls.md). Wayland clipboard integration
+and authenticated model execution were not exercised in this slice.
 
-Next privacy work: validate generated distribution artifacts and define
-project-specific identifiers and exceptions. Broader model-input filtering,
-secret detection and automated application-security coverage remain open.
+Open privacy work includes project-specific identifiers, exceptions, and
+checking the actual distribution artifacts. Project recipes can cover these
+today. Four previously observed backend failures also occur on the pre-privacy
+baseline (native worker result, capacity continuation, neutral planning and
+default profile validation). Changes are local for review.

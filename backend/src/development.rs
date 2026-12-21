@@ -2060,7 +2060,7 @@ impl Service {
                             }
                             // A rejected commit stays in its own checkout. Forward only the
                             // finding instead of freezing the raw diff for coordinator review.
-                            if let Err(reason) = crate::project_workflow::check_delivery_paths(
+                            if let Err(reason) = crate::project_workflow::check_delivery_content(
                                 &s.project, strv(u, "base_commit")?, &head,
                             ) {
                                 u["status"] = json!(if u["supersede_pending"] == true { "superseded" } else { "failed" });
@@ -2923,7 +2923,7 @@ hash(&json!([
                     {
                         return Err("Obsolete submission cannot integrate".into());
                     }
-                    crate::project_workflow::check_delivery_paths(
+                    crate::project_workflow::check_delivery_content(
                         &s.project, strv(w, "head")?, strv(u, "result_commit")?,
                     )?;
                     let effect_id = format!(
@@ -3036,7 +3036,7 @@ hash(&json!([
                     }
                     let delivery_base = w["target_base_commit"].as_str().or(w["base_commit"].as_str())
                         .ok_or("Missing delivery base")?;
-                    crate::project_workflow::check_delivery_paths(&s.project, delivery_base, strv(w, "head")?)?;
+                    crate::project_workflow::check_delivery_content(&s.project, delivery_base, strv(w, "head")?)?;
                     w["summary"] = json!({"label":"coordinator narrative / opinion","text":decision.assistant_text,"rationale":decision.reason,"commit":w["head"],"source_operation":op});
                     // Promotion itself has a saved durable intent, including expected local main.
                     let effect_id = format!("promote-{}", &strv(w, "head")?[..12]);
@@ -3172,7 +3172,7 @@ hash(&json!([
                 // Older saved intents may predate the privacy check. A refusal
                 // must happen before the marker that makes a Git retry ambiguous.
                 if promote || e["kind"] == "merge" {
-                    crate::project_workflow::check_delivery_paths(&s.project, &expected, &submitted)?;
+                    crate::project_workflow::check_delivery_content(&s.project, &expected, &submitted)?;
                 }
                 write(
                     &marker,
@@ -3337,9 +3337,17 @@ hash(&json!([
 fn prepare_development_checks(
     s: &Session,
     w: &mut Value,
-    checks: Vec<Vec<String>>,
+    mut checks: Vec<Vec<String>>,
 ) -> Result<(), String> {
     let key = strv(w, "work_id")?.to_owned();
+    for recipe in w["policy"]["project_workflow"]["command_recipes"].as_array().into_iter().flatten()
+        .filter(|recipe| recipe["kind"] == "security")
+    {
+        let argv: Vec<String> = serde_json::from_value(recipe["argv"].clone()).map_err(|e| e.to_string())?;
+        if !checks.contains(&argv) {
+            checks.push(argv);
+        }
+    }
     if checks.is_empty() {
         return Err("No combined check commands selected".into());
     }
@@ -3538,12 +3546,15 @@ fn execute_checks(packet_path: &Path) -> Result<Value, String> {
             results.push(json!({"argv":argv,"success":false,"refused_before_execution":true,"reason":reason}));
             continue;
         }
-        let output = match Command::new(&argv[0])
-            .args(&argv[1..])
-            .current_dir(tree)
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .output()
-        {
+        let private_output = packet["policy"]["project_workflow"]["command_recipes"].as_array().into_iter().flatten()
+            .any(|recipe| recipe["kind"] == "security" && recipe["argv"] == *args);
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]).current_dir(tree).env("PYTHONDONTWRITEBYTECODE", "1");
+        if private_output {
+            // Scanners may echo a matched secret. Retain the result and exit code only.
+            command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        }
+        let output = match command.output() {
             Ok(output) => output,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && dependency_name(&argv[0])
                 && tree.is_dir() && !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -3563,6 +3574,7 @@ fn execute_checks(packet_path: &Path) -> Result<Value, String> {
         passed &= output.status.success();
         let stderr = String::from_utf8_lossy(&output.stderr);
         let mut result = json!({"argv":argv,"success":output.status.success(),"exit_code":output.status.code(),"started":request_history::timestamp(started),"finished":request_history::timestamp(now()),"stdout":saved_dir.join(format!("{index}.stdout")),"stderr":saved_dir.join(format!("{index}.stderr")),"stdout_sha256":sha256(&output.stdout),"stderr_sha256":sha256(&output.stderr),"tail":stderr.chars().rev().take(4000).collect::<String>().chars().rev().collect::<String>()});
+        if private_output { result["output_withheld"] = json!(true); }
         if !output.status.success()
             && let Some(dependency) = dependency_diagnostic(&stderr, output.status.code()) {
             result["missing_dependency"] = json!(dependency);
@@ -4288,6 +4300,23 @@ exit 1
             assert_eq!(result["passed"], false);
             assert_eq!(blocked_check(&result,&packet).as_ref().map(|(dependency,_)|dependency.name), expected, "{case}");
         }
+    }
+    #[test]
+    fn ordinary_combined_checks_run_required_security_recipe() {
+        let (_dir, service, mut work) = fixture();
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        work["head"] = json!(commit_files(&tree, &[("test.sh", "exit 0"), ("security.sh", "echo synthetic-sensitive >&2; exit 1")]));
+        work["policy"]["project_workflow"]["command_recipes"] = json!([
+            {"kind":"security","argv":["sh","security.sh"]}
+        ]);
+        prepare_development_checks(&service.session, &mut work, vec![vec!["sh".into(), "test.sh".into()]]).unwrap();
+        let dir = op_dir(&service.session, strv(&work, "work_id").unwrap(), strv(&work["pending"], "operation_id").unwrap());
+        let result = execute_checks(&dir.join("packet.json")).unwrap();
+        assert_eq!(result["passed"], false);
+        assert_eq!(result["checks"][1]["argv"], json!(["sh", "security.sh"]));
+        assert_eq!(result["checks"][1]["exit_code"], 1);
+        assert_eq!(result["checks"][1]["output_withheld"], true);
+        assert!(fs::read(dir.join("checks/1.stderr")).unwrap().is_empty());
     }
     #[test]
     fn combined_check_pending_binds_current_generation_and_exact_commit_before_launch() {

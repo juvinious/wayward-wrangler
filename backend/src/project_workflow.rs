@@ -215,12 +215,12 @@ pub fn validate(v: &Value) -> Result<(), String> {
                         })
                 }) || !matches!(
                     r["kind"].as_str(),
-                    Some("check" | "build" | "inspect" | "preview")
+                    Some("check" | "security" | "build" | "inspect" | "preview")
                 )
             })
     }) {
         return Err(
-            "Project recipes need bounded argv arrays and check/build/inspect/preview kinds".into(),
+            "Project recipes need bounded argv arrays and check/security/build/inspect/preview kinds".into(),
         );
     }
     if let Some(paths)=v.get("generated_outputs") {
@@ -696,7 +696,7 @@ pub(crate) fn checkout_blocker(
 
 /// Inspect committed bytes, including intermediate revisions and tracked binaries.
 /// Keep matched content and the operator's paths out of workflow records.
-pub(crate) fn check_delivery_paths(project: &Path, base: &str, tip: &str) -> Result<(), String> {
+pub(crate) fn check_delivery_content(project: &Path, base: &str, tip: &str) -> Result<(), String> {
     let range = format!("{base}..{tip}");
     let objects = git(project, &[
         "rev-list", "--objects", "--no-object-names", "--filter=object:type=blob",
@@ -716,18 +716,30 @@ pub(crate) fn check_delivery_paths(project: &Path, base: &str, tip: &str) -> Res
             // The separator keeps sibling paths with a common name prefix distinct.
             grep.arg("-e").arg(root.join(""));
         }
-        let output = grep.args(batch).arg("--").output().map_err(|e| e.to_string())?;
-        match output.status.code() {
-            Some(1) => continue,
-            Some(0) => {
-                let matches = String::from_utf8_lossy(&output.stdout);
-                let blob = matches.lines().find(|id| batch.contains(id)).unwrap_or("unknown");
-                return Err(format!("Privacy check found a machine-specific path in incoming Git blob {blob}. Prepare a clean submission from the last safe base using portable paths. Keep the original evidence locally."));
-            }
-            _ => return Err("Could not inspect incoming Git content for machine-specific paths".into()),
-        }
+        reject_blob_match(grep, batch, "machine-specific path")?;
+
+        let mut secrets = Command::new("git");
+        secrets.current_dir(project).env("LC_ALL", "C").args([
+            "grep", "--threads=1", "--no-textconv", "--no-color", "-aEl",
+            "-e", "-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----",
+            "-e", "(gh[pousr]_[[:alnum:]]{36}|github_pat_[[:alnum:]_]{82})([^[:alnum:]_]|$)",
+        ]);
+        reject_blob_match(secrets, batch, "possible credential")?;
     }
     Ok(())
+}
+
+fn reject_blob_match(mut grep: Command, batch: &[&str], category: &str) -> Result<(), String> {
+    let output = grep.args(batch).arg("--").output().map_err(|e| e.to_string())?;
+    match output.status.code() {
+        Some(1) => Ok(()),
+        Some(0) => {
+            let matches = String::from_utf8_lossy(&output.stdout);
+            let blob = matches.lines().find(|id| batch.contains(id)).unwrap_or("unknown");
+            Err(format!("Found a {category} in incoming Git blob {blob}. Prepare a clean submission from the last safe base. Keep the original evidence locally."))
+        }
+        _ => Err("Could not inspect incoming Git content for security and privacy findings".into()),
+    }
 }
 
 pub fn advance_target(
@@ -747,7 +759,7 @@ pub fn advance_target(
     if actual != expected {
         return Err("Target branch advanced since approval/candidate; integrate and check its new revision before delivery".into());
     }
-    check_delivery_paths(project, expected, commit)?;
+    check_delivery_content(project, expected, commit)?;
     if let Some(owner) = target_checkout(project, target)? {
         if let Some(blocker) = checkout_blocker(&owner, target, expected, commit)? {
             return Err(blocker);
@@ -930,6 +942,19 @@ mod tests {
             git(&s.project, &["branch", "--show-current"]).unwrap(),
             "trunk"
         );
+    }
+    #[test]
+    fn ordinary_delivery_rejects_private_key_header_without_disclosing_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let base = repo(project);
+        git(project, &["checkout", "-b", "candidate"]).unwrap();
+        let header = ["-----BEGIN ", "OPENSSH PRIVATE KEY-----"].concat();
+        fs::write(project.join("fixture.key"), format!("{header}\nsynthetic-only\n")).unwrap();
+        let tip = commit(project);
+        let reason = advance_target(project, "trunk", &base, &tip).unwrap_err();
+        assert!(reason.contains("credential") && !reason.contains(&header));
+        assert_eq!(ref_head(project, "trunk").unwrap(), base);
     }
     #[test]
     fn ordinary_delivery_checks_machine_paths_in_incoming_history() {

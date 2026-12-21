@@ -172,7 +172,7 @@ pub fn recipe_allowed(policy: &Value, argv: &[String]) -> bool {
         .into_iter()
         .flatten()
         .any(|r| {
-            matches!(r["kind"].as_str(), Some("check" | "build" | "inspect"))
+            matches!(r["kind"].as_str(), Some("check" | "security" | "build" | "inspect"))
                 && r["argv"] == json!(argv)
         })
 }
@@ -181,6 +181,13 @@ pub fn recipes(project: &Path, commit: &str) -> Vec<Value> {
     let mut out = vec![];
     let exists =
         |name: &str| git(project, &["cat-file", "-e", &format!("{commit}:{name}")]).is_ok();
+    for script in ["scripts/check-security.sh", "scripts/check-privacy.sh"] {
+        if git(project, &["ls-tree", commit, "--", script])
+            .is_ok_and(|entry| entry.starts_with("100644 blob ") || entry.starts_with("100755 blob "))
+        {
+            out.push(json!({"kind":"security","argv":["sh",script],"source":"Tracked project security check"}));
+        }
+    }
     if exists("Cargo.toml") {
         for args in [
             vec!["cargo", "build", "--locked"],

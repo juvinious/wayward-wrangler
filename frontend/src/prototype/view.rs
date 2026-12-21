@@ -292,6 +292,7 @@ pub struct App {
     pub screen_width: u16,
     pub modal_scroll: u16,
     modal_scroll_limit: u16,
+    selection: super::selection::Selection,
     conversation_rect:Rect,
     modal_rect:Rect,
     pub history_index: usize,
@@ -388,6 +389,7 @@ impl App {
             screen_width: 80,
             modal_scroll: 0,
             modal_scroll_limit: 0,
+            selection: Default::default(),
             conversation_rect:Rect::default(),modal_rect:Rect::default(),
             history_index: 0,
             input_history: InputHistory::default(),
@@ -1300,7 +1302,7 @@ impl App {
       match self.modal {
        Modal::Queue=>Some(self.queue_body()),
        Modal::QuestionConfirm=>{let Some(a)=self.question_confirmation.as_ref().filter(|_|self.confirmation_current())else{return Some(("Suggestion changed".into(),"No current formal suggestion to record. Close and continue discussing.".into()))};let p=&a["body"]["action"]["payload"];Some(("Confirm formal question decision".into(),format!("Suggested {} for question {}\n\n{}\n\nTab to edit or record. Ordinary discussion needs no confirmation. Recording uses no call; it grants no scope authorization.",p["disposition"].as_str().unwrap_or("answer"),p["question_id"].as_str().unwrap_or(""),self.scope_editor.text())))},
-       Modal::Help=>Some(("Continuous conversation".into(),"Send discussion while a question or scope is pending. Enter on empty input opens the visible action; while running it interrupts the foreground coordinator directly. Keep composing. F7 shows queued/held messages with explicit release/withdraw. /plan opens optional scope review; only its final Authorize scope action grants permission. Suggested formal answers/deferrals require Record confirmation; normal chat needs none. New Send after a proven recoverable failure requests only that new turn, leaving older messages held. /detach preserves supervision; /exit leaves immediately; /pause stops dispatch; resume reconciles. Mock transport is scripted regression data, not a live coordinator.".into())),
+       Modal::Help=>Some(("Continuous conversation".into(),"Send discussion while a question or scope is pending. Enter on empty input opens the visible action; while running it interrupts the foreground coordinator directly. Drag across chat text and release to copy it. F7 shows queued/held messages with explicit release/withdraw. /plan opens optional scope review; only its final Authorize scope action grants permission. Suggested formal answers/deferrals require Record confirmation; normal chat needs none. New Send after a proven recoverable failure requests only that new turn, leaving older messages held. /detach preserves supervision; /exit leaves immediately; /pause stops dispatch; resume reconciles. Mock transport is scripted regression data, not a live coordinator.".into())),
        Modal::Settings=>Some(("Coordinator settings · continuous scope".into(),format!("Transport: {}\nClaude Code · claude-sonnet-5-5 · medium\nReadiness: {}\n{}\n\nAt most six coordinator invocations. Zero workers, consultation or execution admissions; no retry, repair or fallback. Bounded project context; no inherited hooks/history/MCP or filesystem/process tools. Only inert StructuredOutput is enabled. Native allowance requires separate authorization. Mock transport is scripted regression data.\n\nTheme {} (t) · Effects {} (e)",if self.chat()?["profile"]["mode"]=="mock-cli"{"MOCK CLI STREAM"}else{"Native · separately authorized"},self.chat()?["status"].as_str().unwrap_or("blocked"),self.chat()?["reason"].as_str().unwrap_or(""),self.journal.theme,self.journal.effects))),
        Modal::Inspect=>Some(("Coordinator conversation · project evidence".into(),format!("Provider/model: Claude / {}\nReadiness: {}\nConversation allowance: {}/{} charged\n\nSaved scope (if selected):\n{}\n\nQueue/recovery:\n{}\n\nTurns and immutable execution-record paths:\n{}\n\nTyped completion, receipt, packet, raw events and reported usage remain in each attempt. Application records determine saves and authorization.",self.chat()?["profile"]["model"],self.chat()?["status"],self.live.as_ref()?.conversation.as_ref()?["budgets"]["conversation"]["charged"],self.live.as_ref()?.conversation.as_ref()?["budgets"]["conversation"]["limit"],serde_json::to_string_pretty(&self.current_scope()).unwrap_or_default(),serde_json::to_string_pretty(&self.dialogue_state()).unwrap_or_default(),serde_json::to_string_pretty(&self.live.as_ref()?.conversation.as_ref()?["turns"]).unwrap_or_default()))),
        _=>None
@@ -2401,8 +2403,22 @@ impl App {
             }
         }else if !self.menu&&self.conversation_rect.contains(point){self.scroll_by(up,3);}
     }
+    pub fn copy_selection(&mut self, output: &mut impl std::io::Write) {
+        if let Some(text) = self.selection.take_copy() {
+            self.notice = match super::selection::copy(&text, output) {
+                Ok(()) => "Selection sent to clipboard".into(),
+                Err(_) => "Clipboard unavailable".into(),
+            };
+            self.dirty = true;
+        }
+    }
     pub fn input(&mut self, event: Event) {
-        if let Event::Mouse(mouse)=event{self.mouse_scroll(mouse);return;}
+        if let Event::Mouse(mouse) = event {
+            if self.selection.mouse(mouse, self.modal) { self.dirty = true; }
+            else { self.mouse_scroll(mouse); }
+            return;
+        }
+        self.selection.cancel();
 
         // Leaving outranks every editor/confirmation/pending-operation state.
         if let Event::Key(k)=&event&&k.kind!=KeyEventKind::Release&&k.modifiers.contains(KeyModifiers::CONTROL)&&
@@ -3103,6 +3119,7 @@ impl App {
         self.conversation_rect=Rect::default();self.modal_rect=Rect::default();
         self.screen_width = screen.width;
         if screen.width < 60 || screen.height < 18 {
+            self.selection.render(frame.buffer_mut(), Rect::default(), self.modal);
             frame.render_widget(Clear, screen);
             frame.render_widget(Paragraph::new(if self.chat().is_some(){"CONVERSATION · Resize to at least 60×18; draft is saved. Ctrl-Q detaches."}else if self.live.is_some() {"SIMULATED SERVICE · Resize to at least 60×18; the project draft remains saved. Ctrl-Q detaches."} else {"SIMULATED · Resize to at least 60×18; the scripted journal and draft remain saved. Ctrl-Q detaches."})
                 .wrap(Wrap{trim:false}),screen);
@@ -3547,6 +3564,15 @@ impl App {
         } else {
             self.effect = None;
         }
+        let area = match self.modal {
+            Modal::None if !self.menu => self.conversation_rect,
+            Modal::Actions | Modal::Inspect | Modal::Artifact | Modal::Status | Modal::History |
+            Modal::Worker | Modal::Help | Modal::PlanReview | Modal::Question => {
+                self.modal_rect.inner(ratatui::layout::Margin::new(1, 1))
+            }
+            _ => Rect::default(),
+        };
+        self.selection.render(frame.buffer_mut(), area, self.modal);
     }
     fn qa_result_text(unit: &Value) -> String {
         let result = &unit["qa_result"];
@@ -3854,7 +3880,7 @@ impl App {
         if self.modal == Modal::Question && self.question_from_inbox { return self.inbox_question_body(); }
         if self.modal==Modal::Login{return self.login_body();}
         if self.modal==Modal::Help&&self.continuous_mode(){
-            return ("Help · conversation controls".into(),format!("/mode chooses Simple or Advanced. /plan reopens the plan for this topic.\n\n{}\nAlt+Enter queues a separate follow-up, including in F2 multiline mode. F7 opens the queue; arrows select, E withdraws/restores pending text to edit without sending. Applied guidance cannot be withdrawn. Interruption holds unconsumed input; reopening never replays it.\n\nUp/Down moves inside multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter adds a newline; F2 is the fallback (Enter adds a newline, Tab selects Send). Ctrl-R opens history; PageUp/PageDown scrolls chat. Paste stays literal.\n\nEscape/Ctrl-C clears nonempty main input; with empty input it interrupts the foreground coordinator. /interrupt does the same. Escape in a popup backs out one level. Ctrl-Q leaves immediately from any editor/overlay; empty-input Ctrl-D or /exit also leaves. Background work stays with the service. /pause stops new dispatch separately; /resume explicitly continues.\n\n/login signs in to a provider; F3 G signs in for the selected profile. In Simple view, /model and /thinking guide coordinator selection. /roles assigns team profiles and sets max workers. /status shows current state and reported usage. F3 settings, F4 target, F6 tasks. Type / to discover commands; Tab completes. Explicit scope/policy/question actions keep their own approval boundaries. Esc returns to the draft.",if self.live_steering_available(){"Enter sends idle input or steers the foreground coordinator at its next agent boundary."}else{"Enter sends a conversation message. This service queues later turns until its next idle update adds live steering."}));
+            return ("Help · conversation controls".into(),format!("/mode chooses Simple or Advanced. /plan reopens the plan for this topic.\n\n{}\nAlt+Enter queues a separate follow-up, including in F2 multiline mode. F7 opens the queue; arrows select, E withdraws/restores pending text to edit without sending. Applied guidance cannot be withdrawn. Interruption holds unconsumed input; reopening never replays it.\n\nUp/Down moves inside multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter adds a newline; F2 is the fallback (Enter adds a newline, Tab selects Send). Ctrl-R opens history; PageUp/PageDown scrolls chat. Drag across chat text and release to copy it. Paste stays literal.\n\nEscape/Ctrl-C clears nonempty main input; with empty input it interrupts the foreground coordinator. /interrupt does the same. Escape in a popup backs out one level. Ctrl-Q leaves immediately from any editor/overlay; empty-input Ctrl-D or /exit also leaves. Background work stays with the service. /pause stops new dispatch separately; /resume explicitly continues.\n\n/login signs in to a provider; F3 G signs in for the selected profile. In Simple view, /model and /thinking guide coordinator selection. /roles assigns team profiles and sets max workers. /status shows current state and reported usage. F3 settings, F4 target, F6 tasks. Type / to discover commands; Tab completes. Explicit scope/policy/question actions keep their own approval boundaries. Esc returns to the draft.",if self.live_steering_available(){"Enter sends idle input or steers the foreground coordinator at its next agent boundary."}else{"Enter sends a conversation message. This service queues later turns until its next idle update adds live steering."}));
         }
         if let Some(body)=self.dialogue_modal().filter(|_|!self.development_mode()||matches!(self.modal,Modal::Queue|Modal::QuestionConfirm)){return body}
         if self.live.is_some() { return self.live_modal_body(); }
@@ -3871,7 +3897,7 @@ impl App {
         match self.modal {
             Modal::Status=>self.status_body(),
             Modal::Help=>("Help · SIMULATED".into(),
-                "Type normally to the coordinator. F4 changes target to New task. Enter sends; Shift+Enter adds a newline when your terminal reports it distinctly. F2 toggles multiline as a fallback, then Tab to [Send]. Bracketed paste is literal. / opens commands; F6 tasks, F3 settings, F8 next scripted scene, Ctrl-Q detach. Up/Down recalls command history in the composer; Down past newest restores your draft. Alt+Up/Down moves the multiline cursor. Ctrl-R opens history. PageUp/PageDown scrolls chat eight lines; Alt+PageUp/PageDown moves one line. Escape closes this view. [Back]".into()),
+                "Type normally to the coordinator. F4 changes target to New task. Enter sends; Shift+Enter adds a newline when your terminal reports it distinctly. F2 toggles multiline as a fallback, then Tab to [Send]. Bracketed paste is literal. / opens commands; F6 tasks, F3 settings, F8 next scripted scene, Ctrl-Q detach. Up/Down recalls command history in the composer; Down past newest restores your draft. Alt+Up/Down moves the multiline cursor. Ctrl-R opens history. Drag across chat text and release to copy it. PageUp/PageDown scrolls chat eight lines; Alt+PageUp/PageDown moves one line. Escape closes this view. [Back]".into()),
             Modal::Tasks=>("Tasks · current project only".into(),format!("{} Clarify Decision Log choices · {}\n{} Manual walkthrough · {}\n\nUp/Down select. Enter returns to conversation. Tab/Escape back.\nWorkers remain labelled fake in this demonstration.",
                 if self.journal.selected_task==0{">"}else{" "},self.first_short(),
                 if self.journal.selected_task==1{">"}else{" "},self.second_short())),
@@ -3935,7 +3961,7 @@ impl App {
                 text.push_str("\nDevelopment records and readable history paths:\n");text.push_str(&serde_json::to_string_pretty(&records).unwrap_or_default());
                 return ("Development · context, commits, checks and request history".into(),text);
             },
-            Modal::Help=>return ("Development workflow".into(),"Discuss the project normally. Up/Down recalls command history in the composer; Down past newest restores your draft. Alt+Up/Down moves the multiline cursor. Ctrl-R opens history. PageUp/PageDown scrolls chat eight lines; Alt+PageUp/PageDown moves one line. /plan opens the current topic’s saved scope and operating policy for one explicit approval. Workers then edit isolated task worktrees; the coordinator reviews frozen commits and the service integrates and runs checks. Submitted work is distinct from accepted delivery. F6 shows tasks; /inspect shows obligations, integration evidence and absolute readable log/summary paths. Conversation stays available. /detach keeps work running; /exit leaves immediately; /pause stops new dispatch while calls settle. Resume uses waywr resume. Unexpected dirty or ambiguous execution is preserved for reconciliation.".into()),
+            Modal::Help=>return ("Development workflow".into(),"Discuss the project normally. Up/Down recalls command history in the composer; Down past newest restores your draft. Alt+Up/Down moves the multiline cursor. Ctrl-R opens history. Drag across chat text and release to copy it. PageUp/PageDown scrolls chat eight lines; Alt+PageUp/PageDown moves one line. /plan opens the current topic’s saved scope and operating policy for one explicit approval. Workers then edit isolated task worktrees; the coordinator reviews frozen commits and the service integrates and runs checks. Submitted work is distinct from accepted delivery. F6 shows tasks; /inspect shows obligations, integration evidence and absolute readable log/summary paths. Conversation stays available. /detach keeps work running; /exit leaves immediately; /pause stops new dispatch while calls settle. Resume uses waywr resume. Unexpected dirty or ambiguous execution is preserved for reconciliation.".into()),
             _=>{}
         }}
         if self.scope_mode(){match self.modal{
@@ -3967,7 +3993,7 @@ impl App {
             _=>{}
         }}
         match self.modal {
-            Modal::Help=>("Help · project service".into(),format!("Enter sends {}; Shift+Enter inserts a newline. F2 enables multiline if the terminal cannot report Shift+Enter. Paste is literal. Type / for actions; Tab completes, Enter invokes. F6 tasks, F4 target, PageUp/PageDown scrolls chat eight lines; Alt+PageUp/PageDown one line. /output opens live or retained worker output; Left/Right chooses a stage. /detach closes only this interface; /exit leaves immediately; /pause stops new dispatch while calls settle separately. {}",
+            Modal::Help=>("Help · project service".into(),format!("Enter sends {}; Shift+Enter inserts a newline. F2 enables multiline if the terminal cannot report Shift+Enter. Paste is literal. Type / for actions; Tab completes, Enter invokes. F6 tasks, F4 target, Drag across chat text and release to copy it. PageUp/PageDown scrolls chat eight lines; Alt+PageUp/PageDown one line. /output opens live or retained worker output; Left/Right chooses a stage. /detach closes only this interface; /exit leaves immediately; /pause stops new dispatch while calls settle separately. {}",
                 if live.conversation.is_some(){"a coordinator message"}else{"a new task request"},
                 if self.chat().is_some(){"Coordinator readiness and allowance are in F3 Settings. /cancel interrupts this project's active conversation call."}else if live.conversation.is_some(){"Coordinator responses are deterministic mock fixtures, not authenticated model interpretation."}else{"This service uses a deterministic fake coordinator; open-ended conversation is unavailable."})),
             Modal::Tasks=>("Tasks · current project".into(),format!("{}\n\nUp/Down select · Enter returns · Esc closes",self.tasks_text())),
@@ -4279,6 +4305,29 @@ mod tests {
     }
     fn wheel(up:bool,column:u16,row:u16)->Event{
         Event::Mouse(crossterm::event::MouseEvent{kind:if up{crossterm::event::MouseEventKind::ScrollUp}else{crossterm::event::MouseEventKind::ScrollDown},column,row,modifiers:KeyModifiers::NONE})
+    }
+    #[test]
+    fn mouse_drag_highlights_and_copies_only_the_selected_chat_text() {
+        use crossterm::event::{MouseButton::Left, MouseEvent, MouseEventKind::*};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().into()).unwrap();
+        app.journal.add("Coordinator", "選択 example");
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.render(f, Duration::ZERO)).unwrap();
+        let area = app.conversation_rect;
+        let (x, y) = area.positions().find(|pos| terminal.backend().buffer()[*pos].symbol() == "選")
+            .map(|p| (p.x, p.y)).unwrap();
+        let mouse = |kind, column| Event::Mouse(MouseEvent {kind, column, row:y, modifiers:KeyModifiers::NONE});
+        app.input(mouse(Down(Left), x + 3));
+        app.input(mouse(Drag(Left), x));
+        terminal.draw(|f| app.render(f, Duration::ZERO)).unwrap();
+        assert!(terminal.backend().buffer()[(x,y)].modifier.contains(Modifier::REVERSED));
+        app.input(mouse(Up(Left), x));
+        assert_eq!(app.selection.take_copy().as_deref(), Some("選択"));
+        app.input(mouse(Down(Left), x));
+        app.input(mouse(Up(Left), x));
+        assert!(app.selection.take_copy().is_none());
+        assert!(app.take_intent().is_none());
     }
     #[test]
     fn mouse_wheel_scrolls_chat_without_editing_or_sending_and_keeps_its_anchor(){

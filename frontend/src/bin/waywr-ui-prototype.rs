@@ -152,6 +152,7 @@ fn run(dir: PathBuf) -> io::Result<()> {
         if event::poll(wait.min(until_script))? {
             let input = event::read()?;
             app.input(input);
+            app.copy_selection(&mut stdout());
         }
     }
     app.save()?;

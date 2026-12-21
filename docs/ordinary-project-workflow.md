@@ -110,7 +110,7 @@ initial summaries disclose selection, omissions and exact retrieval handles.
 Credential paths, symlinks and submodules are excluded from automatic ingestion.
 
 Project manifests suggest scoped Cargo/package-manager/Go argv recipes, labelled
-unexecuted. Exact approved check/build/inspect recipes can run through supervised
+unexecuted. Exact approved check/security/build/inspect recipes can run through supervised
 finite check execution; preview recipes remain instructions and do not start services.
 Existing tracked-script checks remain compatible. No model call occurs at discovery
 or initialization. General project guidance never substitutes for exact receipts.
@@ -124,9 +124,24 @@ The coordinator receives a finding with the Git blob ID and can assign a clean
 replacement from the safe base. The same check runs before the working branch
 advances. A later deletion alone leaves the original blob in incoming history.
 
-Use project checks for release archives, untracked build products, credentials
-and application-specific security behavior. The local-path check covers only
-incoming Git blobs and the current machine's directory prefixes.
+The same scan flags private-key headers and recognized GitHub token formats.
+Findings identify the category and Git blob ID. Matching text stays out of the
+diagnostic.
+
+### Running project security checks
+
+In **F3 → Project → Project commands**, add a security check to the command
+list, for example `{"kind":"security","argv":["sh","scripts/check-security.sh"]}`.
+Save the project settings before approving the next request. Project setup
+recognizes tracked `scripts/check-security.sh` and `scripts/check-privacy.sh`.
+Use these checks for application-specific risks, dependencies, release archives,
+and project-specific identifiers.
+
+Waywr adds each approved security command to the combined checks on the
+integration commit, even when the coordinator selects only ordinary tests.
+A failing command blocks a passing check result. The receipt records the command
+and exit status. Scanner output can contain sensitive values, so Waywr
+suppresses it. Run the same command locally on the reported commit for details.
 
 ### When a check needs a system dependency
 

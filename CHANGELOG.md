@@ -6,6 +6,9 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 - Worker submissions and local deliveries flag embedded project and home-directory paths, including in intermediate commits and tracked binaries.
 
+- Incoming submissions flag private-key headers and GitHub token formats. Approved project security commands run with the combined checks.
+- Drag over chat or read-only panel text to copy it to the clipboard on release.
+
 ## [0.2.0] - 2026-12-19
 
 - Review, revise, and approve plans in Simple view. Use Advanced or `/status` for detailed activity and usage.
