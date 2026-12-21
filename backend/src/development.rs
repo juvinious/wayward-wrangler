@@ -1169,8 +1169,8 @@ pub(crate) fn worker_write_roots(packet:&Value)->Result<Vec<PathBuf>,String>{
     }
     Ok(roots)
 }
-const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. Use available in-scope recovery actions yourself. When human_confirmation is 1, use confirm for a concrete in-scope change that needs a human choice. Describe the proposed change in assistant_text; the person can approve, decline or suggest changes. For missing information use decision. Read their answer in workflow.answers and respect a decline. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. When worker_continuation is 1 and a failed implementation has retained partial work, choose continue_worker with its name in units and instructions in reason. The service verifies local settlement, the saved checkout and its original profile before dispatching a fresh attempt. Partial edits still need submission and review. When submission_repair is 1, use action repair for a correction before integration: units contains the original submitted implementation name, reason tells its worker what to fix and verify. This starts a fresh attempt on its submitted commit. Review the replacement before integration. Retire obsolete unlaunched duplicates if eligible. Use separate assignments for work after integration. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
-const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Disclose test doubles/stubs as remaining obligations; production behavior may not silently use them. If assignment.saved_work is present, follow its instructions on the retained checkout. For any continuation, inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When assignment.repair is present, start from its commit, address its instructions and submit a new descendant commit. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
+const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. Use available in-scope recovery actions yourself. When human_confirmation is 1, use confirm for a concrete in-scope change that needs a human choice. Describe the proposed change in assistant_text; the person can approve, decline or suggest changes. For missing information use decision. Read their answer in workflow.answers and respect a decline. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. When worker_continuation is 1 and a failed implementation has retained partial work, choose continue_worker with its name in units and instructions in reason. The service verifies local settlement, the saved checkout and its original profile before dispatching a fresh attempt. Partial edits still need submission and review. When submission_repair is 1, use action repair for a correction before integration: units contains the original submitted implementation name, reason tells its worker what to fix and verify. This starts a fresh attempt on its submitted commit. Review the replacement before integration. Retire obsolete unlaunched duplicates if eligible. Use separate assignments for work after integration. Include privacy, portability and security checks relevant to the change, including distributed artifacts and permission boundaries. Report uncovered surfaces and redact sensitive findings. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
+const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use portable paths and synthetic test identities. Keep private machine details and credentials out of commits, shipped artifacts and reports. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Disclose test doubles/stubs as remaining obligations; production behavior may not silently use them. If assignment.saved_work is present, follow its instructions on the retained checkout. For any continuation, inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When assignment.repair is present, start from its commit, address its instructions and submit a new descendant commit. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
 pub fn instruction(packet:&Value)->&'static str {
     if packet["operation_kind"] == "conversation" && packet["selected_context"]["interaction"]["version"]==1 {
         crate::coordination::DISCUSSION
@@ -1179,7 +1179,7 @@ pub fn instruction(packet:&Value)->&'static str {
     } else if packet["operation_kind"]=="development-qa" {
         qa::INSTRUCTION
     } else if packet["operation_kind"]=="development-review" {
-        "You are Waywr's independent review worker. No tools or edits. Review the exact frozen target commits, bases, full selected diffs, requirements, policy and check claims. Return schema_version 1, summary, reviewed_commits in supplied order, findings as concrete strings, requires_changes boolean. Identify risks and missing evidence without inventing executed checks. A review is advisory evidence; only the coordinator and service can integrate. No commit field, no empty commits, no hidden reasoning."
+        "You are Waywr's independent review worker. No tools or edits. Review the exact frozen target commits, bases, full selected diffs, requirements, policy and check claims. Return schema_version 1, summary, reviewed_commits in supplied order, findings as concrete strings, requires_changes boolean. Flag exposed credentials, personal or machine-specific data and unsafe access or logging behavior in the change. Identify affected files and required repairs without quoting sensitive values. Identify risks and missing evidence without inventing executed checks. A review is advisory evidence; only the coordinator and service can integrate. No commit field, no empty commits, no hidden reasoning."
     } else if packet["operation_kind"] == "development-worker" {
         WORKER
     } else {
@@ -2058,6 +2058,19 @@ impl Service {
                                 }
                                 git(tree, &["merge-base", "--is-ancestor", parent, &head])?;
                             }
+                            // A rejected commit stays in its own checkout. Forward only the
+                            // finding instead of freezing the raw diff for coordinator review.
+                            if let Err(reason) = crate::project_workflow::check_delivery_paths(
+                                &s.project, strv(u, "base_commit")?, &head,
+                            ) {
+                                u["status"] = json!(if u["supersede_pending"] == true { "superseded" } else { "failed" });
+                                u["attention"] = json!(reason);
+                                s.development_save("unit", strv(u, "unit_id")?, u, "development.unit_outcome")?;
+                                bump(w);
+                                w["last_context_sha256"] = Value::Null;
+                                s.development_save("workflow", &key, w, "development.progress")?;
+                                return Ok(());
+                            }
                             let changed = git(
                                 tree,
                                 &["diff", "--name-only", strv(u, "base_commit")?, &head],
@@ -2910,6 +2923,9 @@ hash(&json!([
                     {
                         return Err("Obsolete submission cannot integrate".into());
                     }
+                    crate::project_workflow::check_delivery_paths(
+                        &s.project, strv(w, "head")?, strv(u, "result_commit")?,
+                    )?;
                     let effect_id = format!(
                         "integration-{}-{}",
                         u["name"].as_str().unwrap(),
@@ -3018,6 +3034,9 @@ hash(&json!([
                     {
                         return Err("Open production integration/placeholder obligations prevent feature completion".into());
                     }
+                    let delivery_base = w["target_base_commit"].as_str().or(w["base_commit"].as_str())
+                        .ok_or("Missing delivery base")?;
+                    crate::project_workflow::check_delivery_paths(&s.project, delivery_base, strv(w, "head")?)?;
                     w["summary"] = json!({"label":"coordinator narrative / opinion","text":decision.assistant_text,"rationale":decision.reason,"commit":w["head"],"source_operation":op});
                     // Promotion itself has a saved durable intent, including expected local main.
                     let effect_id = format!("promote-{}", &strv(w, "head")?[..12]);
@@ -3149,6 +3168,11 @@ hash(&json!([
             } else {
                 if marker.exists() {
                     return Err("Git mutation may have started without a resulting commit; preserved for reconciliation, no blind replay".into());
+                }
+                // Older saved intents may predate the privacy check. A refusal
+                // must happen before the marker that makes a Git retry ambiguous.
+                if promote || e["kind"] == "merge" {
+                    crate::project_workflow::check_delivery_paths(&s.project, &expected, &submitted)?;
                 }
                 write(
                     &marker,
@@ -5292,6 +5316,30 @@ mod recovery_progress_tests{
     fn ready(s:&Session,w:&Value,name:&str,profile:&str)->Value{
         json!({"unit_id":format!("{}-{name}",w["work_id"].as_str().unwrap()),"work_id":w["work_id"],"request_id":w["request_id"],"name":name,"title":name,"instructions":"Existing authorized fixture assignment","role":"implementation","requested_profile":profile,"status":"planned","paths":[format!("{name}.txt")],"start_after":[],"accept_after":[],"attempt_revision":1,"branch":format!("waywr/{}/tasks/{name}/work",w["work_id"].as_str().unwrap()),"worktree":worktree_path(s,w["work_id"].as_str().unwrap(),name).unwrap(),"base_commit":null})
     }
+    #[test]
+    fn ordinary_private_worker_blob_is_withheld_from_submission_review() {
+        let (_root, service, mut work) = super::tests::fixture();
+        let s = &service.session;
+        let unit = ready(s, &work, "doc", "codex");
+        let id = strv(&unit, "unit_id").unwrap();
+        s.development_save("unit", id, &unit, "fixture.ready").unwrap();
+        service.start_development_units(&work).unwrap();
+        let running = s.development_record("unit", id).unwrap().unwrap();
+        let tree = Path::new(strv(&running, "worktree").unwrap());
+        let local = s.project.join("private-build").display().to_string();
+        let commit = super::tests::commit_files(tree, &[("doc.txt", &local)]);
+        qa::tests::settle(&service, &mut work, &running, Some(json!({
+            "schema_version":1,"summary":"Wrote the document","commit":commit,
+            "checks":[],"remaining_obligations":[]
+        })));
+        let saved = s.development_record("unit", id).unwrap().unwrap();
+        assert_eq!(saved["status"], "failed");
+        assert!(saved["attention"].as_str().unwrap().contains("machine-specific path"));
+        assert!(saved["submission"].is_null() && saved["review_diff"].is_null());
+        assert!(!saved.to_string().contains(&local));
+        assert_eq!(git(tree, &["rev-parse", "HEAD"]).unwrap(), commit);
+    }
+
     #[test]
     fn coordinator_receives_partial_assignment_and_can_continue_the_saved_checkout() {
         let (_root, service, mut work) = super::tests::fixture();

@@ -119,6 +119,8 @@ fn tick_using(
                     .into(),
             );
         }
+        let baseline = frozen_e["expected_head"].as_str().ok_or("Missing publication base")?;
+        crate::project_workflow::check_delivery_paths(&s.project, baseline, sha)?;
         e["publication"]["push_started"] = json!(true);
         s.development_save(
             "effect",

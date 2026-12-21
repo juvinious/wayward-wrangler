@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Worker submissions and local deliveries flag embedded project and home-directory paths, including in intermediate commits and tracked binaries.
+
 ## [0.2.0] - 2026-12-19
 
 - Review, revise, and approve plans in Simple view. Use Advanced or `/status` for detailed activity and usage.

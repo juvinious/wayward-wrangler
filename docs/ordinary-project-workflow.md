@@ -115,6 +115,19 @@ finite check execution; preview recipes remain instructions and do not start ser
 Existing tracked-script checks remain compatible. No model call occurs at discovery
 or initialization. General project guidance never substitutes for exact receipts.
 
+### When a submission contains a local path
+
+Waywr scans incoming Git file contents for paths under the project directory
+and the operator's home directory. This includes intermediate commits and raw
+bytes in tracked binaries. A matching worker submission stays in its checkout.
+The coordinator receives a finding with the Git blob ID and can assign a clean
+replacement from the safe base. The same check runs before the working branch
+advances. A later deletion alone leaves the original blob in incoming history.
+
+Use project checks for release archives, untracked build products, credentials
+and application-specific security behavior. The local-path check covers only
+incoming Git blobs and the current machine's directory prefixes.
+
 ### When a check needs a system dependency
 
 If a check reports a missing executable or build package, the main screen shows

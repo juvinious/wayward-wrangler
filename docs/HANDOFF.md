@@ -1,15 +1,17 @@
 # Waywr handoff
 
-Waywr v0.2.0 is ready for maintainer review. Release commit `7ee600c` produced
-the local Linux bundle. An isolated installation of the published v0.1.0
-upgraded through `waywr update` and reopened the same project with its draft,
-saved settings history, custom profile, and branch selection intact. The
-packaged installer and slow IPC checks passed. Both checks used local download
-transport and direct project services.
+After v0.2.0, the first project privacy check covers actual checkout and home
+directory prefixes in incoming Git blobs. A worker submission containing one
+is withheld from review. A clean replacement can start at the safe base.
+Branch advancement also checks intermediate commits and tracked binaries.
+See [project workflow](ordinary-project-workflow.md#when-a-submission-contains-a-local-path).
 
-PR #26 passed audit and CodeQL on `c6757ab`. Linux CI expected detailed
-usage in Simple view. The corrected reopen check verifies the compact summary,
-switches to Advanced, and verifies the usage and saved profile after reopening.
-The exact CI invocation passed locally. Next: push the test fix and confirm
-hosted Linux CI before merging and tagging the reviewed main commit.
-[Release guide](releases.md) · [Workboard trial](reports/workboard-review-repair.md)
+Isolated regressions reproduced the original submission and delivery failures.
+Existing working-branch preview, repair and delegated QA tests cover the normal
+flow. Four additional backend tests also fail on the unmodified baseline
+(native worker result, capacity continuation, neutral planning and default profile
+validation). No authenticated model run or operator installation was performed.
+
+Next privacy work: validate generated distribution artifacts and define
+project-specific identifiers and exceptions. Broader model-input filtering,
+secret detection and automated application-security coverage remain open.

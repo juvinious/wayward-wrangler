@@ -694,6 +694,42 @@ pub(crate) fn checkout_blocker(
     Ok(None)
 }
 
+/// Inspect committed bytes, including intermediate revisions and tracked binaries.
+/// Keep matched content and the operator's paths out of workflow records.
+pub(crate) fn check_delivery_paths(project: &Path, base: &str, tip: &str) -> Result<(), String> {
+    let range = format!("{base}..{tip}");
+    let objects = git(project, &[
+        "rev-list", "--objects", "--no-object-names", "--filter=object:type=blob",
+        "--filter-provided-objects", &range,
+    ])?;
+    let blobs: Vec<_> = objects.lines().collect();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let roots: Vec<_> = [Some(project), home.as_deref()].into_iter().flatten()
+        .filter(|root| root.is_absolute() && root.parent().is_some()).collect();
+    if roots.is_empty() {
+        return Err("Privacy check requires an absolute checkout or home directory".into());
+    }
+    for batch in blobs.chunks(128) {
+        let mut grep = Command::new("git");
+        grep.current_dir(project).args(["grep", "--threads=1", "--no-textconv", "--no-color", "-aFl"]);
+        for root in &roots {
+            // The separator keeps sibling paths with a common name prefix distinct.
+            grep.arg("-e").arg(root.join(""));
+        }
+        let output = grep.args(batch).arg("--").output().map_err(|e| e.to_string())?;
+        match output.status.code() {
+            Some(1) => continue,
+            Some(0) => {
+                let matches = String::from_utf8_lossy(&output.stdout);
+                let blob = matches.lines().find(|id| batch.contains(id)).unwrap_or("unknown");
+                return Err(format!("Privacy check found a machine-specific path in incoming Git blob {blob}. Prepare a clean submission from the last safe base using portable paths. Keep the original evidence locally."));
+            }
+            _ => return Err("Could not inspect incoming Git content for machine-specific paths".into()),
+        }
+    }
+    Ok(())
+}
+
 pub fn advance_target(
     project: &Path,
     target: &str,
@@ -711,6 +747,7 @@ pub fn advance_target(
     if actual != expected {
         return Err("Target branch advanced since approval/candidate; integrate and check its new revision before delivery".into());
     }
+    check_delivery_paths(project, expected, commit)?;
     if let Some(owner) = target_checkout(project, target)? {
         if let Some(blocker) = checkout_blocker(&owner, target, expected, commit)? {
             return Err(blocker);
@@ -894,6 +931,33 @@ mod tests {
             "trunk"
         );
     }
+    #[test]
+    fn ordinary_delivery_checks_machine_paths_in_incoming_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let base = repo(project);
+        git(project, &["checkout", "-b", "candidate"]).unwrap();
+        let local = project.join("build").display().to_string();
+        fs::write(project.join("code.txt"), &local).unwrap();
+        commit(project);
+        fs::write(project.join("code.txt"), "use the project root").unwrap();
+        let clean_tip = commit(project);
+        let reason = advance_target(project, "trunk", &base, &clean_tip).unwrap_err();
+        assert!(reason.contains("machine-specific path") && !reason.contains(&local));
+        assert_eq!(ref_head(project, "trunk").unwrap(), base);
+
+        git(project, &["checkout", "-b", "replacement", &base]).unwrap();
+        fs::write(project.join("program.bin"), [b"bin\0".as_slice(), local.as_bytes()].concat()).unwrap();
+        let binary = commit(project);
+        assert!(advance_target(project, "trunk", &base, &binary).is_err());
+        assert_eq!(ref_head(project, "trunk").unwrap(), base);
+
+        git(project, &["checkout", "-b", "portable", &base]).unwrap();
+        fs::write(project.join("code.txt"), "Use ./build or /usr/bin/env").unwrap();
+        let portable = commit(project);
+        assert_eq!(advance_target(project, "trunk", &base, &portable).unwrap(), portable);
+    }
+
     #[test]
     fn ordinary_target_advances_without_touching_dirty_primary_feature_checkout() {
         let d = tempfile::tempdir().unwrap();
