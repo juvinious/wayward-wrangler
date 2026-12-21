@@ -698,7 +698,7 @@ impl Service {
             let _fence = FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
             return crate::project_workflow::command(&self.session, body);
         }
-        if self.session.development() && matches!(body["action"].as_str(),Some("development.resume"|"development.steer"|"development.reply"|"development.cancel")) {let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;return self.session.development_command(body)}
+        if self.session.development() && matches!(body["action"].as_str(),Some("development.defer_followup"|"development.resume"|"development.steer"|"development.reply"|"development.cancel")) {let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;return self.session.development_command(body)}
         if crate::provider_selection::enabled(&self.session) && body["action"].as_str().is_some_and(|a|a.starts_with("providers.")){
             let _fence=FileLock::exclusive(&self.session.workflow.state.join("supervision/fence.lock"))?;
             return crate::provider_selection::command(&self.session,body);

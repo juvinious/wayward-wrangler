@@ -1,5 +1,11 @@
 # Waywr handoff
 
+Checked closeout now supports `/defer` for individual worker follow-ups. In
+an isolated workflow, a saved user selection resumed the coordinator, preserved
+the check receipt, and reached local delivery with the item still deferred.
+The Sumshade workflow was inspected read-only. After updating, the operator can
+select the audit mirror item in the TUI. See [closeout follow-ups](ordinary-project-workflow.md#deferring-a-worker-follow-up).
+
 After v0.2.0, worker submissions and working-branch delivery scan incoming Git
 blobs, including intermediate commits and tracked binaries, for project/home
 paths, private-key headers and recognized GitHub tokens. Approved project

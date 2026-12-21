@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- At checked closeout, use `/defer` to record a worker follow-up for later and resume the coordinator.
+
 - Worker submissions and local deliveries flag embedded project and home-directory paths, including in intermediate commits and tracked binaries.
 
 - Incoming submissions flag private-key headers and GitHub token formats. Approved project security commands run with the combined checks.

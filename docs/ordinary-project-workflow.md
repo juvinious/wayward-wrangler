@@ -152,6 +152,15 @@ again**, and press **Enter**. Waywr runs the saved check commands on the same
 integration commit. When they pass, the coordinator continues from that result.
 To discuss another way to verify the work, use `/reply` on the request.
 
+### Deferring a worker follow-up
+
+When combined checks have passed and the coordinator asks about unfinished
+worker follow-up work, open `/defer`. Type part of the item description to
+filter, use the arrows to select, and press Enter to move that item to a later
+request. The coordinator resumes with the existing checks. Request history
+records who deferred the item. You can start a new request for it when ready.
+Plan requirements, review findings, and approval gates keep their existing controls.
+
 ## Candidate and resource lifecycle
 
 New requests use their one readable governing `/integration` branch. Legacy aliases
