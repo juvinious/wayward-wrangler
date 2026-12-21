@@ -84,6 +84,21 @@ fn worker_followup(item: &Value) -> bool {
         && item["name"].as_str().is_some_and(|s| !s.is_empty() && !s.starts_with("policy:"))
 }
 
+pub const FOLLOWUP_CATEGORIES: &[&str] =
+    &["Uncategorized", "Cleanup", "Verification", "Publication", "Enhancement"];
+
+fn followup_id(work: &Value, item: &Value) -> Result<String, String> {
+    hash(&json!([work["work_id"], item["owner"], item["name"], item["deferral"]["source_command"]]))
+}
+
+fn deferral_category(item: &Value) -> &str {
+    item["deferral"]["category"].as_str().unwrap_or(FOLLOWUP_CATEGORIES[0])
+}
+
+fn validated_category(value: &Value) -> Result<&str, String> {
+    value.as_str().filter(|s| FOLLOWUP_CATEGORIES.contains(s)).ok_or_else(|| "Choose a listed follow-up category".into())
+}
+
 pub(crate) fn obligation_blocks_closeout(item: &Value) -> bool {
     !matches!(item["status"].as_str(), Some("deferred" | "resolved"))
 }
@@ -101,11 +116,19 @@ fn development_display_record(kind: &str, record: &Value) -> Result<Value, Strin
     if kind == "workflow" && can_defer_followup(record) {
         let mut choices = Vec::new();
         for item in record["obligations"].as_array().into_iter().flatten().filter(|item| worker_followup(item)) {
-            choices.push(json!({"name":item["name"],"obligation_sha256":hash(item)?}));
+            choices.push(json!({"name":item["name"],"owner":item["owner"],"obligation_sha256":hash(item)?}));
         }
         fields.insert("deferrable_followups".into(), json!(choices));
     }
     if let Some(all) = record["obligations"].as_array() {
+        if kind == "workflow" {
+            let mut saved = Vec::new();
+            for item in all.iter().filter(|item| item["status"] == "deferred" && item["name"].is_string()) {
+                saved.push(json!({"id":followup_id(record,item)?,"name":item["name"],
+                    "owner":item["owner"],"category":deferral_category(item)}));
+            }
+            if !saved.is_empty() { fields.insert("deferred_followups".into(), json!(saved)); }
+        }
         let compact = all.iter().map(|item| {
             if let Some(text) = item.as_str() { return json!(text.chars().take(512).collect::<String>()); }
             let mut selected = serde_json::Map::new();
@@ -604,10 +627,19 @@ impl Session {
         let requests = request_history::requests(self)?;
         let setup = crate::project_workflow::snapshot(self)?;
         let all_units=self.development_records("unit")?;
+        let categories: std::collections::HashMap<String, Value> = self.development_records("followup_category")?
+            .into_iter().filter_map(|row| Some((row["id"].as_str()?.to_owned(), row["category"].clone()))).collect();
         let project = |kind| -> Result<Vec<Value>, String> {
             let all=self.development_records(kind)?;
             all.iter().map(|record|{
                 let mut display=development_display_record(kind,record)?;
+                if let Some(items) = display.get_mut("deferred_followups").and_then(Value::as_array_mut) {
+                    for item in items {
+                        if let Some(category) = item["id"].as_str().and_then(|id| categories.get(id)) {
+                            item["category"] = category.clone();
+                        }
+                    }
+                }
                 if kind == "workflow" && let Some(review) = crate::candidate::branch_review(record, &setup) { display["branch_review"] = review; }
                 if kind=="workflow"{display["integration_checkout"]=integration_checkout(self,record);let active=recovery::active_recovery(record,&all_units);if active.is_object(){display["recovery"]=active;}}
                 if kind=="unit"&&record["role"]=="review"{display["review_disposition"]=json!({"native_requires_changes":record["native_review"]["requires_changes"],"effective_requires_changes":crate::review_findings::effective_requires_changes(record,&all),"native_result_sha256":record["native_review_sha256"],"original_results":"retained immutable operation results"});}
@@ -765,6 +797,30 @@ impl Session {
         }
         let key = strv(&body["payload"], "work_id")?;
         let mut work = row(&self.project,&tx, "workflow", key)?.ok_or("Workflow not found")?;
+        if body["action"] == "development.categorize_followup" {
+            let payload = &body["payload"];
+            let id = strv(payload, "id")?;
+            let category = validated_category(&payload["category"])?;
+            let mut found = None;
+            for item in work["obligations"].as_array().into_iter().flatten() {
+                if item["status"] == "deferred" && followup_id(&work,item)? == id {
+                    found = Some(item);
+                    break;
+                }
+            }
+            let item = found.ok_or("Deferred item is no longer available")?;
+            let old = row(&self.project,&tx,"followup_category",id)?;
+            let current = old.as_ref().and_then(|v| v["category"].as_str()).unwrap_or_else(|| deferral_category(item));
+            if payload["previous_category"] != current {
+                return Err("The category changed. Reopen the list to see it.".into());
+            }
+            let label = json!({"id":id,"work_id":key,"category":category});
+            save(&self.project,&tx,"followup_category",id,&label)?;
+            let out = json!({"status":"accepted","work_id":key,"category":category});
+            commit(&tx,body,&out)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok(out);
+        }
         if body["action"]=="development.steer"&&crate::candidate::writes_held(&work){return Err("Use candidate feedback or end validation before changing requirements; the validation checkout is preserved".into())}
         if body["action"] == "development.reply" {
             let stable_question=crate::coordination::enabled(self)&&body["payload"]["coordination_version"]==1&&body["payload"]["question_sha256"]==hash(&work["question"])?;
@@ -907,13 +963,14 @@ impl Session {
             if !can_defer_followup(&work) || !authority(self, &work)? {
                 return Err("The checked workflow or pending question changed. Reopen the follow-up list.".into());
             }
+            let category = body["payload"].get("category").map(validated_category).transpose()?.unwrap_or(FOLLOWUP_CATEGORIES[0]);
             let requested = strv(&body["payload"], "obligation_sha256")?;
             let obligations = work["obligations"].as_array_mut().ok_or("No open follow-ups")?;
             let item = obligations.iter_mut().find(|item| worker_followup(item)
                 && hash(item).is_ok_and(|digest| digest == requested))
                 .ok_or("This worker follow-up is no longer open")?;
             item["status"] = json!("deferred");
-            item["deferral"] = json!({"source_command":body["command_id"],"obligation_sha256":requested});
+            item["deferral"] = json!({"category":category,"source_command":body["command_id"],"obligation_sha256":requested});
             let record = json!({"name":item["name"],"owner":item["owner"],"deferral":item["deferral"],
                 "work_id":key,"scope_base":work["scope_base"],"question":work["question"]});
             work["question"] = Value::Null;
@@ -4086,13 +4143,18 @@ mod tests {
             "work_id":key,"revision":work["revision"],"obligation_sha256":hash(&item).unwrap()}});
         let snapshot = session.development_snapshot().unwrap();
         assert_eq!(snapshot["workflows"][0]["deferrable_followups"], json!([{
-            "name":item["name"],"obligation_sha256":command["payload"]["obligation_sha256"]}]));
+            "name":item["name"],"owner":item["owner"],"obligation_sha256":command["payload"]["obligation_sha256"]}]));
         let mut invalid = command.clone();
         invalid["payload"]["obligation_sha256"] = json!(hash(&work["obligations"][1]).unwrap());
         assert!(session.development_command(&invalid).is_err());
         invalid = command.clone();
         invalid["payload"]["revision"] = json!(-1);
         assert!(session.development_command(&invalid).is_err());
+        invalid = command.clone();
+        invalid["payload"]["category"] = json!("unrecognized");
+        assert!(session.development_command(&invalid).is_err());
+        let mut command = command;
+        command["payload"]["category"] = json!("Cleanup");
         let accepted = session.development_command(&command).unwrap();
         assert_eq!(accepted,session.development_command(&command).unwrap());
         let mut after = session.development_record("workflow",&key).unwrap().unwrap();
@@ -4130,6 +4192,35 @@ mod tests {
         assert_eq!(after["obligations"][1]["status"], "resolved", "{}", after["attention"]);
         service.tick_development_work(&mut after).unwrap();
         assert_eq!(after["status"], "delivered", "{}",after["attention"]);
+        let saved = session.development_snapshot().unwrap();
+        let deferred = &saved["workflows"][0]["deferred_followups"][0];
+        assert_eq!(deferred["category"], "Cleanup");
+        let workflow = session.development_record("workflow",&key).unwrap();
+        let label = json!({"command_id":"label-one","action":"development.categorize_followup","payload":{
+            "work_id":key,"id":deferred["id"],"previous_category":"Cleanup","category":"Publication"}});
+        let accepted = session.development_command(&label).unwrap();
+        assert_eq!(accepted,session.development_command(&label).unwrap());
+        let mut stale = label;
+        stale["command_id"] = json!("label-two");
+        assert!(session.development_command(&stale).is_err());
+        assert_eq!(session.development_record("workflow",&key).unwrap(),workflow);
+        assert_eq!(session.development_snapshot().unwrap()["workflows"][0]["deferred_followups"][0]["category"],"Publication");
+
+    }
+    #[test]
+    fn deferred_items_remain_browsable_after_delivery_including_legacy_records() {
+        let mut work = json!({"work_id":"previous","status":"delivered","obligations":[
+            {"name":"Retire scratch","owner":"audit","status":"deferred","deferral":{"category":"Cleanup"}},
+            {"name":"Observe desktop","owner":"qa","status":"deferred"},
+            {"name":"Other open work","status":"open"}]});
+        let shown = development_display_record("workflow",&work).unwrap();
+        assert_eq!(shown["deferred_followups"][0]["name"],"Retire scratch");
+        assert_eq!(shown["deferred_followups"][0]["owner"],"audit");
+        assert_eq!(shown["deferred_followups"][0]["category"],"Cleanup");
+        assert_eq!(shown["deferred_followups"][1]["category"],"Uncategorized");
+        assert_eq!(shown["deferred_followups"].as_array().unwrap().len(),2);
+        work["status"] = json!("running");
+        assert_eq!(development_display_record("workflow",&work).unwrap()["deferred_followups"],shown["deferred_followups"]);
     }
     #[test]
     fn development_snapshot_omits_bulk_evidence_without_changing_saved_records() {

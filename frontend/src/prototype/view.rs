@@ -78,7 +78,7 @@ struct Command {
     shortcut: &'static str,
 }
 const COMMANDS: &[Command] = &[
-    Command {name:"defer",description:"Defer a worker follow-up at closeout",shortcut:""},
+    Command {name:"defer",description:"Defer worker items or revisit saved follow-ups",shortcut:""},
     Command {name:"deliverable",description:"Manage a finished local delivery",shortcut:""},
     Command {name:"mode",description:"Choose Simple or Advanced view",shortcut:""},
     Command { name:"resume",description:"Resume this paused session",shortcut:"" },
@@ -1638,7 +1638,7 @@ impl App {
         }
     }
     fn enabled_reason(&self, name: &str) -> Option<&'static str> {
-        if name=="defer" {return self.deferrable_items().is_none().then_some("No worker follow-ups awaiting closeout for this topic");}
+        if name=="defer" {return (self.deferrable_items().is_none() && !self.has_saved_followups()).then_some("No eligible closeout items or saved follow-ups");}
         if name=="deliverable" {return self.delivery_unavailable();}
         if name=="roles" {return (self.development_view()["providers"]["schema_version"] != 1).then_some("Open a project with team profiles")}
         if name=="mode"{return (!self.continuous_mode()).then_some("Available in project conversation")}
@@ -4211,7 +4211,7 @@ impl App {
             let edit_rect=Rect::new(content.x,content.y+hint_h,content.width,content.height.saturating_sub(hint_h));
             self.scope_editor.area.set_style(base);self.scope_editor.area.set_cursor_style(if self.modal_action==1{base.add_modifier(Modifier::REVERSED)}else{base});frame.render_widget(&self.scope_editor.area,edit_rect);
         }else{frame.render_widget(paragraph.scroll((self.modal_scroll, 0)), content);}
-        let actions = if self.modal==Modal::Followups {"Type to filter · ↑/↓ or Tab select · PgUp/PgDn read · Enter defer · Esc back".into()} else if self.modal==Modal::Deliverable {self.delivery_controls().into()} else if guided {self.plan_controls()} else if self.modal == Modal::Actions {
+        let actions = if self.modal==Modal::Followups {self.followup_controls().into()} else if self.modal==Modal::Deliverable {self.delivery_controls().into()} else if guided {self.plan_controls()} else if self.modal == Modal::Actions {
             self.inbox_controls().into()
         } else if self.modal == Modal::InboxReply {
             if self.inbox_selection.as_ref().is_some_and(|k|self.inbox_reply_pending.values().any(|slot|*slot==Self::inbox_reply_slot(&k.1))) { "Sending reply… · Esc back" }
@@ -6677,6 +6677,44 @@ mod tests {
         app.input(key(KeyCode::Enter));
         let Some(LiveIntent::Dialogue(body))=app.take_intent() else {panic!("No deferral command")};
         assert_eq!(body,json!({"action":"development.defer_followup","payload":{"work_id":"t-scope","revision":3,"obligation_sha256":"two"}}));
+    }
+    #[test]
+    fn browse_deferred_from_another_topic_and_draft_followup_after_delivery() {
+        let mut app=continuous_app();
+        let live=app.live.as_mut().unwrap();
+        live.tasks.push(json!({"task_id":"earlier","title":"Prepare release"}));
+        live.conversation.as_mut().unwrap()["development"]=json!({"workflows":[{
+            "work_id":"earlier","status":"delivered","deferred_followups":[
+                {"id":"pick","name":"Remove audit files","category":"Cleanup","owner":"earlier-audit"}]}],
+            "units":[{"unit_id":"earlier-audit","title":"Audit public history"}]});
+        app.command("defer");
+        assert_eq!(app.modal, Modal::Followups);
+        let mut terminal = Terminal::new(TestBackend::new(100,32)).unwrap();
+        terminal.draw(|f| app.render(f,Duration::ZERO)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+        for term in ["Worker follow-ups","Deferred (1)","Remove audit files","Enter draft"] {
+            assert!(screen.contains(term),"missing rendered {term}");
+        }
+        for term in ["Cleanup","Prepare release","Audit public history","Remove audit files"] {
+            assert!(app.modal_body().1.contains(term), "missing {term}");
+        }
+        app.input(Event::Key(KeyEvent::new(KeyCode::Char('g'),KeyModifiers::CONTROL)));
+        app.input(key(KeyCode::Down));
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(body)) = app.take_intent() else {panic!("Missing category change")};
+        assert_eq!(body["action"],"development.categorize_followup");
+        assert_eq!(body["payload"],json!({"id":"pick","work_id":"earlier","previous_category":"Cleanup","category":"Verification"}));
+        app.command("defer");
+        let origin = app.conversation_subject.clone();
+        app.input(key(KeyCode::Enter));
+        assert_ne!(app.conversation_subject, origin);
+        assert_eq!(app.journal.target,Target::NewTask);
+        assert!(app.composer.text().contains("Remove audit files"));
+        assert!(app.composer.text().contains("Prepare release"));
+        assert!(app.take_intent().is_none(),"Opening a draft must not send it");
+        let draft = app.composer.text();
+        app.input(key(KeyCode::Enter));
+        assert_eq!(app.take_intent(),Some(LiveIntent::SubmitTask(draft)));
     }
     #[test]
     fn ordinary_deliverable_reviews_the_branch_and_message_before_merge() {

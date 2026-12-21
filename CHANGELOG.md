@@ -4,7 +4,7 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
-- At checked closeout, use `/defer` to record a worker follow-up for later and resume the coordinator.
+- Use `/defer` to set aside worker follow-ups at closeout, categorize them, and draft a new request from a saved item after delivery.
 
 - Worker submissions and local deliveries flag embedded project and home-directory paths, including in intermediate commits and tracked binaries.
 

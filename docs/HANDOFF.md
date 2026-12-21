@@ -3,20 +3,20 @@
 Start each session by checking the branch. Follow the
 [Git and review boundary](../AGENTS.md#git-and-review-boundary) before editing,
 creating a branch, or performing GitHub operations involving `main`. The
-approved branch `fix/delivery-privacy-and-closeout` contains the four local
-commits through `71c6529`. Local `main` also points to that commit. Moving
-local `main` requires a separate decision.
+approved branch `fix/delivery-privacy-and-closeout` holds the closeout and privacy work. Local `main` is at `81f31f6`.
 
 After Sumshade closeout, discuss the contribution workflow: keep local delivery
 available and let a reviewed deliverable become a subject-named PR branch based
 on its intended upstream target. Branch naming, publication and merge behavior
 are design questions for that discussion.
 
-Checked closeout now supports `/defer` for individual worker follow-ups. In
-an isolated workflow, a saved user selection resumed the coordinator, preserved
-the check receipt, and reached local delivery with the item still deferred.
-The Sumshade workflow was inspected read-only. After updating, the operator can
-select the audit mirror item in the TUI. See [closeout follow-ups](ordinary-project-workflow.md#deferring-a-worker-follow-up).
+The TUI now retrieves saved worker follow-ups across the project after
+delivery. The picker shows the originating request and task and supports
+categories, including labeling older deferrals. Enter on a saved item opens
+an editable new request. Isolated service and TUI tests exercised deferral,
+delivery, categorization, and drafting. The next operator check is to open
+`/defer` in Sumshade after updating. See
+[closeout follow-ups](ordinary-project-workflow.md#deferring-a-worker-follow-up).
 
 After v0.2.0, worker submissions and working-branch delivery scan incoming Git
 blobs, including intermediate commits and tracked binaries, for project/home

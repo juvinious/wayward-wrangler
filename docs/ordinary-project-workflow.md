@@ -154,12 +154,25 @@ To discuss another way to verify the work, use `/reply` on the request.
 
 ### Deferring a worker follow-up
 
-When combined checks have passed and the coordinator asks about unfinished
-worker follow-up work, open `/defer`. Type part of the item description to
-filter, use the arrows to select, and press Enter to move that item to a later
-request. The coordinator resumes with the existing checks. Request history
-records who deferred the item. You can start a new request for it when ready.
-Plan requirements, review findings, and approval gates keep their existing controls.
+Use `/defer` to open two lists. Left and Right switch between them.
+
+- **Closeout** shows open worker follow-ups for the selected request when its
+  combined checks have passed and the coordinator is waiting for an answer.
+  Read the coordinator’s question and the originating task to decide which item
+  belongs in a later request. Press Enter to defer that item and resume closeout.
+  Other open items can still block delivery.
+- **Deferred** shows saved items from across the project, including completed
+  requests. Select an item and press Enter to draft a new request. You can edit
+  it, send it for planning, or leave it as a draft. The original deferral stays
+  in the request history.
+
+Type to filter by request, task, category, or item text. Use Up and Down to read
+the matches. Ctrl-G lets you choose Cleanup, Verification, Publication,
+Enhancement, or Uncategorized. During closeout the category is recorded when
+you defer the item. In Deferred you can change the category of a saved item,
+including an older deferral listed under Uncategorized. All categories have the
+same effect on closeout. Plan requirements, review findings, and approval gates
+have their own controls.
 
 ## Candidate and resource lifecycle
 
