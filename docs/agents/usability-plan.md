@@ -84,7 +84,10 @@ The shared runtime supports addressed messages on these packets. Isolated SDK
 tests exercise live receipt and reopening a conversation. The
 [live comparison](../reports/coordination-trial-2026-12-22.md) measured a simple fix
 and a dependent CSV delivery with two implementation workers, review and QA.
-Next targets are actionable QA validation and unnecessary coordinator waits. See [team communication](../provider-selection.md#how-assignments-coordinate).
+Isolated service and SDK checks now cover correcting QA plans in the same
+assignment, waiting for a delegated result, and handling a result that arrives
+during a wait decision. An authenticated comparison of the new behavior remains
+open. See [team communication](../provider-selection.md#how-assignments-coordinate).
 
 ### Review and QA handoffs
 

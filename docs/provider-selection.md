@@ -145,6 +145,17 @@ missing prerequisite. A worker depending on an implementation receives the
 submitted commit and its summary. Full records remain available to the
 coordinator. The configured limit still governs simultaneous work.
 
+When the next decision depends on an assignment, the coordinator can ask the
+service to call it again when a result arrives. The service continues dispatching
+eligible assignments. A blocked assignment, new directive or message addressed
+to the coordinator can also wake it. The wait survives detaching and reopening.
+
+QA submits a short criterion and command for each check. If a criterion exceeds
+512 UTF-8 bytes, the tester can shorten it during the same assignment. For a
+tracked shell script, use the command directly, such as `sh scripts/check.sh`.
+The runner sets `PYTHONDONTWRITEBYTECODE=1`. Wrapping a command in `env`
+requires an exact approved recipe.
+
 Workers, reviewers and testers can send short questions, answers and findings
 to named assignments in the same approved request. For example, a worker can
 ask which CSV columns to emit, and a tester can ask a reviewer which empty

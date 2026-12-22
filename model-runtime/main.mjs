@@ -136,14 +136,22 @@ async function run(input) {
       throw Error(`Provider ${p.provider} credentials could not be loaded or refreshed; open /login in Waywr to sign in again`);
     }
     if(!authenticated){failure={category:"authentication"};throw Error(`Provider ${p.provider} needs credentials; open /login in Waywr, use waywr models login, or configure its SDK environment variable`);}
+    const finish=async(_id,value)=>{
+      if(submitted!==undefined)throw Error('Result already submitted');
+      submitted=value;
+      return {content:[{type:'text',text:'Result recorded for application validation'}],details:{},terminate:true};
+    };
     const submit={name:'submit_result',label:'Submit result',description:'Finish this assigned operation with the exact required structured result.',parameters:input.schema,
-      execute:async(_id,value)=>{if(submitted!==undefined)throw Error('Result already submitted');submitted=value;return {content:[{type:'text',text:'Result recorded for application validation'}],details:{},terminate:true};}};
+      execute:async(id,value)=>{
+        if(p.operation_kind==='development-qa' && input.schema.properties?.checked_commit)validateQaSubmission(p,input.schema,value);
+        return finish(id,value);
+      }};
     const finishTools=[submit];
     let finishInstructions='Finish by calling submit_result; prose alone does not complete this operation.';
     if(input.incomplete_schema){
       finishTools.push({...submit,name:'report_incomplete',label:'Report incomplete assignment',
         description:'Report PARTIAL with saved work, UNABLE with the blocker, or DEFERRED with a specific wake condition.',
-        parameters:input.incomplete_schema});
+        parameters:input.incomplete_schema,execute:finish});
       finishInstructions+=' Use report_incomplete if you cannot finish. A completed review with findings or a QA plan for a failing check is a normal submit_result.';
     }
     const worker=p.operation_kind==='development-worker';
@@ -190,6 +198,33 @@ async function run(input) {
       category:sent?'provider':'configuration',response_complete:responseComplete,reason,...failure,runtime});process.exitCode=3;
   } finally {team?.close();process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}
 }
+// Give the tester a chance to correct a plan before the terminal tool closes its turn.
+function validateQaSubmission(packet, schema, plan) {
+  const fields=schema.properties, checkFields=fields.checks.items.properties;
+  function checkBytes(value, field, limit) {
+    const size=Buffer.byteLength(value);
+    if(size>limit)throw Error(`${field} is ${size} UTF-8 bytes; limit ${limit}. Shorten it and resubmit.`);
+  }
+  if(plan.checked_commit!==packet.checked_commit)throw Error('Use the assigned checked_commit and resubmit.');
+  if(!plan.checks.length && !plan.needs.trim())throw Error('Provide a check or describe its missing prerequisite in needs.');
+  checkBytes(plan.needs,'needs',fields.needs.maxLength);
+  for(const [index,check] of plan.checks.entries()){
+    const field=`checks[${index}]`;
+    if(!check.criterion.trim())throw Error(`${field}.criterion needs an observable criterion.`);
+    checkBytes(check.criterion,field+'.criterion',checkFields.criterion.maxLength);
+    if(!check.argv[0]?.trim())throw Error(`${field}.argv needs a program.`);
+    for(const [n,arg] of check.argv.entries()){
+      checkBytes(arg,`${field}.argv[${n}]`,checkFields.argv.items.maxLength);
+      if(arg.includes('\0'))throw Error(`${field}.argv[${n}] contains a NUL.`);
+    }
+    if(check.argv[0]==='env'){
+      const recipes=packet.policy?.project_workflow?.command_recipes??[];
+      if(!recipes.some(r=>['build','check','security','inspect'].includes(r.kind)&&JSON.stringify(r.argv)===JSON.stringify(check.argv)))
+        throw Error(`${field}.argv uses an unapproved env wrapper. Call the tracked script directly or select an exact approved recipe.`);
+    }
+  }
+}
+
 async function login(provider,type='oauth') {
   let muted=false;
   const output=new Writable({write(chunk,_encoding,done){if(!muted)process.stderr.write(chunk);done();}});output.isTTY=process.stderr.isTTY;

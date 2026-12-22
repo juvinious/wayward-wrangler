@@ -4,6 +4,9 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- QA can correct an oversized criterion or unapproved `env` wrapper in the same assignment.
+- The coordinator can delegate and wait for results in one turn. A result that arrives during a wait wakes coordination without a rejection.
+
 - The coordinator sees whether a stopped worker’s local receipt was verified before choosing how to recover partial work.
 
 - Workers, reviewers and QA can exchange addressed messages. Named dependencies share submitted summaries, open review findings and QA check results for the relevant commits.

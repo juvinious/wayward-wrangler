@@ -14,8 +14,12 @@ delivered both temporary projects. The simple fix used one implementation
 worker. The CSV task added a second worker after QA requested a runnable
 harness. Combined checks passed. Two separate QA attempts failed, including
 one over the criterion byte limit. Four coordinator waits consumed 104,103
-input tokens. Next engineering targets are QA validation feedback and
-avoiding coordinator calls that can only wait. Savings remain unmeasured.
+input tokens. The coordinator can now delegate and request a wake on new input or
+settlement in one turn. Late waits no longer cause a rejection. QA gives
+field-specific feedback and lets the tester correct its plan in the same
+assignment. Isolated service and SDK tests cover the two trial failures.
+Next is operator review. Live token savings and provider behavior with the
+new scheduling choice remain unmeasured.
 See [team coordination](provider-selection.md#how-assignments-coordinate).
 
 For partial implementations the coordinator now receives the local settlement
