@@ -81,9 +81,10 @@ off a revision. A simple independent task should complete without any exchange.
 
 The service now freezes an assignment directory and compact dependency results.
 The shared runtime supports addressed messages on these packets. Isolated SDK
-tests exercise live receipt and reopening a conversation. Observing the
-coordinator’s decomposition and context use on a real multi-model request is
-still pending. See [team communication](../provider-selection.md#how-assignments-coordinate).
+tests exercise live receipt and reopening a conversation. The
+[live comparison](../reports/coordination-trial-2026-12-22.md) measured a simple fix
+and a dependent CSV delivery with two implementation workers, review and QA.
+Next targets are actionable QA validation and unnecessary coordinator waits. See [team communication](../provider-selection.md#how-assignments-coordinate).
 
 ### Review and QA handoffs
 
