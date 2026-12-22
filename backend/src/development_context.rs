@@ -479,6 +479,11 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
         packet["applicable_instructions"]=json!(crate::project_knowledge::applicable(&s.project,commit,&paths)?);
     }
     if w["policy"]["project_workflow"].is_object(){packet["ordinary_project_contract"]=json!(1);}
+    if packet["operation_kind"] == "development-coordinator" && w["history_alignment"].is_object() {
+        packet["working_summary"]["delivery_history"] = json!({"joined":w["history_alignment"]["joined"],
+            "state":w["history_alignment"]["state"],"previous_question":w["history_alignment"]["previous_question"]["prompt"],
+            "guidance":"Waywr joined the approved equivalent starting histories on the integration branch. Reassess any unanswered question against the fresh checks. Preserve open requirements; no human answer or waiver was recorded."});
+    }
     packet["working_summary"]["integration_checkout"] = crate::development::integration_checkout(s,&w);
     if packet["operation_kind"]=="development-coordinator" { packet["convergence"] = crate::development::convergence(s,&w,&all); }
     if packet["finding_contract"]==1{packet["working_summary"]["unresolved_findings"]=json!(packet["prior_findings"].as_array().into_iter().flatten().filter(|f|f["disposition"]=="blocking").map(|f|f["text"].clone()).collect::<Vec<_>>());}

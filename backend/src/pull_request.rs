@@ -179,12 +179,63 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
                 && r["number"].is_u64()
                 && matches!(r["phase"].as_str(), Some("failed" | "waiting" | "passed"))
         });
+    let listed = if prior.is_none() {
+        query(
+            call,
+            &[
+                "pr", "list", "--repo", &repo, "--base", base, "--state", "open", "--limit", "100",
+                "--json", PR_FIELDS,
+            ],
+        )
+        .ok()
+    } else {
+        None
+    };
+    // Repairs may start on a PR that the operator opened before using Waywr.
+    // Match the exact starting SHA and both repositories. The preview is the
+    // operator's decision to update that PR; changing the suggested topic opts out.
+    let baseline = work["base_commit"].as_str().unwrap_or(before);
+    let matches: Vec<_> = listed
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|pr| {
+            let Some(name) = pr["headRefName"].as_str() else {
+                return false;
+            };
+            pr["state"] == "OPEN"
+                && pr["headRefOid"] == baseline
+                && pr["number"].is_u64()
+                && (p["match_baseline_pr"] == true || name == topic)
+                && valid_working_branch(name)
+                && !project_workflow::primary_branch(name)
+                && name != base
+                && name != work["delivery"]["target"]
+                && same_pr(
+                    &json!({"head_repository":head_repo,"topic":name,"base":base}),
+                    pr,
+                )
+        })
+        .collect();
+    let existing = match matches.as_slice() {
+        [] => None,
+        [one] => Some(*one),
+        several => Some(*several.iter().find(|pr| pr["headRefName"] == topic).ok_or(
+            "Several open PRs share the delivery baseline. Enter the intended topic branch.",
+        )?),
+    };
+    let topic = existing
+        .and_then(|pr| pr["headRefName"].as_str())
+        .unwrap_or(topic);
     let parent = prior
         .as_ref()
         .and_then(|r| r["head"].as_str())
+        .or_else(|| existing.and_then(|pr| pr["headRefOid"].as_str()))
         .unwrap_or(&base_tip);
+    let before = if existing.is_some() { baseline } else { before };
     let common = git(&s.project, &["merge-base", before, &base_tip])?;
-    let include = p["include_earlier"] == true && prior.is_none();
+    let include = p["include_earlier"] == true && prior.is_none() && existing.is_none();
     let start = if include { common.as_str() } else { before };
     let tree=local_git(&s.project,&["merge-tree","--write-tree",&format!("--merge-base={start}"),parent,checked])
         .map_err(|_|"This delivery conflicts with the destination. Integrate and check the changes on the working branch first.".to_owned())?;
@@ -230,7 +281,7 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
         }
         head = existing.to_owned();
     }
-    let earlier = if common != before && prior.is_none() {
+    let earlier = if common != before && prior.is_none() && existing.is_none() {
         git(
             &s.project,
             &[
@@ -251,18 +302,18 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
         "phase":"preview","topic":topic,"repository":repo,"head_repository":head_repo,"base":base,"base_head":base_tip,
         "remote":remote,"base_remote":upstream,"title":title,"body":body,"head":head,"parent":parent,"local_before":local,
         "diff_from":diff_from,"changes":changes,"earlier":earlier,"include_earlier":include,"previous_work":prior.as_ref().map(|r|&r["work_id"]),
-        "number":prior.as_ref().map(|r|&r["number"])});
+        "baseline_pr":existing.is_some(),"number":prior.as_ref().map(|r|&r["number"]).or_else(||existing.map(|pr|&pr["number"]))});
+    r["match_baseline_pr"] = json!(p["match_baseline_pr"] == true);
+    if prior.is_none()
+        && p["match_baseline_pr"] == true
+        && listed.as_ref().is_none_or(|rows| !rows.is_array())
+    {
+        r["needs_pr_lookup"] = json!(true);
+    }
     r["preview_token"] = p["preview_token"].clone();
     r["preview_id"] = json!(digest(&r)?);
-    if prior.is_none() {
-        let listed = query(
-            call,
-            &[
-                "pr", "list", "--repo", &repo, "--base", base, "--state", "open", "--limit", "100",
-                "--json", PR_FIELDS,
-            ],
-        );
-        if let Ok(rows) = listed {
+    if existing.is_none() {
+        if let Some(rows) = &listed {
             let mut matching = Vec::new();
             for pr in rows.as_array().into_iter().flatten() {
                 let Some(name) = pr["headRefName"].as_str().filter(|v| {
@@ -496,7 +547,7 @@ fn publish(s: &Session, r: &mut Value, call: &Transport) -> Result<(), String> {
         .iter()
         .filter(|pr| same_pr(r, pr))
         .collect();
-    let prior = r["previous_work"].is_string();
+    let prior = r["previous_work"].is_string() || r["baseline_pr"] == true;
     let matches_head =
         |pr: &&Value| pr["headRefOid"] == head && (!prior || pr["number"] == r["number"]);
     if let Some(pr) = prs
@@ -634,6 +685,9 @@ fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, String> {
         return Ok(json!({"status":"accepted","phase":previous["phase"]}));
     }
     if op == "refresh" {
+        if !previous["observed_head"].is_string() {
+            return Err("Publish or update the previewed PR before refreshing its checks".into());
+        }
         refresh(&mut r, call)?;
     } else if op == "preview" {
         if previous["observed_head"].is_string() || previous["phase"] == "publishing" {
@@ -659,7 +713,12 @@ fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, String> {
         if r["phase"] == "publishing" && op == "prepare" {
             return Err("Resume the pending publication.".into());
         }
-        prepare_local(s, &r)?;
+        if op == "publish" && r["needs_pr_lookup"] == true {
+            return Err("GitHub PR lookup was unavailable. Please preview again before publishing.".into());
+        }
+        if op == "prepare" || r["baseline_pr"] != true {
+            prepare_local(s, &r)?;
+        }
         r["phase"] = json!("prepared");
         if op == "publish" {
             if previous["phase"] != "publishing" {
@@ -913,6 +972,7 @@ mod tests {
         let pr = RefCell::new(Value::Null);
         let creates = Cell::new(0);
         let pushes = Cell::new(0);
+        let offline = Cell::new(false);
         let topic = "feat/contribution";
         let local_url = bare.path().to_str().unwrap();
         let call = |prog: &str, args: &[&str]| -> Result<String, String> {
@@ -942,6 +1002,7 @@ mod tests {
             }
             assert!(args.contains(&"team/app"));
             match args[1] {
+                "list" if offline.get() => Err("GitHub unavailable".into()),
                 "list" => Ok(if pr.borrow().is_null() {
                     json!([])
                 } else {
@@ -1056,6 +1117,59 @@ mod tests {
         assert_eq!(pushes.get(), 2);
         assert_eq!(pr.borrow()["headRefOid"], update["head"]);
         assert_eq!(record("repair")["number"], 42);
+        // A repair started on a PR created outside Waywr. Its checked-out topic
+        // may contain operator changes; publishing needs only the exact remote ref.
+        let external = update["head"].as_str().unwrap();
+        git(root, &["switch", topic]).unwrap();
+        fs::write(root.join("local-notes"), "keep").unwrap();
+        let manual_local_head = git(root, &["rev-parse", "HEAD"]).unwrap();
+        let repair = local_git(
+            root,
+            &[
+                "commit-tree",
+                &format!("{checked}^{{tree}}"),
+                "-p",
+                external,
+                "-m",
+                "Another repair",
+            ],
+        )
+        .unwrap();
+        work("external", external, &repair);
+        p["work_id"] = json!("external");
+        p["checked"] = json!(repair);
+        p["operation"] = json!("preview");
+        p["topic"] = json!("feat/suggested-new-name");
+        p["match_baseline_pr"] = json!(true);
+        offline.set(true);
+        submit(&p).unwrap();
+        p["preview_id"] = record("external")["preview_id"].clone();
+        p["operation"] = json!("publish");
+        offline.set(false);
+        assert!(submit(&p).unwrap_err().contains("preview again"));
+        assert_eq!(pushes.get(), 2);
+        p["operation"] = json!("preview");
+        submit(&p).unwrap();
+        let matched = record("external");
+        assert_eq!(
+            matched["number"], 42,
+            "Preview should identify the existing PR at the repair baseline"
+        );
+        assert_eq!(matched["parent"], external);
+        assert_eq!(matched["topic"], topic);
+        p["operation"] = json!("publish");
+        p["preview_id"] = matched["preview_id"].clone();
+        submit(&p).unwrap();
+        assert_eq!(creates.get(), 1);
+        assert_eq!(pr.borrow()["headRefOid"], matched["head"]);
+        assert_eq!(
+            git(root, &["rev-parse", "HEAD"]).unwrap(),
+            manual_local_head
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("local-notes")).unwrap(),
+            "keep"
+        );
         assert_eq!(git(bare.path(), &["rev-parse", "main"]).unwrap(), base);
     }
 }

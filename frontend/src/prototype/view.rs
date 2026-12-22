@@ -621,6 +621,8 @@ impl App {
             "providers.policy_amended"=>("Waywr","Provider policy amended · Scope approval and existing work preserved.".into()),
             "providers.task_override"=>("Waywr",format!("Task profile override saved · {} · Unreserved attempts only.",body["title"].as_str().unwrap_or("task"))),
             "development.candidate_ready"=>("Waywr",Self::candidate_text(body)),
+            "development.delivery_alignment_prepared"=>{self.mark();return;},
+            "development.delivery_rechecking"=>("Waywr","Rechecking the repair before working-branch delivery. Both branch histories are preserved.".into()),
             "development.working_preview"=>("Waywr",format!("Ready to test on {} · Checked commit {} is available in a normal checkout. Verification can continue there.",
                 body["checked_preview"]["branch"].as_str().unwrap_or("?"),body["checked_preview"]["commit"].as_str().unwrap_or("?"))),
             "development.working_preview_blocked"=>("Waywr",format!("Working branch preview · {}",body["checked_preview"]["reason"].as_str().unwrap_or("Inspect the working branch."))),

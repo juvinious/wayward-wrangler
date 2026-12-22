@@ -130,6 +130,15 @@ a signed-in GitHub CLI with access to both repositories.
    `/deliverable` for the repair. Review the preview marked **Updates PR**
    and confirm to push to that PR's branch. Review and merge upstream on GitHub.
 
+A repair can also start on the head of a PR opened outside Waywr. If the PR
+baseline and the approved working branch have identical file trees under
+different commits, Waywr can link both histories on its own integration
+branch and rerun the saved checks. A passing check applies to the new commit.
+If the starting files differ, the existing conflict and review rules apply.
+The PR preview recognizes an open PR at the exact repair baseline across the
+configured repositories. Confirm **Updates PR** to push the checked changes.
+Publication can use that remote branch while your local PR checkout has edits.
+
 ## Project knowledge and recipes
 
 The incremental project index records every eligible tracked ordinary blob's identity,

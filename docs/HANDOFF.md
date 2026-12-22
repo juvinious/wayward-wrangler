@@ -10,7 +10,11 @@ request for failed CI. A checked follow-up can update the same PR. The
 isolated acceptance test used real Git branches, a bare remote and simulated
 GitHub responses, including an interrupted create. TUI tests cover explicit
 preview, publication and the repair draft. Hosted publication, real CI status
-and authenticated coordinator repair remain operator verification. The next
+and authenticated coordinator repair remain operator verification. The Sumshade
+trial exposed divergent PR and working-branch histories with identical starting
+trees. The service now joins those histories on its integration branch and
+reruns the saved checks. Reopened blocked work and publication to an existing
+PR with a dirty local checkout were exercised in isolated fixtures. The next
 step is branch review. See [draft pull requests](ordinary-project-workflow.md#prepare-a-draft-pull-request).
 
 The TUI now retrieves saved worker follow-ups across the project after

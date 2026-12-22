@@ -59,6 +59,14 @@ extending routing. See [delegated verification](task-profile-routing.md#delegate
 
 ## Workflow recovery checkpoint
 
+For recurring delivery failures, the service should verify the cause, apply
+a scoped repair when it can prove the result, and report the outcome to the
+coordinator. For unfamiliar failures, a proposed troubleshooting assignment
+would let the coordinator delegate inspection of the affected task's Git
+state, check results and receipts. It would return a diagnosis and a suggested
+service operation. Ask the user when the alternatives would change their work
+or require additional authority. A separate troubleshooting role is still a proposal.
+
 The operator confirmed the live task recovered and completed after its request
 log exceeded the old reader limit. Waywr rebuilds model-facing history from
 committed events and collapses repeated attention notices. History, Git output,

@@ -592,6 +592,8 @@ impl Session {
         }
         let public = if kind == "pull_request" {
             json!({"work_id":value["work_id"],"topic":value["topic"],"number":value["number"],"phase":value["phase"],"head":value["head"],"url":value["url"]})
+        } else if matches!(event_kind, "development.delivery_alignment_prepared" | "development.delivery_rechecking") {
+            json!({"work_id":value["work_id"],"head":value["head"],"branch":value["main_branch"],"joined":value["history_alignment"]["joined"]})
         } else if matches!(event_kind, "development.working_preview" | "development.working_preview_blocked") {
             json!({"work_id":value["work_id"],"checked_preview":value["checked_preview"]})
         } else if event_kind == "development.attention" {
@@ -1772,7 +1774,7 @@ impl Service {
             return Ok(false);
         };
         let previous = &w["checked_preview"];
-        if previous["check_operation"] == op && previous["branch"] == branch && previous["commit"] == commit
+        if w["history_alignment"]["state"] != "prepared" && previous["check_operation"] == op && previous["branch"] == branch && previous["commit"] == commit
             && (previous["reason"].is_null() || !self.preview_retry_due(&key, op)?)
         {
             return Ok(false);
@@ -1818,10 +1820,22 @@ impl Service {
             || checks["receipt"]["status"] != "completed"
             || operation::receipt(&dir).map_err(|e| e.detail)?.as_ref() != Some(&checks["receipt"])
             || read(&operation::result_path(&dir).map_err(|e| e.detail)?)? != checks["result"]
-            || crate::project_workflow::ref_head(&s.project, strv(w, "integration_branch")?)? != commit
         {
             return Ok(false);
         }
+        let integration_tip = crate::project_workflow::ref_head(&s.project, strv(w, "integration_branch")?)?;
+        if integration_tip != commit && !(w["history_alignment"]["state"] == "prepared"
+            && w["history_alignment"]["joined"] == integration_tip) {
+            return Ok(false);
+        }
+        if expected != commit && git(&s.project, &["merge-base", "--is-ancestor", expected, commit]).is_err()
+            && self.align_equivalent_delivery_base(w, &packet, &integration_tip)? {
+            return Ok(true);
+        }
+        let branch = strv(&w["policy"]["project_workflow"], "target")?;
+        let expected = strv(w, "target_base_commit")?;
+        let commit = strv(w, "head")?;
+        let op = strv(&packet, "operation_id")?;
         let mut preview = json!({"branch":branch,"commit":commit,"check_operation":op});
         let event = match crate::project_workflow::advance_target(&s.project, branch, expected, commit) {
             Ok(tip) if tip == commit => {
@@ -1839,6 +1853,121 @@ impl Service {
             s.development_save("workflow", &key, w, event)?;
         }
         Ok(false)
+    }
+    /// Called under the supervision and Git fences after validating the check receipt.
+    /// Link both approved histories without modifying files, then check the new commit.
+    fn align_equivalent_delivery_base(
+        &self,
+        work: &mut Value,
+        packet: &Value,
+        integration_tip: &str,
+    ) -> Result<bool, String> {
+        let s = &self.session;
+        let policy = &work["policy"]["project_workflow"];
+        let target = strv(work, "target_base_commit")?;
+        let base = strv(work, "base_commit")?;
+        let checked = strv(work, "head")?;
+        let key = strv(work, "work_id")?;
+        let Some(namespace) = work["branch_namespace"].as_str() else {
+            return Ok(false);
+        };
+        let integration = strv(work, "integration_branch")?;
+        let tree = Path::new(strv(work, "integration_worktree")?);
+        // A typed prerequisite, approval or human validation belongs to the operator.
+        if !work["question"]["kind"].is_null()
+            || (work["status"] == "attention"
+                && (work["recovery"]["cause"] != "product_decision"
+                    || work["checked_preview"]["commit"] != checked
+                    || !work["checked_preview"]["reason"].is_string()))
+            || !valid_namespace(namespace, key)
+            || integration != format!("{namespace}/integration")
+            || tree != worktree_path(s, key, "integration")?
+            || policy["target_commit"] != target
+            || policy["baseline_commit"] != base
+            || crate::project_workflow::ref_head(&s.project, strv(policy, "target")?)? != target
+            || git(tree, &["symbolic-ref", "--short", "HEAD"])? != integration
+            || git(tree, &["merge-base", base, target]).is_err()
+            || git(tree, &["merge-base", "--is-ancestor", base, checked]).is_err()
+            || git(tree, &["rev-parse", &format!("{base}^{{tree}}")])?
+                != git(tree, &["rev-parse", &format!("{target}^{{tree}}")])?
+            || clean(tree).is_err()
+        {
+            return Ok(false);
+        }
+        let contents = git(tree, &["rev-parse", &format!("{checked}^{{tree}}")])?;
+        let intent = &work["history_alignment"];
+        if intent["state"] != "prepared" {
+            if integration_tip != checked {
+                return Ok(false);
+            }
+            let joined = crate::deliverable::local_git(
+                tree,
+                &[
+                    "commit-tree",
+                    &contents,
+                    "-p",
+                    checked,
+                    "-p",
+                    target,
+                    "-m",
+                    "Join equivalent working and PR histories before rechecking delivery",
+                ],
+            )?;
+            let mut saved = work.clone();
+            saved["history_alignment"] = json!({"state":"prepared","original":checked,"target":target,"joined":joined,
+                "scope_base":work["scope_base"],"generation":work["requirement_generation"],"check_operation":packet["operation_id"],
+                "previous_question":work["question"]});
+            s.development_save(
+                "workflow",
+                key,
+                &saved,
+                "development.delivery_alignment_prepared",
+            )?;
+            *work = saved;
+            return Ok(true);
+        }
+        let joined = strv(intent, "joined")?;
+        if intent["original"] != checked
+            || intent["target"] != target
+            || intent["check_operation"] != packet["operation_id"]
+            || intent["scope_base"] != work["scope_base"]
+            || intent["generation"] != work["requirement_generation"]
+            || git(tree, &["show", "-s", "--format=%P", joined])? != format!("{checked} {target}")
+            || git(tree, &["rev-parse", &format!("{joined}^{{tree}}")])? != contents
+        {
+            return Err("Delivery history changed while preparing the checked repair".into());
+        }
+        if integration_tip == checked {
+            crate::deliverable::local_git(
+                tree,
+                &[
+                    "update-ref",
+                    &format!("refs/heads/{integration}"),
+                    joined,
+                    checked,
+                ],
+            )?;
+        } else if integration_tip != joined {
+            return Err("Integration moved while reconciling delivery history".into());
+        }
+        let mut saved = work.clone();
+        saved["head"] = json!(joined);
+        saved["history_alignment"]["state"] = json!("rechecking");
+        saved["checks"] = Value::Null;
+        saved["candidate"] = Value::Null;
+        saved["question"] = Value::Null;
+        saved["attention"] = Value::Null;
+        saved["status"] = json!("running");
+        saved["last_context_sha256"] = Value::Null;
+        prepare_development_checks(
+            s,
+            &mut saved,
+            serde_json::from_value(packet["checks"].clone()).map_err(|e| e.to_string())?,
+        )?;
+        bump(&mut saved);
+        s.development_save("workflow", key, &saved, "development.delivery_rechecking")?;
+        *work = saved;
+        Ok(true)
     }
     /// Legacy integration refs stay checked out and all old refs/worktrees remain
     /// intact. Publish a readable local result alias using a saved CAS intent.
@@ -2869,6 +2998,9 @@ hash(&json!([
             let generated = result_path.with_file_name("generated-after.json");
             w["checks"] = json!({"commit":pending["checked_commit"],"result":result,"evidence":crate::project_layout::references::stored(&s.project,&dir),"receipt":done,"generated_resources":if generated.exists(){json!({"path":crate::project_layout::references::stored(&s.project,&generated),"sha256":execution::hash_file(&generated)?})}else{Value::Null}});
             w["generated_resources"]=w["checks"]["generated_resources"].clone();
+            if w["history_alignment"]["state"] == "rechecking" && w["history_alignment"]["joined"] == w["checks"]["commit"] {
+                w["history_alignment"]["state"] = json!(if result["passed"] == true {"checked"} else {"checks-failed"});
+            }
             if let Some((dependency, command)) = blocked_check(&result, &frozen_packet) {
                 let name = dependency.name;
                 let action = match dependency.kind {
@@ -6006,6 +6138,142 @@ mod convergence_tests {
 
 #[cfg(test)] mod ordinary_candidate_tests {
  use super::*;
+    #[test]
+    fn ordinary_checked_repair_reconciles_equivalent_working_history_after_reopen() {
+        verify_repair_history(true);
+    }
+    #[test]
+    fn ordinary_checked_repair_preserves_distinct_working_branch_content() {
+        verify_repair_history(false);
+    }
+    fn verify_repair_history(equivalent_files: bool) {
+        let (_root, service, mut work) = super::coordinator_recovery_tests::fixture();
+        let s = &service.session;
+        let id = work["work_id"].as_str().unwrap().to_owned();
+        let base = git(&s.project, &["rev-parse", "HEAD"]).unwrap();
+        let files = git(&s.project, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        let other_tree = if equivalent_files {
+            files
+        } else {
+            crate::deliverable::local_git(&s.project, &["mktree"]).unwrap()
+        };
+        let equivalent = crate::deliverable::local_git(
+            &s.project,
+            &[
+                "commit-tree",
+                &other_tree,
+                "-p",
+                &base,
+                "-m",
+                "Other baseline history",
+            ],
+        )
+        .unwrap();
+        let branch = "waywr-work";
+        git(&s.project, &["branch", branch, &equivalent]).unwrap();
+        crate::project_workflow::initialize_with_target(
+            &s.project,
+            branch,
+            "HEAD",
+            "committed",
+            Some("main"),
+        )
+        .unwrap();
+        let settings_file = s.project.join(".waywr/workflow.json");
+        let mut settings = read(&settings_file).unwrap();
+        settings["continue_on_target"] = json!(false);
+        write(&settings_file, &settings, false).unwrap();
+        work["policy"]["project_workflow"] = crate::project_workflow::policy(s).unwrap().unwrap();
+        assert_eq!(work["policy"]["project_workflow"]["baseline_commit"], base);
+        work["target_base_commit"] = json!(equivalent);
+        work["main_branch"] = json!(branch);
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        let checked = super::tests::commit_files(&tree, &[("check.sh", "test -f check.sh")]);
+        work["head"] = json!(checked);
+        prepare_development_checks(s, &mut work, vec![vec!["sh".into(), "check.sh".into()]])
+            .unwrap();
+        s.workflow
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE development_records SET record_json=?1 WHERE kind='workflow' AND id=?2",
+                params![work.to_string(), id],
+            )
+            .unwrap();
+        let pending = work["pending"].clone();
+        qa::tests::settle(&service, &mut work, &pending, None);
+        work["checked_preview"] = json!({"branch":branch,"commit":checked,"check_operation":pending["operation_id"],"reason":"Target requires fast-forward"});
+        work["status"] = json!("attention");
+        work["question"] = json!({"prompt":"How should I integrate the two histories?"});
+        work["recovery"] = json!({"cause":"product_decision","phase":"needs-decision"});
+        s.development_save("workflow", &id, &work, "fixture.waiting")
+            .unwrap();
+        let mut saved = s.development_record("workflow", &id).unwrap().unwrap();
+        // A typed approval remains a human decision even if the tree matches.
+        saved["question"]["kind"] = json!("confirmation");
+        s.development_save("workflow", &id, &saved, "fixture.confirmation")
+            .unwrap();
+        service.tick_development_work(&mut saved).unwrap();
+        assert!(saved["history_alignment"].is_null());
+        assert_eq!(saved["question"]["kind"], "confirmation");
+        // Reopen at the ordinary blocked question, as an upgraded service would.
+        saved["question"].as_object_mut().unwrap().remove("kind");
+        s.development_save("workflow", &id, &saved, "fixture.waiting")
+            .unwrap();
+        fn close(service: Service) -> crate::session_service::Config { service.config }
+        let service = Service::new(close(service)).unwrap();
+        let s = &service.session;
+        write(&s.workflow.state.join("supervision/owner.json"),
+            &json!({"schema_version":1,"generation":service.generation,"project_key":s.key}), false).unwrap();
+        let mut saved = s.development_record("workflow", &id).unwrap().unwrap();
+        for _ in 0..4 {
+            service.tick_development_work(&mut saved).unwrap();
+            saved = s.development_record("workflow", &id).unwrap().unwrap();
+            if saved["pending"]["kind"] == "check" {
+                break;
+            }
+        }
+        if !equivalent_files {
+            assert!(saved["history_alignment"].is_null());
+            assert_eq!(
+                crate::project_workflow::ref_head(&s.project, branch).unwrap(),
+                equivalent
+            );
+            assert_eq!(git(&tree, &["rev-parse", "HEAD"]).unwrap(), checked);
+            assert_eq!(saved["status"], "attention");
+            return;
+        }
+        assert_eq!(
+            saved["pending"]["kind"], "check",
+            "The service should arrange fresh checks without an operator relaying the Git operation"
+        );
+        let joined = git(&tree, &["rev-parse", "HEAD"]).unwrap();
+        assert_ne!(joined, checked);
+        assert_eq!(
+            saved["history_alignment"]["previous_question"]["prompt"],
+            "How should I integrate the two histories?"
+        );
+        assert!(saved["candidate"].is_null());
+        for parent in [&checked, &equivalent] {
+            git(&tree, &["merge-base", "--is-ancestor", parent, &joined]).unwrap();
+        }
+        assert_eq!(
+            git(&tree, &["rev-parse", "HEAD^{tree}"]).unwrap(),
+            git(&tree, &["rev-parse", &format!("{checked}^{{tree}}")]).unwrap()
+        );
+        assert_eq!(
+            crate::project_workflow::ref_head(&s.project, branch).unwrap(),
+            equivalent
+        );
+        let pending = saved["pending"].clone();
+        qa::tests::settle(&service, &mut saved, &pending, None);
+        service.tick_development_work(&mut saved).unwrap();
+        assert_eq!(
+            crate::project_workflow::ref_head(&s.project, branch).unwrap(),
+            joined
+        );
+        assert_eq!(git(&s.project, &["rev-parse", "HEAD"]).unwrap(), base);
+    }
     #[test]
     fn checked_work_reaches_working_branch_before_coordinator_can_ask_for_review() {
         verify_checked_working_branch(false);

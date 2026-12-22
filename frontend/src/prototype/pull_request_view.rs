@@ -86,7 +86,7 @@ impl App {
         });
         let mut fields = serde_json::json!({"topic":topic,"remote":remote,"base_remote":upstream,
             "base":base,"title":title.lines().next().unwrap_or("Delivery"),
-            "body":work["summary"]["text"].as_str().unwrap_or("").chars().take(1600).collect::<String>(),"include_earlier":false});
+            "body":work["summary"]["text"].as_str().unwrap_or("").chars().take(1600).collect::<String>(),"include_earlier":false,"match_baseline_pr":true});
         if let Some(record) = prior {
             for k in ["topic", "remote", "base_remote", "base"] {
                 fields[k] = record[k].clone();
@@ -100,6 +100,7 @@ impl App {
             "title",
             "body",
             "include_earlier",
+            "match_baseline_pr",
         ] {
             if let Some(value) = existing.get(k) {
                 fields[k] = value.clone();
@@ -165,11 +166,14 @@ impl App {
                 },
                 r["changes"].as_str().unwrap_or("")
             ));
-            if r["previous_work"].is_string() {
+            if r["previous_work"].is_string() || r["baseline_pr"] == true {
                 text.push_str(&format!(
                     "\nUpdates PR #{} on its existing branch.",
                     r["number"]
                 ));
+            }
+            if r["needs_pr_lookup"] == true {
+                text.push_str("\nGitHub PR lookup was unavailable. Press P to preview again before publishing.");
             }
             if phase != "publishing" {
                 text.push_str("\n\nN edit topic · T edit title · B edit body");
@@ -232,7 +236,9 @@ impl App {
         let record = self.pr_record(&serde_json::json!(d.work_id));
         match d.pr.phase(record) {
             "failed" => "Enter draft CI repair · R refresh · PgUp/PgDn read · Esc back",
-            "preview" | "prepared" if record["previous_work"].is_string() => {
+            "preview" | "prepared"
+                if record["previous_work"].is_string() || record["baseline_pr"] == true =>
+            {
                 "Enter update existing PR · D diff · P preview · Esc back"
             }
             "preview" => "Enter publish draft · L local only · D diff · P preview · Esc back",
@@ -268,6 +274,9 @@ impl App {
                 Event::Key(k) if k.kind == KeyEventKind::Release => return,
                 Event::Key(k) if k.code == KeyCode::Esc => d.pr.editing = None,
                 Event::Key(k) if k.code == KeyCode::Enter => {
+                    if field == "topic" {
+                        d.pr.fields["match_baseline_pr"] = serde_json::json!(false);
+                    }
                     d.pr.fields[field] = serde_json::json!(self.scope_editor.text());
                     d.pr.edited = true;
                     d.pr.editing = None;
@@ -343,6 +352,9 @@ impl App {
                     KeyCode::Char('t') => "title",
                     _ => "body",
                 };
+                if !phase.is_empty() && r["topic"].is_string() {
+                    d.pr.fields["topic"] = r["topic"].clone();
+                }
                 self.scope_editor = Composer::default();
                 self.scope_editor
                     .insert_paste(d.pr.fields[field].as_str().unwrap_or(""));
