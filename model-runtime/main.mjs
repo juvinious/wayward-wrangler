@@ -14,6 +14,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {Writable} from 'node:stream';
 import {taskTools} from './tools.mjs';
+import {assignmentMessages} from './assignment-messages.mjs';
 import {liveInput} from './live-input.mjs';
 import {loginUI} from './login-ui.mjs';
 import {registerBunOAuthFlows as registerBundledOAuthFlows} from '@earendil-works/pi-ai/bun-oauth';
@@ -112,7 +113,7 @@ async function run(input) {
   let submitted,sent=false,responseComplete=false,usage={input:0,output:0,cacheRead:0,cacheWrite:0,cost:null,context_tokens:null,context_window:null};
   const runtime={provider:p.provider,requested_model:p.model,reported_model:null,
     model_identity:'SDK route; provider canonical identity not independently verified',usage,cost:null};
-  let agent,response,failure,toolStarted=false;
+  let agent,response,failure,team,toolStarted=false;
   const inbox=liveInput(input.directory,input.control_scope,emit);
   const cancel=()=>agent?.abort();process.on('SIGTERM',cancel);process.on('SIGINT',cancel);
   try {
@@ -146,10 +147,16 @@ async function run(input) {
       finishInstructions+=' Use report_incomplete if you cannot finish. A completed review with findings or a QA plan for a failing check is a normal submit_result.';
     }
     const worker=p.operation_kind==='development-worker';
+    team=assignmentMessages(input.directory,p);
+    if(team){
+      finishInstructions+=' The assignment messaging tools are available for brief questions, answers and handoffs within this request. Send only what the recipient needs. The team directory lists statuses at dispatch. Address @coordinator for handoffs to finished assignments. If blocked, tell @coordinator what would unblock you and report the prerequisite so the slot is released. Do not wait or poll. Keep independent review findings and QA observations in your own result.';
+      if(p.role==='coordinator')finishInstructions+=' Use one implementation assignment for a simple change. The worker limit is a ceiling. Split larger work at independent boundaries or explicit handoffs. Give each assignment its relevant files, dependencies and acceptance criteria. Inspect read_assignment_messages when inputs or acceptance criteria differ. Resolve disagreements using the tested revision and keep required review and QA.';
+    }
     agent=new Agent({initialState:{model,thinkingLevel:thinking,systemPrompt:input.instructions+'\n'+finishInstructions,
-      tools:[...(worker?taskTools(p.worktree):[]),...finishTools]},toolExecution:'sequential',identity:{attribution:null},
+      tools:[...(worker?taskTools(p.worktree):[]),...(team?.tools??[]),...finishTools]},toolExecution:'sequential',identity:{attribution:null},
       streamFn:(model,context,base)=>{sent=true;response=undefined;return models.streamSimple(model,context,{...base,...requestOptions,maxRetries:0,onResponse:r=>{response=observedResponse(r);},signal:base.signal});},
-      finishTurn:async turn=>{if(turn.message.stopReason==="length")return {action:"end"}; for(const message of await inbox.claim())agent.steer(message);}});
+      finishTurn:async turn=>{if(turn.message.stopReason==="length")return {action:"end"}; for(const message of await inbox.claim())agent.steer(message);
+        if(submitted===undefined){const incoming=await team?.incoming();if(incoming)agent.steer(incoming);}}});
     agent.subscribe(async e=>{
       if(e.type==='tool_execution_start')toolStarted=true;
       if(e.type==='message_start'&&await inbox.appliedMessage(e.message))submitted=undefined;
@@ -166,7 +173,8 @@ async function run(input) {
       }
     });
     emit({type:'runtime.started',provider:p.provider,model:p.model,thinking_level:thinking});
-    await agent.prompt(JSON.stringify(p));
+    const incoming=await team?.incoming(true);
+    await agent.prompt(incoming ? JSON.stringify(p)+'\n'+incoming.content : JSON.stringify(p));
     const last=agent.state.messages.filter(m=>m.role==='assistant').at(-1);
     failure=(!toolStarted||last?.stopReason==='length')?confirmedFailure(last,response):undefined;
     responseComplete=!!failure||!!last&&!['error','aborted','pending'].includes(last.stopReason);
@@ -180,7 +188,7 @@ async function run(input) {
     const reason=sent?'Model request did not produce a valid result; inspect provider setup or retry as new work':String(error.message).slice(0,500);
     emit({type:'runtime.completed',outcome:'failed',provider:p.provider,model:p.model,request_sent:sent,
       category:sent?'provider':'configuration',response_complete:responseComplete,reason,...failure,runtime});process.exitCode=3;
-  } finally {process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}
+  } finally {team?.close();process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}
 }
 async function login(provider,type='oauth') {
   let muted=false;

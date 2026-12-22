@@ -59,7 +59,7 @@ extending routing. See [delegated verification](task-profile-routing.md#delegate
 
 ## Assignment sizing and communication
 
-Proposed next feature for new projects. The configured worker maximum is a
+The configured worker maximum is a
 ceiling. A small edit should use one implementation assignment. Split a larger
 request where work can proceed independently or has a clear handoff. Give each
 assignment its own acceptance criteria, relevant files and dependency results.
@@ -78,6 +78,12 @@ interface. The reviewer and tester then compare the behavior and agree which
 case to check. Preserve each role's findings and evidence, including any
 disagreement for the coordinator to resolve. Agreement alone does not sign
 off a revision. A simple independent task should complete without any exchange.
+
+The service now freezes an assignment directory and compact dependency results.
+The shared runtime supports addressed messages on these packets. Isolated SDK
+tests exercise live receipt and reopening a conversation. Observing the
+coordinator’s decomposition and context use on a real multi-model request is
+still pending. See [team communication](../provider-selection.md#how-assignments-coordinate).
 
 ## Workflow recovery checkpoint
 

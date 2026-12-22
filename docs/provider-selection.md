@@ -133,6 +133,26 @@ Lowering the project limit lets running assignments finish. New assignments wait
 for a slot. Each request also retains the limit shown when you approved its plan,
 so increasing the project limit applies within that request’s approved ceiling.
 
+### How assignments coordinate
+
+The coordinator chooses how much to delegate. A simple change can use one
+worker. Larger requests can split at independent files, behaviors or explicit
+handoffs. Workers see their assignment and a short summary of named
+dependencies. The configured limit still governs simultaneous work.
+
+Workers, reviewers and testers can send short questions, answers and findings
+to named assignments in the same approved request. For example, a worker can
+ask which CSV columns to emit, and a tester can ask a reviewer which empty
+result to check. An active recipient sees new messages between model turns.
+A later invocation of the same assignment receives recent messages and can
+page back through its exchange. The coordinator can inspect all exchanges in
+the current scope. If an answer is unavailable, an agent can report the
+prerequisite and release its slot for other assignments.
+
+A reviewer still records findings on the submitted revision. QA still reports
+what the service actually ran and observed. A message can flag a disagreement
+for the coordinator, but cannot approve a change or count as a passing check.
+
 ### When an assignment needs sign-in
 
 If a worker, reviewer or tester lacks credentials or receives a confirmed

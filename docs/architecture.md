@@ -22,7 +22,7 @@ setup, candidates, checkout ownership, retention and completion.
 | `provider_selection.rs`, `model_runtime.rs`, `model-runtime/`, `prototype/provider_view.rs` | Schema3 preferences, shared provider/tool runtime, normalized events, handover/fallback and searchable F3 forms |
 | `project_workflow.rs`, `project_knowledge.rs`, `prototype/project_view.rs` | Saved baseline/target/completion preferences, explicit initial source, canonical identity, incremental path/instruction map and scoped recipes |
 | `development.rs`, `candidate.rs`, `project_resources.rs`, `project_publication.rs` | Approved parent, exact governing candidate, checkout handoff, child retirement, serialized local/PR completion |
-| `model-runtime/main.mjs`, `tools.mjs` | SDK provider registry, custom protocol configuration, agent loop, task tools and private authentication store |
+| `model-runtime/main.mjs`, `tools.mjs`, `assignment-messages.mjs` | SDK provider registry, custom protocol configuration, agent loop, task tools and private authentication store |
 | `rust_bundle.rs`, `rust_maintenance.rs`, `scripts/`, `.github/workflows/` | Versioned staged installation, guarded quiescent updates and normalized release packaging |
 | `development_context.rs` | Compact working context, exact read-only evidence grants/pages, continued retrieval and capacity diagnostics |
 | `development_recovery.rs` | Typed derived recovery causes, source proof, authority-bound wake conditions; existing scheduler owns continuation |
@@ -241,6 +241,18 @@ cross-references rather than rewriting old events or replaying misrouted assent.
 Ordinary conversation, including a verified post-delivery recap, uses the same live
 coordinator without requiring a scope action. Unknown optional citations are retained
 as unverified provenance rather than dependencies; typed actions keep strict guards.
+
+### Assignment messages
+
+Development packets carry an addressing directory and a channel bound to the
+project, request, scope base and requirement generation. The shared runtime
+stores short advisory messages in a private SQLite file under that request's
+local state directory. The first send creates it. A tool call's attempt,
+operation and call ID identify its write. The recipient sees recent messages
+at startup and incoming pages at model-turn boundaries. A manual read returns
+an assignment's own sent and received messages, or any exchange for the
+coordinator. Each page holds up to six messages of at most 1 KiB each. Frozen
+assignment packets and authoritative role results stay separate from this store.
 
 ## Contract owners
 

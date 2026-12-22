@@ -2,15 +2,26 @@
 
 Start each session by checking the branch. Follow the
 [Git and review boundary](../AGENTS.md#git-and-review-boundary) before editing,
-creating a branch, or performing GitHub operations involving `main`. PR #28 merged at `56e56ac`. The current branch is `feat/pr-delivery-and-ci`.
+creating a branch, or performing GitHub operations involving `main`. PR #29 merged at `f6f4a21`. Work continues on `feat/agent-coordination`.
+Release preparation is on hold.
+
+Assignments now receive a scoped team directory and summaries of their named
+dependencies. The shared SDK loop supports addressed messages, live delivery
+at turn boundaries, and paged history. The coordinator can inspect exchanges
+and is instructed to size teams to the work. Isolated dispatch tests covered
+mixed roles and revision-specific QA. SDK tests with loopback HTTP exercised
+two worker processes, a later invocation of the same assignment, and reviewer/
+tester disagreement visible to the coordinator. Native provider judgment,
+context savings and sign-off quality still need a live trial. Next is review
+of this branch, then a separately authorized trial using one simple task and
+one task with a real dependency. See [team coordination](provider-selection.md#how-assignments-coordinate).
 
 After PR publication, `/deliverable` shows draft status and how the same-named
 local topic compares to the PR head. The operator can confirm a local
 fast-forward or mark a draft ready for review. The isolated repair trial
 covered stale heads, a dirty checkout, and both confirmations using a bare
 Git remote and simulated GitHub responses. Hosted actions from this card
-remain unverified. The pending feature is
-[assignment sizing and communication](agents/usability-plan.md#assignment-sizing-and-communication).
+remain unverified. See [PR delivery](ordinary-project-workflow.md#repair-an-existing-pull-request).
 
 New ordinary requests keep worker and integration branches in the project’s
 private Git repository. F3 → Project can select an existing GitHub PR as the

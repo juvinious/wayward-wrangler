@@ -60,6 +60,7 @@ pub(super) fn prepare(
     u: &mut Value,
     execution: &Value,
     tree: &Path,
+    assignments: &[Value],
 ) -> Result<(), String> {
     let key = strv(w, "work_id")?;
     let commit = strv(u, "base_commit")?;
@@ -75,6 +76,7 @@ pub(super) fn prepare(
         "tracked_paths":paths,"total_tracked_paths":files.lines().count(),
         "attempt_revision":u["attempt_revision"],"preparation_revision":u["preparation_revision"]
     });
+    team_directory(&mut packet, assignments)?;
     let op = format!("qa-{}-{}", strv(u, "name")?, &hash(&packet)?[..16]);
     packet["operation_id"] = json!(op);
     fit_development_packet(&mut packet)?;
@@ -397,6 +399,8 @@ pub(super) mod tests {
                 read(&op_dir(s, &key, strv(&running, "operation_id").unwrap()).join("packet.json"))
                     .unwrap();
             assert_eq!(packet["operation_kind"], "development-qa");
+            assert_eq!(packet["team"]["actor"], name);
+            assert_eq!(packet["team"]["dependencies"][target]["commit"], base);
             assert_eq!(packet["checked_commit"], base);
             assert_eq!(packet["execution"]["selection"]["profile_id"], "claude");
             assert!(providers::packet_authorized(s, &work, &packet).unwrap());
