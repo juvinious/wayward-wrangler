@@ -6756,6 +6756,34 @@ mod tests {
         assert!(app.delivery_draft.is_none());
     }
     #[test]
+    fn published_pr_handoff_explains_local_lag_and_confirms_actions() {
+        let mut app = continuous_app();
+        let dev = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
+        *dev = json!({"workflows":[{"work_id":"t-scope","status":"delivered","delivery":{
+            "kind":"review-pr","commit":"abc","destination":{"number":7,"repository":"team/app"}}}],
+            "project_setup":{"observed":{"branches":{"main":"old"}}},
+            "pull_requests":[{"work_id":"t-scope","phase":"passed","number":7,"draft":true,
+                "topic":"fix/topic","local_branch":{"head":"old","ahead":0,"behind":1},
+                "preview_id":"digest","observed_head":"new","head":"new"}]});
+        app.command("deliverable");
+        let body = app.modal_body().1;
+        assert!(body.contains("CI passed"), "{body}");
+        assert!(body.contains("Draft"), "{body}");
+        assert!(body.contains("1 behind"), "{body}");
+        for (shortcut, operation) in [('f', "sync"), ('m', "ready")] {
+            app.input(key(KeyCode::Char(shortcut)));
+            assert!(app.take_intent().is_none());
+            app.input(key(KeyCode::Esc));
+            assert!(app.take_intent().is_none());
+            app.input(key(KeyCode::Char(shortcut)));
+            app.input(key(KeyCode::Enter));
+            let Some(LiveIntent::Dialogue(action)) = app.take_intent() else { panic!("missing confirmation"); };
+            assert_eq!(action["payload"]["operation"], operation);
+            assert_eq!(action["payload"]["local_head"], "old");
+            assert_eq!(action["payload"]["observed_head"], "new");
+        }
+    }
+    #[test]
     fn ordinary_finished_delivery_offers_a_draft_pr_and_failed_ci_repair() {
         let mut app = continuous_app();
         let dev = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];

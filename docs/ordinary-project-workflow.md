@@ -123,6 +123,14 @@ Git displays remote-tracking names as `remote/branch`. For example,
 `/deliverable`, check the observed PR head and CI status to see what reached
 GitHub.
 
+After publication, `/deliverable` shows the PR's draft status, CI results,
+and the local topic's commit counts relative to the observed GitHub head.
+When the local topic is only behind, **F** previews a fast-forward. **Enter**
+confirms it. If the checkout has tracked edits or conflicting local files,
+Waywr reports the blocker and preserves them. For an open draft, **M** then
+**Enter** marks the PR ready for review on GitHub. **Esc** cancels either
+confirmation. **R** refreshes the observations.
+
 ## Prepare a draft pull request
 
 After a checked local delivery, open `/deliverable` and choose **Pull request…**.

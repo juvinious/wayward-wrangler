@@ -390,7 +390,7 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
     Ok(r)
 }
 
-const PR_FIELDS: &str = "number,url,state,headRefOid,headRefName,baseRefName,headRepository,headRepositoryOwner,statusCheckRollup";
+const PR_FIELDS: &str = "number,url,state,isDraft,headRefOid,headRefName,baseRefName,headRepository,headRepositoryOwner,statusCheckRollup";
 fn same_pr(r: &Value, pr: &Value) -> bool {
     let repository = format!(
         "{}/{}",
@@ -429,9 +429,47 @@ fn apply_status(r: &mut Value, pr: &Value) -> Result<(), String> {
         Some("OPEN") => "waiting",
         _ => return Err("Unknown GitHub PR state".into()),
     });
+    r["draft"] = pr["isDraft"].clone();
     r["observed_head"] = pr["headRefOid"].clone();
     r["checks"] = json!(checks);
     Ok(())
+}
+
+/// Compare the local topic with the observed PR head without fetching into the checkout.
+fn local_comparison(s: &Session, r: &Value) -> Value {
+    let Some(topic) = r["topic"].as_str().filter(|t| valid_working_branch(t)) else {
+        return Value::Null;
+    };
+    let Ok(local) = project_workflow::ref_head(&s.project, topic) else {
+        return json!({"exists":false});
+    };
+    let Some(hosted) = r["observed_head"].as_str().filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())) else {
+        return Value::Null;
+    };
+    let mut details = json!({"exists":true,"head":local});
+    let mut cmd = Command::new("git");
+    if r["private_git"] == true {
+        let private = crate::work_repository::root(s, r);
+        if private.canonicalize().ok().as_ref() != Some(&private) {
+            return details;
+        }
+        // Git accepts a quoted alternate object path, including embedded colons.
+        if let Some(path) = private.join("objects").to_str() {
+            cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", json!(path).to_string());
+        }
+    }
+    if let Ok(output) = cmd.current_dir(&s.project)
+        .args(["rev-list", "--left-right", "--count", &format!("{local}...{hosted}"), "--"])
+        .output()
+        && output.status.success()
+        && let Ok(counts) = std::str::from_utf8(&output.stdout)
+        && let Some((ahead, behind)) = counts.trim().split_once('\t')
+        && let (Ok(a), Ok(b)) = (ahead.parse::<u64>(), behind.parse::<u64>())
+    {
+        details["ahead"] = json!(a);
+        details["behind"] = json!(b);
+    }
+    details
 }
 
 fn query(call: &Transport, args: &[&str]) -> Result<Value, String> {
@@ -733,6 +771,43 @@ pub(crate) fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, S
             return Err("Publish or update the previewed PR before refreshing its checks".into());
         }
         refresh(&mut r, call)?;
+    } else if matches!(op, "sync" | "ready") {
+        if !p["preview_id"].is_string() || p["preview_id"] != previous["preview_id"]
+            || !previous["observed_head"].is_string() || p["observed_head"] != previous["head"]
+            || previous["observed_head"] != p["observed_head"] {
+            return Err("Review the published PR and its current head first.".into());
+        }
+        refresh(&mut r, call)?;
+        if !matches!(r["phase"].as_str(), Some("waiting" | "failed" | "passed")) {
+            return Err("The PR changed. Refresh before continuing.".into());
+        }
+        let topic = field(&r, "topic")?;
+        if op == "ready" {
+            if r["draft"] == true {
+                call("gh", &["pr", "ready", &r["number"].to_string(), "--repo", field(&r, "repository")?])?;
+                refresh(&mut r, call)?;
+            }
+            if r["draft"] != false {
+                return Err("GitHub has not confirmed the PR is ready. Refresh to check.".into());
+            }
+        } else {
+            let local = local_comparison(s, &r);
+            let tip = field(&r, "head")?;
+            if !valid_working_branch(topic) || project_workflow::primary_branch(topic) || r["base"] == topic {
+                return Err("Choose a PR topic branch for a fast-forward.".into());
+            }
+            if local["head"] != tip {
+                if !p["local_head"].is_string() || p["local_head"] != local["head"]
+                    || local["ahead"] != 0 || local["behind"].as_u64().unwrap_or(0) == 0 {
+                    return Err("Local branch changed or has its own commits. Refresh to compare both tips.".into());
+                }
+                if project_workflow::target_checkout(&s.project, topic)?.is_some_and(|path| path != s.project) {
+                    return Err("This topic is checked out in another worktree. Update it there.".into());
+                }
+                crate::work_repository::transfer(&crate::work_repository::root(s, &r), &s.project, tip)?;
+                project_workflow::advance_target(&s.project, topic, field(&local, "head")?, tip)?;
+            }
+        }
     } else if op == "preview" {
         if previous["observed_head"].is_string() || previous["phase"] == "publishing" {
             return Err("This delivery already has a publication. Open its PR status.".into());
@@ -773,6 +848,10 @@ pub(crate) fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, S
             }
             publish(s, &mut r, call)?;
         }
+    }
+    if r["observed_head"].is_string() {
+        r["local_branch"] = local_comparison(s, &r);
+        r.as_object_mut().unwrap().remove("refresh_error");
     }
     save(
         s,
@@ -862,7 +941,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
         || work["delivery"]["commit"] != p["checked"]
         || !matches!(
             p["operation"].as_str(),
-            Some("preview" | "prepare" | "publish" | "refresh")
+            Some("preview" | "prepare" | "publish" | "refresh" | "sync" | "ready")
         )
     {
         return Err("Choose a completed delivery and a listed PR action".into());
@@ -943,8 +1022,9 @@ pub fn poll(s: &Session, still_here: &dyn Fn() -> bool) -> Result<(), String> {
             external(&s.project, program, args)
         }) {
             next["refresh_error"] = json!(error);
-        } else if let Some(o) = next.as_object_mut() {
-            o.remove("refresh_error");
+        } else {
+            next["local_branch"] = local_comparison(s, &next);
+            next.as_object_mut().unwrap().remove("refresh_error");
         }
         if still_here() && &next != row {
             let event = if next["phase"] != row["phase"] {

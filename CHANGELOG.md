@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Show draft status and local branch differences after PR publication. Confirm a fast-forward or mark the PR ready from `/deliverable`.
+
 - Keep new worker branches private and send a checked repair directly to a selected pull request from `/deliverable`.
 
 - Worker-reported limitations no longer block delivery or require individual deferrals. Active requests reassess old closeout questions.

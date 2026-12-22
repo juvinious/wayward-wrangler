@@ -4,6 +4,14 @@ Start each session by checking the branch. Follow the
 [Git and review boundary](../AGENTS.md#git-and-review-boundary) before editing,
 creating a branch, or performing GitHub operations involving `main`. PR #28 merged at `56e56ac`. The current branch is `feat/pr-delivery-and-ci`.
 
+After PR publication, `/deliverable` shows draft status and how the same-named
+local topic compares to the PR head. The operator can confirm a local
+fast-forward or mark a draft ready for review. The isolated repair trial
+covered stale heads, a dirty checkout, and both confirmations using a bare
+Git remote and simulated GitHub responses. Hosted actions from this card
+remain unverified. The pending feature is
+[assignment sizing and communication](agents/usability-plan.md#assignment-sizing-and-communication).
+
 New ordinary requests keep worker and integration branches in the project’s
 private Git repository. F3 → Project can select an existing GitHub PR as the
 destination. After checks, `/deliverable` previews and confirms an update to

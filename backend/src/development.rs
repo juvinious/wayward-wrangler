@@ -5275,6 +5275,7 @@ exit 1
         );
         verify_checkout();
         let hosted_head_changed = std::cell::Cell::new(false);
+        let draft = std::cell::Cell::new(true);
         let call = |program: &str, args: &[&str]| -> Result<String, String> {
             if program == "git" {
                 // Route only the synthetic GitHub remote to the fixture's bare repository.
@@ -5287,9 +5288,10 @@ exit 1
             }
             assert_eq!(program, "gh");
             let pr = json!({"number":7,"baseRefName":"main","headRefName":"fix/topic","headRepositoryOwner":{"login":"team"},
-                "headRepository":{"name":"app"},"state":"OPEN","headRefOid":if hosted_head_changed.get() { "0".repeat(40) } else { git(bare.path(),&["rev-parse","fix/topic"])? },"statusCheckRollup":[]});
+                "headRepository":{"name":"app"},"state":"OPEN","isDraft":draft.get(),"headRefOid":if hosted_head_changed.get() { "0".repeat(40) } else { git(bare.path(),&["rev-parse","fix/topic"])? },"statusCheckRollup":[]});
             match args[1] {
                 "view" => Ok(pr.to_string()),
+                "ready" => { draft.set(false); Ok(String::new()) },
                 "list" => Ok(json!([pr]).to_string()),
                 _ => panic!("Unexpected hosted write {args:?}"),
             }
@@ -5327,6 +5329,27 @@ exit 1
         );
         assert_eq!(git(bare.path(), &["rev-parse", "main"]).unwrap(), original);
         verify_checkout();
+        assert_eq!(observed["draft"], true, "surface GitHub draft state after publication");
+        assert_eq!(observed["local_branch"]["behind"], 1);
+        assert_eq!(observed["local_branch"]["ahead"], 0);
+        payload["local_head"] = json!(original);
+        payload["observed_head"] = preview["head"].clone();
+        payload["operation"] = json!("sync");
+        assert!(crate::pull_request::apply(s, &payload, &call).is_err());
+        verify_checkout();
+        payload["operation"] = json!("ready");
+        crate::pull_request::apply(s, &payload, &call).unwrap();
+        assert!(!draft.get());
+        verify_checkout();
+        git(&s.project, &["restore","--source=HEAD","--staged","--worktree","tracked"]).unwrap();
+        payload["operation"] = json!("sync");
+        hosted_head_changed.set(true);
+        assert!(crate::pull_request::apply(s, &payload, &call).is_err());
+        assert_eq!(git(&s.project,&["rev-parse","HEAD"]).unwrap(), original);
+        hosted_head_changed.set(false);
+        crate::pull_request::apply(s, &payload, &call).unwrap();
+        assert_eq!(git(&s.project,&["rev-parse","HEAD"]).unwrap(), preview["head"]);
+        assert_eq!(git(&s.project,&["rev-parse","main"]).unwrap(), original);
     }
     pub(super) fn commit_files(tree: &Path, files: &[(&str, &str)]) -> String {
         for (p, t) in files {

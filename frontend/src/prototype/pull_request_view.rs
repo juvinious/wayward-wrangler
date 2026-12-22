@@ -3,6 +3,7 @@ struct PrForm {
     editing: Option<&'static str>,
     edited: bool,
     pending_preview: Option<String>,
+    handoff_confirmation: Option<Value>,
     diff: Option<Value>,
 }
 
@@ -20,6 +21,16 @@ impl PrForm {
         }
     }
 }
+fn published_open_pr(r: &Value) -> bool {
+    matches!(r["phase"].as_str(), Some("passed" | "failed" | "waiting"))
+        && r["head"].is_string() && r["observed_head"] == r["head"]
+}
+
+fn local_fast_forward_available(r: &Value) -> bool {
+    published_open_pr(r) && r["local_branch"]["ahead"] == 0
+        && r["local_branch"]["behind"].as_u64().is_some_and(|behind| behind > 0)
+}
+
 impl App {
     fn pr_record(&self, id: &Value) -> &Value {
         self.development_view()["pull_requests"]
@@ -117,12 +128,23 @@ impl App {
             editing: None,
             edited: false,
             pending_preview: None,
+            handoff_confirmation: None,
             diff: None,
         }
     }
 
     fn pr_body(&self, d: &DeliveryDraft) -> (String, String) {
         let r = self.pr_record(&serde_json::json!(d.work_id));
+        if let Some(action) = &d.pr.handoff_confirmation {
+            let topic = r["topic"].as_str().unwrap_or("");
+            let number = r["number"].as_u64().unwrap_or(0);
+            let head = action["observed_head"].as_str().unwrap_or("");
+            return if action["operation"] == "sync" {
+                ("Fast-forward local branch".into(), format!("Update local {topic} to PR #{number} at {head}?"))
+            } else {
+                ("Mark PR ready for review".into(), format!("Mark PR #{number} ready for review on GitHub?\nReviewed head {head}"))
+            };
+        }
         let f = if !d.pr.phase(r).is_empty() {
             r
         } else {
@@ -194,13 +216,39 @@ impl App {
             text.push_str(&format!(
                 "\n\nPR #{} · {}\n{}\nHead: {}",
                 r["number"],
-                phase,
+                match phase {
+                    "waiting" => "Awaiting CI results",
+                    "passed" => "CI passed",
+                    "failed" => "CI failed",
+                    "head-changed" => "PR head changed",
+                    other => other,
+                },
                 r["url"].as_str().unwrap_or(""),
                 r["observed_head"]
                     .as_str()
                     .or(r["head"].as_str())
                     .unwrap_or("")
             ));
+            if !matches!(phase, "merged" | "closed") {
+                match r["draft"].as_bool() {
+                    Some(true) => text.push_str("\nDraft · mark ready before merging"),
+                    Some(false) => text.push_str("\nReady for review"),
+                    None => text.push_str("\nDraft status unknown · R refresh"),
+                }
+            }
+            let local = &r["local_branch"];
+            match (local["ahead"].as_u64(), local["behind"].as_u64()) {
+                (Some(0), Some(0)) => text.push_str("\nLocal topic matches the PR head"),
+                (Some(a), Some(b)) => text.push_str(&format!("\nLocal topic: {a} ahead, {b} behind the PR head")),
+                _ if local["exists"] == false => text.push_str("\nNo local branch with this topic name"),
+                _ => text.push_str("\nLocal topic comparison unavailable"),
+            }
+            if local_fast_forward_available(r) {
+                text.push_str("\nF  Fast-forward local branch…");
+            }
+            if published_open_pr(r) && r["draft"] == true {
+                text.push_str("\nM  Mark PR ready for review…");
+            }
             for c in r["checks"].as_array().into_iter().flatten() {
                 text.push_str(&format!(
                     "\n{} · {}",
@@ -231,6 +279,9 @@ impl App {
         let Some(d) = &self.delivery_draft else {
             return "Esc back";
         };
+        if d.pr.handoff_confirmation.is_some() {
+            return "Enter confirm · Esc cancel";
+        }
         if d.pr.diff.is_some() {
             return "PgUp/PgDn scroll · ←/→ previous/next section · Esc PR";
         }
@@ -294,6 +345,18 @@ impl App {
         }
         let Event::Key(k) = event else { return };
         if k.kind != KeyEventKind::Press {
+            return;
+        }
+        if let Some(action) = &d.pr.handoff_confirmation {
+            match k.code {
+                KeyCode::Esc => d.pr.handoff_confirmation = None,
+                KeyCode::Enter => {
+                    let payload = action.clone();
+                    d.pr.handoff_confirmation = None;
+                    self.intent(LiveIntent::Dialogue(serde_json::json!({"action":"delivery.pr","payload":payload})));
+                }
+                _ => {}
+            }
             return;
         }
         let phase = d.pr.phase(&r);
@@ -375,6 +438,18 @@ impl App {
                 d.pr.fields["include_earlier"] =
                     serde_json::json!(d.pr.fields["include_earlier"] != true);
                 d.pr.edited = true;
+                return;
+            }
+            KeyCode::Char('f' | 'm') if !phase.is_empty() && published_open_pr(&r) => {
+                let sync = k.code == KeyCode::Char('f');
+                if (sync && local_fast_forward_available(&r)) || (!sync && r["draft"] == true) {
+                    d.pr.handoff_confirmation = Some(serde_json::json!({
+                        "operation": if sync {"sync"} else {"ready"},
+                        "work_id": d.work_id, "checked": d.checked, "preview_id": r["preview_id"],
+                        "local_head": r["local_branch"]["head"], "observed_head": r["observed_head"]
+                    }));
+                    self.modal_scroll = 0;
+                }
                 return;
             }
             KeyCode::Enter if phase == "failed" => {
