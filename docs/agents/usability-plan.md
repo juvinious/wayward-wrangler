@@ -96,6 +96,13 @@ schedule extra agents or replace independent verification.
 
 ## Workflow recovery checkpoint
 
+A coordinator investigating partial work should see whether the service verified
+the original attempt’s local receipt. The saved-work summary now reports verified or
+unconfirmed settlement. The regression covers a stopped worker with staged and untracked changes,
+a matching receipt, and a second observation with uncertain settlement.
+Keep the ordinary continuation checks at dispatch. This slice does not add a
+troubleshooter profile or authorize replay.
+
 For recurring delivery failures, the service should verify the cause, apply
 a scoped repair when it can prove the result, and report the outcome to the
 coordinator. For unfamiliar failures, a proposed troubleshooting assignment

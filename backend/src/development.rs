@@ -1154,6 +1154,7 @@ mod qa;
 mod assignment_auth;
 pub(crate) mod assignment_outcome;
 mod continuation;
+pub(crate) use continuation::worker_recovery;
 use continuation::{continue_worker, saved_worker_snapshot, verify_saved_checkout};
 
 pub fn result_schema(packet: &Value) -> Value {
@@ -1397,7 +1398,7 @@ pub fn prepare_native(
         format!("{instruction}\n{}", qa::COORDINATION)
     } else { instruction };
     let instruction = if packet["operation_kind"] == "development-coordinator" {
-        format!("{instruction} Read each unit’s assignment_outcome. COMPLETED can include blocking review findings or failed QA checks: assign a repair before checking again. For PARTIAL consult the saved work and eligible continuation. For UNABLE replan within approved roles. For DEFERRED use the named prerequisite; continue independent work and request user input only for a prerequisite they can supply. Provider authentication and capacity follow service controls.")
+        format!("{instruction} Read each unit’s assignment_outcome. COMPLETED can include blocking review findings or failed QA checks: assign a repair before checking again. For PARTIAL consult the saved work and worker_recovery. When local_settlement is verified, use continue_worker to finish in-scope work. The service rechecks the checkout, ownership and profile. When unconfirmed, retrieve the unit evidence and keep that attempt fenced. Never ask the user to certify process exit or create a receipt. For UNABLE replan within approved roles. For DEFERRED use the named prerequisite; continue independent work and request user input only for a prerequisite they can supply. Provider authentication and capacity follow service controls.")
     } else { instruction };
     crate::model_runtime::prepare(directory,packet,&instruction)
 }
@@ -6316,6 +6317,7 @@ mod recovery_progress_tests{
         let op = strv(&work["pending"], "operation_id").unwrap();
         let coordinator = read(&op_dir(s, &key, op).join("packet.json")).unwrap();
         assert_eq!(coordinator["units"][0]["assignment_outcome"], report);
+        assert_eq!(coordinator["units"][0]["worker_recovery"]["local_settlement"], "verified");
         let next = continue_worker(s, &work, &[], &failed, &coordinator, op, "Finish the examples").unwrap();
         assert_eq!(next["attempt_revision"], 2);
     }
@@ -6369,6 +6371,10 @@ mod recovery_progress_tests{
         let coordinator = read(&op_dir(s,&key,op).join("packet.json")).unwrap();
         assert!(result_schema(&coordinator)["properties"]["action"]["enum"].as_array().unwrap().contains(&json!("continue_worker")));
         assert_eq!(coordinator["units"][0]["has_saved_work"],true);
+        let diagnostic = &coordinator["units"][0]["worker_recovery"];
+        assert_eq!(diagnostic["local_settlement"], "verified");
+        assert_eq!(diagnostic["operation_id"], old_op);
+        assert_eq!(diagnostic["suggested_action"], "continue_worker");
         let result = json!({"schema_version":1,"action":"continue_worker","units":["ui"],
             "tasks":[],"checks":[],"resolved_obligations":[],"reason":"Inspect the saved UI and finish the asset.",
             "assistant_text":"Continuing the UI assignment from its saved files.",
@@ -6387,6 +6393,11 @@ mod recovery_progress_tests{
         fs::write(tree.join("asset.txt"),"draft asset").unwrap();
         write(&attempt.directory.join("uncertain.json"),&json!({"settled":false}),true).unwrap();
         assert!(request().unwrap_err().contains("settled local failure"));
+        let uncertain = worker_recovery(s, &work, &failed);
+        assert_eq!(uncertain["local_settlement"], "unconfirmed");
+        assert_eq!(uncertain["suggested_action"], "retrieve");
+        assert!(coordinator["evidence_index"]["entries"].as_array().unwrap()
+            .iter().any(|entry| entry["id"] == uncertain["evidence_id"]));
         fs::remove_file(attempt.directory.join("uncertain.json")).unwrap();
         let competing = json!({"unit_id":"other","name":"other","paths":["asset.txt"],"status":"running"});
         assert!(continue_worker(s,&work,&[competing],&failed,&coordinator,op,"Finish").unwrap_err().contains("overlap"));

@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- The coordinator sees whether a stopped worker’s local receipt was verified before choosing how to recover partial work.
+
 - Workers, reviewers and QA can exchange addressed messages. Named dependencies share submitted summaries, open review findings and QA check results for the relevant commits.
 
 - Show draft status and local branch differences after PR publication. Confirm a fast-forward or mark the PR ready from `/deliverable`.

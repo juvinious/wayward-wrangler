@@ -509,8 +509,15 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
             let mut summary = compact_unit(unit)?;
             if unit["status"] == "failed" && unit["role"] == "implementation" {
                 let retained = &unit["retained_input_snapshot"];
-                summary["has_saved_work"] = json!(retained.is_object() &&
-                    (retained["head"] != unit["base_commit"] || retained["status"].as_str().is_some_and(|v| !v.is_empty())));
+                let has_saved_work = retained.is_object() && (retained["head"].as_str()
+                    .is_some_and(|head| Some(head) != unit["base_commit"].as_str())
+                    || retained["status"].as_str().is_some_and(|s| !s.is_empty()));
+                summary["has_saved_work"] = json!(has_saved_work);
+                if has_saved_work && unit["result_commit"].is_null() && unit["supersede_pending"] != true
+                    && unit["requirement_base"] == w["scope_base"]
+                    && unit["requirement_generation"] == w["requirement_generation"] {
+                    summary["worker_recovery"] = crate::development::worker_recovery(s, &w, unit);
+                }
             }
             if unit["role"] == "review" {
                 if let Some(findings) = crate::review_findings::attributed_blocking_findings(unit, &all) {

@@ -13,6 +13,12 @@ summary. Isolated service dispatch and SDK tests cover the two directions,
 same-request messaging and reconnect. Actual provider judgment and token
 savings still need a separately authorized simple and multi-worker trial.
 See [team coordination](provider-selection.md#how-assignments-coordinate).
+For partial implementations the coordinator now receives the local settlement
+diagnosis when preparing its next decision. A verified attempt can request a
+guarded continuation. An uncertain attempt points back to its saved evidence.
+Isolated service coverage includes explicit PARTIAL reports, observed exits
+without provider results, changed files and uncertain receipts.
+See [saved worker recovery](ordinary-project-workflow.md#continue-from-saved-worker-files).
 The [troubleshooting assignment](agents/usability-plan.md#workflow-recovery-checkpoint)
 is a separate outstanding proposal.
 

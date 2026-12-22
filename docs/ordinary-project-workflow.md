@@ -56,7 +56,10 @@ review of the replacement commit is required before integration.
 ## Continue from saved worker files
 
 If an implementation worker stops before submitting, the coordinator can
-continue its assignment from the files it left behind. Waywr checks that the
+continue its assignment from the files it left behind. The coordinator sees
+whether Waywr verified the stopped attempt's local receipt. If settlement is
+uncertain, it receives a reference to the saved assignment for inspection.
+When the coordinator requests continuation, Waywr checks again that the
 local attempt ended, the checkout still matches the saved work, and the same
 profile still has permission to edit those paths. The TUI shows **Continuing
 from saved work** when the coordinator takes this action. The worker inspects
