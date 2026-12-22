@@ -5,6 +5,16 @@ Start each session by checking the branch. Follow the
 creating a branch, or performing GitHub operations involving `main`. PR #29 merged at `f6f4a21`. Work continues on `feat/agent-coordination`.
 Release preparation is on hold.
 
+## Working branch recovery
+
+Checked local delivery now recognizes an approved working tip whose tree
+matches the finished patch as well as one matching the original baseline.
+The service joins the related histories on integration, rechecks the joined
+commit and then advances the working branch. Divergence with distinct files
+exposes the branch, commits and next action in the coordinator's checkout
+summary. An isolated reopen regression exercises both matches and the
+distinct-content refusal. See [PR repair](ordinary-project-workflow.md#repair-an-existing-pull-request).
+
 ## Coordination checkpoint
 
 A reviewer queued behind QA can now inspect a failed or blocked verdict on
@@ -15,10 +25,9 @@ See [team coordination](provider-selection.md#how-assignments-coordinate).
 
 ## Outstanding operator requests
 
-1. **Recovery without operator relays.** Select a recurring delivery failure
-   and exercise diagnosis through an existing service operation. For unfamiliar
-   failures, a read-only troubleshooting assignment remains proposed. Decide
-   separately whether a stalled worker needs an inactivity policy.
+1. **Remaining recovery design.** A read-only troubleshooting assignment for
+   unfamiliar failures and an inactivity policy for stalled workers remain
+   proposals. The local branch case above uses the existing service workflow.
 2. **Privacy and release artifacts.** Project recipes can run security checks.
    Project-specific identifiers, exceptions and built-in checks of the actual
    distributed files remain open.

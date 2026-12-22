@@ -60,6 +60,11 @@ pub(crate) fn integration_checkout(s: &Session, w: &Value) -> Value {
         "usage":"Combined development checkout. Until delivered, primary/main may contain older code. Run preview commands from directory, consult its README; keep preview data separate. This is not delivery or human acceptance."});
     if w["policy"]["project_workflow"].is_object(){out["target"]=w["main_branch"].clone();out["candidate"]=w["candidate"].clone();out["ownership"]=w["checkout_handoff"].clone();out["usage"]=json!("Use the presented candidate's project instructions. Check out candidate coordinates a clean ordinary checkout; validation owns governing writes until released. Delivered resources may be archived under refs/waywr/archive/REQUEST/governing. Suggestions are not receipts.");}
     let preview = &w["checked_preview"];
+    if preview["commit"] == w["head"] && preview["branch"] == w["main_branch"]
+        && preview["check_operation"].is_string() && preview["check_operation"] == w["checks"]["receipt"]["operation_id"]
+        && let Some(reason) = preview["reason"].as_str() {
+        out["working_branch_blocker"] = json!(reason);
+    }
     if matches!(w["status"].as_str(), Some("running" | "attention"))
         && preview["commit"] == w["head"] && preview["reason"].is_null()
         && preview["check_operation"].is_string() && preview["check_operation"] == w["checks"]["receipt"]["operation_id"]
@@ -1890,6 +1895,27 @@ pub(crate) fn authority(s: &Session, w: &Value) -> Result<bool, String> {
             && if crate::provider_selection::enabled(s){actual["policy"]==w["policy"]}else{policy(s)? == w["policy"]},
     )
 }
+/// Describe only graph relationships observed in Git. Checkout, content and I/O refusals
+/// retain their original diagnostic when the graph does not explain them.
+fn working_branch_diagnosis(project: &Path, branch: &str, expected: &str, checked: &str) -> Option<String> {
+    let tip = crate::project_workflow::ref_head(project, branch).ok()?;
+    if tip == checked { return None; }
+    if tip != expected {
+        let base = git(project, &["merge-base", expected, &tip]).ok()?;
+        return Some(if base == expected {
+            format!("{branch} advanced from {expected} to {tip} during this request. The coordinator can use refresh_target to integrate the new tip and rerun checks.")
+        } else {
+            format!("{branch} moved from the approved tip {expected} to {tip} on different history. Choose which baseline should govern delivery before changing either history.")
+        });
+    }
+    let base = git(project, &["merge-base", &tip, checked]).ok()?;
+    if base == tip { return None; }
+    if base == checked {
+        return Some(format!("{branch} at {tip} already contains the checked commit {checked}. Review and check the newer branch tip before delivery."));
+    }
+    Some(format!("{branch} at {tip} and the checked commit {checked} have diverged from {base}. Choose which baseline to integrate and recheck before delivery."))
+}
+
 impl Service {
     /// Publish a checked revision to a separate local working branch for testing.
     /// The saved check receipt is the durable input. Defer the scheduler tick while another
@@ -1999,7 +2025,7 @@ impl Service {
             }
             Ok(_) => return Err("Working branch changed during preview publication".into()),
             Err(reason) => {
-                preview["reason"] = json!(reason);
+                preview["reason"] = json!(working_branch_diagnosis(&s.project, branch, expected, commit).unwrap_or(reason));
                 "development.working_preview_blocked"
             }
         };
@@ -2043,13 +2069,15 @@ impl Service {
             || git(tree, &["symbolic-ref", "--short", "HEAD"])? != integration
             || git(tree, &["merge-base", base, target]).is_err()
             || git(tree, &["merge-base", "--is-ancestor", base, checked]).is_err()
-            || git(tree, &["rev-parse", &format!("{base}^{{tree}}")])?
-                != git(tree, &["rev-parse", &format!("{target}^{{tree}}")])?
             || clean(tree).is_err()
         {
             return Ok(false);
         }
         let contents = git(tree, &["rev-parse", &format!("{checked}^{{tree}}")])?;
+        let target_tree = git(tree, &["rev-parse", &format!("{target}^{{tree}}")])?;
+        if target_tree != contents && target_tree != git(tree, &["rev-parse", &format!("{base}^{{tree}}")])? {
+            return Ok(false);
+        }
         let intent = &work["history_alignment"];
         if intent["state"] != "prepared" {
             if integration_tip != checked {
@@ -6884,24 +6912,54 @@ mod convergence_tests {
 
 #[cfg(test)] mod ordinary_candidate_tests {
  use super::*;
+    #[derive(Clone, Copy)]
+    enum WorkingTreeContents { Baseline, Checked, Distinct }
+
     #[test]
     fn ordinary_checked_repair_reconciles_equivalent_working_history_after_reopen() {
-        verify_repair_history(true);
+        verify_repair_history(WorkingTreeContents::Baseline);
+    }
+    #[test]
+    fn ordinary_checked_repair_reconciles_checked_files_on_diverged_branch() {
+        verify_repair_history(WorkingTreeContents::Checked);
     }
     #[test]
     fn ordinary_checked_repair_preserves_distinct_working_branch_content() {
-        verify_repair_history(false);
+        verify_repair_history(WorkingTreeContents::Distinct);
     }
-    fn verify_repair_history(equivalent_files: bool) {
+    #[test]
+    fn preview_diagnosis_distinguishes_a_newer_tip_from_rewritten_history() {
+        let (_root, service, work) = super::coordinator_recovery_tests::fixture();
+        let project = &service.session.project;
+        let branch = "waywr-work";
+        let base = strv(&work, "base_commit").unwrap();
+        let tree = git(project, &["rev-parse", &format!("{base}^{{tree}}")]).unwrap();
+        let child = |parent, message| crate::deliverable::local_git(
+            project, &["commit-tree", &tree, "-p", parent, "-m", message]).unwrap();
+        let old = child(base, "Approved working tip");
+        let checked = child(base, "Checked candidate");
+        let advanced = child(&old, "Local follow-up");
+        git(project, &["branch", branch, &advanced]).unwrap();
+        let reason = working_branch_diagnosis(project, branch, &old, &checked).unwrap();
+        assert!(reason.contains("refresh_target") && reason.contains(&advanced));
+        let previous = child(base, "Previous working history");
+        let reason = working_branch_diagnosis(project, branch, &previous, &checked).unwrap();
+        assert!(reason.contains("Choose which baseline") && !reason.contains("refresh_target"));
+        assert!(working_branch_diagnosis(project, branch, &advanced, &child(&advanced,"Successor")).is_none());
+        assert_eq!(crate::project_workflow::ref_head(project, branch).unwrap(),advanced);
+    }
+
+    fn verify_repair_history(contents: WorkingTreeContents) {
         let (_root, service, mut work) = super::coordinator_recovery_tests::fixture();
         let s = &service.session;
         let id = work["work_id"].as_str().unwrap().to_owned();
         let base = git(&s.project, &["rev-parse", "HEAD"]).unwrap();
-        let files = git(&s.project, &["rev-parse", "HEAD^{tree}"]).unwrap();
-        let other_tree = if equivalent_files {
-            files
-        } else {
-            crate::deliverable::local_git(&s.project, &["mktree"]).unwrap()
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        let checked = super::tests::commit_files(&tree, &[("check.sh", "test -f check.sh")]);
+        let other_tree = match contents {
+            WorkingTreeContents::Baseline => git(&s.project, &["rev-parse", "HEAD^{tree}"]).unwrap(),
+            WorkingTreeContents::Checked => git(&tree, &["rev-parse", "HEAD^{tree}"]).unwrap(),
+            WorkingTreeContents::Distinct => crate::deliverable::local_git(&s.project, &["mktree"]).unwrap(),
         };
         let equivalent = crate::deliverable::local_git(
             &s.project,
@@ -6933,8 +6991,6 @@ mod convergence_tests {
         assert_eq!(work["policy"]["project_workflow"]["baseline_commit"], base);
         work["target_base_commit"] = json!(equivalent);
         work["main_branch"] = json!(branch);
-        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
-        let checked = super::tests::commit_files(&tree, &[("check.sh", "test -f check.sh")]);
         work["head"] = json!(checked);
         prepare_development_checks(s, &mut work, vec![vec!["sh".into(), "check.sh".into()]])
             .unwrap();
@@ -6979,7 +7035,14 @@ mod convergence_tests {
                 break;
             }
         }
-        if !equivalent_files {
+        if matches!(contents, WorkingTreeContents::Distinct) {
+            let summary = integration_checkout(s, &saved);
+            let reason = summary["working_branch_blocker"].as_str().expect("show the blocker to the coordinator");
+            assert!(reason.contains(branch) && reason.contains("diverged") && reason.contains("baseline"), "{reason}");
+            assert!(reason.contains(&checked) && reason.contains(&equivalent));
+            let mut obsolete = saved.clone();
+            obsolete["checks"]["receipt"]["operation_id"] = json!("later-check");
+            assert!(integration_checkout(s,&obsolete)["working_branch_blocker"].is_null());
             assert!(saved["history_alignment"].is_null());
             assert_eq!(
                 crate::project_workflow::ref_head(&s.project, branch).unwrap(),

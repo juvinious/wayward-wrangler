@@ -112,6 +112,12 @@ a matching receipt, and a second observation with uncertain settlement.
 Keep the ordinary continuation checks at dispatch. This slice does not add a
 troubleshooter profile or authorize replay.
 
+The isolated local-delivery regression covers a diverged approved working tip
+with the same tree as the baseline or the checked repair. Both histories are
+preserved and the saved checks run on the joined commit after reopening.
+Distinct contents expose a baseline decision in the coordinator's checkout
+summary. A typed confirmation still waits for the operator.
+
 For recurring delivery failures, the service should verify the cause, apply
 a scoped repair when it can prove the result, and report the outcome to the
 coordinator. For unfamiliar failures, a proposed troubleshooting assignment
