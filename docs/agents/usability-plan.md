@@ -98,6 +98,11 @@ review finding and a reviewer receiving a tester’s observed criterion on a
 specific commit. Keep these handoffs compact. They do not add a delivery gate,
 schedule extra agents or replace independent verification.
 
+A reviewer queued behind a failed or blocked QA assignment can inspect its
+settled verdict when the tested commit matches a named review target. The
+isolated regression exercises both outcomes, checks the review packet, and
+keeps each revision ineligible for pinned QA approval.
+
 ## Workflow recovery checkpoint
 
 A coordinator investigating partial work should see whether the service verified

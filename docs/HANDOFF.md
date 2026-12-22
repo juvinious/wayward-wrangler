@@ -5,22 +5,27 @@ Start each session by checking the branch. Follow the
 creating a branch, or performing GitHub operations involving `main`. PR #29 merged at `f6f4a21`. Work continues on `feat/agent-coordination`.
 Release preparation is on hold.
 
-On this branch, assignments exchange scoped messages and receive compact
-handoffs from named dependencies. QA sees the commits and blocking findings
-from a prerequisite review. Reviewers see the tested revision and observed
-criteria from prerequisite QA. Implementation handoffs use the submitted
-summary. The [live coordination comparison](reports/coordination-trial-2026-12-22.md)
-delivered both temporary projects. The simple fix used one implementation
-worker. The CSV task added a second worker after QA requested a runnable
-harness. Combined checks passed. Two separate QA attempts failed, including
-one over the criterion byte limit. Four coordinator waits consumed 104,103
-input tokens. The coordinator can now delegate and request a wake on new input or
-settlement in one turn. Late waits no longer cause a rejection. QA gives
-field-specific feedback and lets the tester correct its plan in the same
-assignment. Isolated service and SDK tests cover the two trial failures.
-Next is operator review. Live token savings and provider behavior with the
-new scheduling choice remain unmeasured.
+## Coordination checkpoint
+
+A reviewer queued behind QA can now inspect a failed or blocked verdict on
+the exact submission. The isolated calculator regression uses real failing
+and passing commands, a missing browser observation, and saved model responses.
+It verifies the eligible review packets and the final-revision QA gate.
 See [team coordination](provider-selection.md#how-assignments-coordinate).
+
+## Outstanding operator requests
+
+1. **Recovery without operator relays.** Select a recurring delivery failure
+   and exercise diagnosis through an existing service operation. For unfamiliar
+   failures, a read-only troubleshooting assignment remains proposed. Decide
+   separately whether a stalled worker needs an inactivity policy.
+2. **Privacy and release artifacts.** Project recipes can run security checks.
+   Project-specific identifiers, exceptions and built-in checks of the actual
+   distributed files remain open.
+3. **Verification in ordinary use.** The [coordination comparison](reports/coordination-trial-2026-12-22.md)
+   predates same-assignment QA corrections and coordinator waits on results.
+   Live token savings remain unmeasured. The hosted PR repair and ready-for-review
+   controls still need an end-to-end check.
 
 For partial implementations the coordinator now receives the local settlement
 diagnosis when preparing its next decision. A verified attempt can request a
@@ -78,8 +83,6 @@ The clipboard feature added base64 to the shipped crates. Its notices are now
 included. The isolated source-install check rebuilt and updated through the
 installed launcher and verified that existing project state survived.
 
-Open privacy work includes project-specific identifiers, exceptions, and
-checking the actual distribution artifacts. Project recipes can cover these
-today. Four previously observed backend failures also occur on the pre-privacy
+Four previously observed backend failures also occur on the pre-privacy
 baseline (native worker result, capacity continuation, neutral planning and
 default profile validation). Changes are local for review.

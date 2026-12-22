@@ -141,7 +141,10 @@ handoffs. Workers see their assignment and a short summary of named
 dependencies. When QA depends on a review, it receives the reviewed commits
 and a preview of the open blocking findings. When a reviewer depends on QA,
 it receives the tested commit, criteria, and observed results, including any
-missing prerequisite. A worker depending on an implementation receives the
+missing prerequisite. If QA records a failed or blocked verdict on a submission
+named in that review, the reviewer can start and investigate. A failed tester
+call without a verdict leaves that dependency waiting. Required QA still needs
+a passing result on the final revision. A worker depending on an implementation receives the
 submitted commit and its summary. Full records remain available to the
 coordinator. The configured limit still governs simultaneous work.
 

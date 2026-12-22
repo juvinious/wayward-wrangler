@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Reviewers queued behind QA can inspect failed checks and missing prerequisites on the submission they are reviewing.
+
 - QA can correct an oversized criterion or unapproved `env` wrapper in the same assignment.
 - The coordinator can delegate and wait for results in one turn. A result that arrives during a wait wakes coordination without a rejection.
 

@@ -1,7 +1,7 @@
 //! A tester selects checks. Only a settled local check operation supplies observations.
 use super::*;
 
-pub(super) const COORDINATION: &str = "Delegate QA when independent execution will help verify a named behavior. Give the qa assignment concrete acceptance criteria in instructions, no write paths, and zero review_targets for the current integration head or one implementation task name for its submitted commit. The tester runs available checks and identifies remaining prerequisites. Read qa_result for the tested commit, criteria and observations; retrieve QA check-output evidence before asking the user for results. Arrange missing repeatable coverage through an in-scope implementation task or approved recipe, then delegate QA on the candidate. Ask the user only for outstanding human observations, unavailable access, a scope decision or final acceptance. Summarize the evidence with the candidate for approval. Delegate repairs to implementation, then verify the repaired revision with a fresh QA assignment. Required combined delivery checks still apply.";
+pub(super) const COORDINATION: &str = "Delegate QA when independent execution will help verify a named behavior. Give the qa assignment concrete acceptance criteria in instructions, no write paths, and zero review_targets for the current integration head or one implementation task name for its submitted commit. The tester runs available checks and identifies remaining prerequisites. A review may name QA in start_after to inspect a failed or blocked verdict on the same submitted commit. Keep failed checks open for repair and rerun. Read qa_result for the tested commit, criteria and observations; retrieve QA check-output evidence before asking the user for results. Arrange missing repeatable coverage through an in-scope implementation task or approved recipe, then delegate QA on the candidate. Ask the user only for outstanding human observations, unavailable access, a scope decision or final acceptance. Summarize the evidence with the candidate for approval. Delegate repairs to implementation, then verify the repaired revision with a fresh QA assignment. Required combined delivery checks still apply.";
 pub(super) const INSTRUCTION: &str = "Select project checks for the assignment's acceptance criteria on checked_commit. Use the supplied candidate paths and approved recipes. Return checked_commit, checks (one criterion and argv per command), and needs. Choose a tracked shell or Python check script, a worktree executable, supported cargo command or approved recipe. Select relevant privacy and security checks for shipped artifacts, personal data, permissions and sensitive logging. Report missing coverage in needs and omit sensitive values. Pass the script directly, for example [\"sh\",\"scripts/check.sh\"]. The runner sets PYTHONDONTWRITEBYTECODE=1. An env wrapper requires its own exact approved recipe. Keep each criterion within 512 UTF-8 bytes. Return every relevant runnable check. In needs, name only the outstanding criteria and what would enable their verification. Leave needs empty when the selected checks cover the criteria; Waywr schedules execution after submission. Leave checks empty only when none can run. For a walkthrough, select a browser check when available; an HTTP smoke check covers only the behaviors it exercises. Waywr runs the commands and records the results.";
 
 pub(super) fn schema() -> Value {
@@ -56,6 +56,29 @@ pub(super) fn validate_plan(result: &Value, packet: &Value) -> Result<(), String
         }
     }
     Ok(())
+}
+
+/// A negative QA verdict is input to a review of the tested submission.
+pub(super) fn review_can_inspect(reviewer: &Value, tester: &Value, all: &[Value]) -> bool {
+    let verdict = &tester["qa_result"];
+    let Some(commit) = verdict["checked_commit"].as_str() else { return false };
+    let current = |peer: &Value| {
+        peer["work_id"] == reviewer["work_id"] && peer["request_id"] == reviewer["request_id"]
+            && peer["requirement_base"] == reviewer["requirement_base"]
+            && peer["requirement_generation"] == reviewer["requirement_generation"]
+            && peer["supersede_pending"] != true
+    };
+    reviewer["role"] == "review" && current(tester) && tester["role"] == "qa"
+        && tester["status"] == "failed" && matches!(verdict["status"].as_str(), Some("failed" | "blocked"))
+        && tester["base_commit"] == commit && tester["receipt"]["status"] == "completed"
+        && tester["operation_id"].is_string() && tester["receipt"]["operation_id"] == tester["operation_id"]
+        && (verdict["operation_id"] == tester["operation_id"]
+            || verdict["operation_id"].is_null() && verdict["status"] == "blocked" && verdict["checks"].is_null())
+        && reviewer["review_target_names"].as_array().is_some_and(|names| all.iter().any(|target| {
+            names.contains(&target["name"]) && current(target)
+                && matches!(target["status"].as_str(), Some("submitted" | "integrated"))
+                && target["result_commit"] == commit
+        }))
 }
 
 pub(super) fn prepare(
@@ -470,6 +493,45 @@ pub(super) mod tests {
                 assert_ne!(finished["status"], "verified");
             }
             assignments.push(finished);
+        }
+        // A reviewer can diagnose each observed verdict on its exact submission.
+        for (target, qa) in ["initial", "partial"].iter().zip(&assignments) {
+            let name = format!("diagnose-{target}");
+            let id = format!("{key}-{name}");
+            let reviewer = json!({"unit_id":id,"work_id":key,"request_id":work["request_id"],
+                "name":name,"title":name,"role":"review","instructions":"Review the QA observation",
+                "status":"planned","requirement_generation":work["requirement_generation"],
+                "requirement_base":work["scope_base"],"review_target_names":[target],
+                "start_after":[qa["name"]],"accept_after":[],"paths":[],"attempt_revision":1});
+            let submitted=units(s,&work).unwrap().into_iter().find(|unit| unit["name"]==*target).unwrap();
+            let ready=|review: &Value, result: &Value, source: &Value| {
+                start_dependencies_ready(review,&[result.clone(),source.clone()])
+            };
+            for (field,value) in [("qa_result",Value::Null),("receipt",Value::Null),
+                ("supersede_pending",json!(true)),("requirement_generation",json!(-1))] {
+                let mut interrupted=qa.clone();
+                interrupted[field]=value;
+                assert!(!ready(&reviewer,&interrupted,&submitted),"{field}");
+            }
+            let mut newer=submitted.clone();
+            newer["result_commit"]=json!("newer-revision");
+            assert!(!ready(&reviewer,qa,&newer));
+            let mut implementation=reviewer.clone();
+            implementation["role"]=json!("implementation");
+            assert!(!ready(&implementation,qa,&submitted));
+            assert!(!available(std::slice::from_ref(qa),&reviewer["start_after"]));
+            s.development_save("unit",&id,&reviewer,"fixture.planned").unwrap();
+            service.start_development_units(&work).unwrap();
+            let saved=s.development_record("unit",&id).unwrap().unwrap();
+            assert_eq!(saved["status"],"running","reviewer should receive the recorded QA verdict: {}",qa["qa_result"]["status"]);
+            let directory=op_dir(s,&key,strv(&saved,"operation_id").unwrap());
+            let packet=read(&directory.join("packet.json")).unwrap();
+            let handoff=&packet["team"]["dependencies"][strv(qa,"name").unwrap()];
+            assert_eq!(handoff["qa"]["status"],qa["qa_result"]["status"]);
+            assert_eq!(handoff["commit"],packet["review_targets"][0]["result_commit"]);
+            assert_eq!(handoff["qa"]["checks"][0]["criterion"],criterion);
+            assert_eq!(handoff["qa"]["checks"][0]["exit_code"],qa["qa_result"]["checks"][0]["exit_code"]);
+            assert!(!directory.join("active-host-attempt.json").exists());
         }
         let mut approval = work.clone();
         approval["policy"]["request_roles"]["qa"] = assignments[2]["selection"].clone();

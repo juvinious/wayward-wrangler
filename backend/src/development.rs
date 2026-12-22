@@ -1545,8 +1545,17 @@ fn available(all: &[Value], deps: &Value) -> bool {
         })
     })
 }
-fn start_dependencies_ready(u:&Value,all:&[Value])->bool{
-    available(all,&u["start_after"]) || matches!(u["role"].as_str(),Some("review"|"qa"))&&u["start_after"].as_array().is_some_and(|deps|deps.iter().all(|name|all.iter().any(|t|t["name"]==*name&&matches!(t["status"].as_str(),Some("submitted"|"verified"|"reviewed"|"integrated")))))
+fn start_dependencies_ready(unit: &Value, all: &[Value]) -> bool {
+    let deps = &unit["start_after"];
+    if available(all, deps) {
+        return true;
+    }
+    matches!(unit["role"].as_str(), Some("review" | "qa"))
+        && deps.as_array().is_some_and(|names| names.iter().all(|name| {
+            all.iter().any(|peer| peer["name"] == *name
+                && (matches!(peer["status"].as_str(), Some("submitted" | "verified" | "reviewed" | "integrated"))
+                    || qa::review_can_inspect(unit, peer, all)))
+        }))
 }
 fn outstanding_producer(all: &[Value]) -> bool {
     all.iter().any(|u| matches!(u["status"].as_str(), Some("running" | "capacity-waiting"))
