@@ -302,6 +302,10 @@ pub fn policy(s: &Session) -> Result<Option<Value>, String> {
     let Some(mut v) = settings(s)? else {
         return Ok(None);
     };
+    if let Some(privacy) = crate::project_privacy::load(&s.project)? {
+        v["privacy_policy_sha256"] = json!(privacy.digest);
+        v["privacy_artifacts"] = json!(privacy.artifacts.len());
+    }
     let head = git(
         &s.project,
         &[
@@ -744,7 +748,11 @@ pub(crate) fn check_delivery_content_in(project: &Path, repo: &Path, base: &str,
     if roots.is_empty() {
         return Err("Privacy check requires an absolute checkout or home directory".into());
     }
+    let privacy = crate::project_privacy::load(project)?;
     for batch in blobs.chunks(128) {
+        if let Some(policy) = &privacy {
+            crate::project_privacy::check_blobs(repo, batch, &policy.identifiers)?;
+        }
         let mut grep = Command::new("git");
         grep.current_dir(repo).args(["grep", "--threads=1", "--no-textconv", "--no-color", "-aFl"]);
         for root in &roots {
@@ -978,6 +986,41 @@ mod tests {
             "trunk"
         );
     }
+    #[test]
+    fn ordinary_delivery_rejects_a_project_identifier_in_an_intermediate_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-b", "main"]).unwrap();
+        let commit = |body: &str| {
+            fs::write(root.join("public.txt"), body).unwrap();
+            git(root, &["add", "public.txt"]).unwrap();
+            crate::deliverable::local_git(root, &["commit", "-m", "fixture"]).unwrap();
+            git(root, &["rev-parse", "HEAD"]).unwrap()
+        };
+        let base = commit("base");
+        git(root, &["switch", "-c", "submission"]).unwrap();
+        let value = "synthetic-private-contact";
+        let leaked = commit(value);
+        let tip = commit("clean tip");
+        fs::create_dir_all(root.join(".waywr")).unwrap();
+        let config = root.join(".waywr/privacy.json");
+        write(&config, &json!({"identifiers":[{"value":value}]}), false).unwrap();
+        let reason = advance_target(root, "main", &base, &tip).unwrap_err();
+        assert_eq!(ref_head(root, "main").unwrap(), base);
+        assert!(!reason.contains(value));
+        let blob = git(root, &["rev-parse", &format!("{leaked}:public.txt")]).unwrap();
+        write(
+            &config,
+            &json!({"identifiers":[{"value":value,"allow_blobs":[blob]}]}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(advance_target(root, "main", &base, &tip).unwrap(), tip);
+        let changed = commit(&format!("changed: {value}"));
+        assert!(advance_target(root, "main", &tip, &changed).is_err());
+        assert_eq!(ref_head(root, "main").unwrap(), tip);
+    }
+
     #[test]
     fn ordinary_delivery_rejects_private_key_header_without_disclosing_content() {
         let dir = tempfile::tempdir().unwrap();

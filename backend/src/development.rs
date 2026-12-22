@@ -1241,7 +1241,7 @@ pub fn validate_result(v: &Value, p: &Value) -> Result<(), String> {
     }
     if p["operation_kind"] == "development-check" {
         return if v["checks"].is_array() && v["passed"].is_boolean() {
-            Ok(())
+            crate::project_privacy::validate_receipt(v, p)
         } else {
             Err("Invalid check result".into())
         };
@@ -1775,6 +1775,7 @@ fn fit_development_packet(packet:&mut Value)->Result<(),String>{
 pub(crate) fn planning_context(s:&Session)->Result<Value,String>{crate::project_knowledge::planning(s)}
 
 pub(crate) fn authority(s: &Session, w: &Value) -> Result<bool, String> {
+    crate::project_privacy::confirm_policy(&s.project, &w["policy"]["project_workflow"])?;
     let Some(scope) = s.scope_detail(strv(w, "work_id")?)? else {
         return Ok(false);
     };
@@ -3063,6 +3064,7 @@ hash(&json!([
             return Ok(());
         }
         if pending["kind"] == "check" {
+            crate::project_privacy::validate_receipt(&result, &frozen_packet)?;
             if git(
                 Path::new(strv(w, "integration_worktree")?),
                 &["rev-parse", "HEAD"],
@@ -3844,12 +3846,25 @@ fn execute_checks(packet_path: &Path) -> Result<Value, String> {
         }
         _ => evidence_dir.clone(),
     };
+    let combined = !packet["qa_plan_operation"].is_string();
+    let commands = packet["checks"].as_array().ok_or("Missing check commands")?;
+    let privacy = packet["policy"]["project_workflow"]["privacy_policy_sha256"]
+        .as_str()
+        .map(|digest| crate::project_privacy::ArtifactCheck::prepare(tree, digest, combined))
+        .transpose();
+    let privacy = match privacy {
+        Ok(scan) => scan,
+        Err(reason) => {
+            let refused: Vec<_> = commands.iter().map(|argv| json!({
+                "argv": argv, "success": false, "refused_before_execution": true, "reason": reason
+            })).collect();
+            crate::project_resources::finish_generated(tree, &packet["policy"], evidence)?;
+            return Ok(json!({"schema_version":1,"checked_commit":expected,"checks":refused,"passed":false}));
+        }
+    };
     let mut results = vec![];
     let mut passed = true;
-    for args in packet["checks"]
-        .as_array()
-        .ok_or("Missing check commands")?
-    {
+    for args in commands {
         let argv = args
             .as_array()
             .ok_or("Invalid check argv")?
@@ -3887,7 +3902,7 @@ fn execute_checks(packet_path: &Path) -> Result<Value, String> {
             // Scanners may echo a matched secret. Retain the result and exit code only.
             command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         }
-        let output = match command.output() {
+        let mut output = match command.output() {
             Ok(output) => output,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && dependency_name(&argv[0])
                 && tree.is_dir() && !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -3898,6 +3913,12 @@ fn execute_checks(packet_path: &Path) -> Result<Value, String> {
             }
             Err(error) => return Err(error.to_string()),
         };
+        let private_output = private_output || privacy.as_ref()
+            .is_some_and(|scan| scan.withhold_output(&output.stdout, &output.stderr));
+        if private_output {
+            output.stdout.clear();
+            output.stderr.clear();
+        }
         crate::execution::create_runtime_dirs(&evidence_dir).map_err(|e| e.to_string())?;
         let index = results.len();
         let out = evidence_dir.join(format!("{index}.stdout"));
@@ -3915,6 +3936,21 @@ fn execute_checks(packet_path: &Path) -> Result<Value, String> {
         println!("{}", json!({"type":"check.completed","check":result}));
         std::io::stdout().flush().map_err(|e| e.to_string())?;
         results.push(result);
+    }
+    if let Some(scan) = privacy.filter(|_| combined) {
+        let verified = (|| {
+            if git(tree, &["rev-parse", "HEAD"])? != expected
+                || !git(tree, &["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+                return Err("Checked source changed during the build".into());
+            }
+            scan.verify(tree)
+        })();
+        let mut row = json!({"kind":"project_privacy","policy_sha256":packet["policy"]["project_workflow"]["privacy_policy_sha256"],"success":verified.is_ok(),"output_withheld":true});
+        match verified {
+            Ok(artifacts) => row["artifacts"] = json!(artifacts),
+            Err(reason) => { row["reason"] = json!(reason); passed = false; }
+        }
+        results.push(row);
     }
     crate::project_resources::finish_generated(tree, &packet["policy"], evidence)?;
     Ok(json!({"schema_version":1,"checked_commit":expected,"checks":results,"passed":passed}))
@@ -4789,6 +4825,87 @@ exit 1
             assert_eq!(blocked_check(&result,&packet).as_ref().map(|(dependency,_)|dependency.name), expected, "{case}");
         }
     }
+    #[test]
+    fn ordinary_project_privacy_checks_the_packaged_output_on_the_checked_revision() {
+        let (_dir, service, mut work) = fixture();
+        let s = &service.session;
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        let rule = "synthetic-private-contact";
+        let config = json!({"identifiers":[{"value":rule}],"artifacts":["dist/app.tar.gz"]});
+        write(&s.project.join(".waywr/privacy.json"), &config, false).unwrap();
+        crate::project_workflow::initialize_with_target(
+            &s.project,
+            "waywr-work",
+            "HEAD",
+            "committed",
+            Some("main"),
+        )
+        .unwrap();
+        work["policy"]["project_workflow"] = crate::project_workflow::policy(s).unwrap().unwrap();
+        let script = "set -eu\nmkdir -p dist\nprintf '%s%s' synthetic- private-contact > dist/payload\ncat dist/payload >&2\ntar -czf dist/app.tar.gz -C dist payload";
+        work["head"] = json!(commit_files(
+            &tree,
+            &[("build.sh", script), (".gitignore", "dist/\n")]
+        ));
+        prepare_development_checks(s, &mut work, vec![vec!["sh".into(), "build.sh".into()]])
+            .unwrap();
+        let directory = op_dir(
+            s,
+            strv(&work, "work_id").unwrap(),
+            strv(&work["pending"], "operation_id").unwrap(),
+        );
+        let packet = directory.join("packet.json");
+        let result = execute_checks(&packet).unwrap();
+        assert_eq!(result["checks"][0]["exit_code"], 0);
+        assert_eq!(
+            result["passed"], false,
+            "archive-only identifier must block combined checks"
+        );
+        assert!(
+            result["checks"][1]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Privacy finding")
+        );
+        assert_eq!(result["checks"][0]["output_withheld"], true);
+        assert!(
+            fs::read(directory.join("checks/0.stderr"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!result.to_string().contains(rule));
+        assert!(!read(&packet).unwrap().to_string().contains(rule));
+
+        let portable_script = script.replace("private-contact", "portable");
+        work["head"] = json!(commit_files(&tree, &[("build.sh", &portable_script)]));
+        prepare_development_checks(s, &mut work, vec![vec!["sh".into(), "build.sh".into()]])
+            .unwrap();
+        let packet = op_dir(
+            s,
+            strv(&work, "work_id").unwrap(),
+            strv(&work["pending"], "operation_id").unwrap(),
+        )
+        .join("packet.json");
+        let mut result = execute_checks(&packet).unwrap();
+        let packet_path = packet;
+        let packet = read(&packet_path).unwrap();
+        assert_eq!(result["passed"], true, "{result}");
+        assert_eq!(
+            result["checks"][1]["artifacts"][0]["sha256"],
+            sha256(&fs::read(tree.join("dist/app.tar.gz")).unwrap())
+        );
+        validate_result(&result, &packet).unwrap();
+        result["checks"].as_array_mut().unwrap().pop();
+        assert!(validate_result(&result, &packet).is_err());
+
+        fs::remove_file(tree.join("dist/app.tar.gz")).unwrap();
+        std::os::unix::fs::symlink(tree.join("dist/payload"), tree.join("dist/app.tar.gz")).unwrap();
+        let blocked = execute_checks(&packet_path).unwrap();
+        assert_eq!(blocked["passed"], false);
+        assert_eq!(blocked["checks"][0]["refused_before_execution"], true);
+        assert!(tree.join("dist/app.tar.gz").is_symlink());
+    }
+
     #[test]
     fn ordinary_combined_checks_run_required_security_recipe() {
         let (_dir, service, mut work) = fixture();

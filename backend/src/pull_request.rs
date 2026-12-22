@@ -731,6 +731,9 @@ pub(crate) fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, S
         .development_record("pull_request", key)?
         .unwrap_or_default();
     let op = field(p, "operation")?;
+    if matches!(op, "prepare" | "publish" | "ready") {
+        crate::project_privacy::confirm_policy(&s.project, &work["policy"]["project_workflow"])?;
+    }
     let direct = work["delivery"]["kind"] == "review-pr";
     let directory = crate::work_repository::root(s, &work);
     let private_call = |program: &str, args: &[&str]| {

@@ -5,6 +5,14 @@ Read the [product roadmap](../roadmap.md) for outcomes and
 slice. This document is the implementation sequence, not a user guide or evidence
 of completed ordinary use.
 
+## Project privacy and release artifacts
+
+The isolated project acceptance builds a release tarball containing a configured
+literal absent from tracked source. The combined check rejects it and accepts
+a clean rebuild. Incoming Git history is checked through the delivery path.
+See [configuration and exact-content exceptions](../ordinary-project-workflow.md#checking-private-identifiers-and-release-tarballs).
+Hosted artifact downloads and earlier published releases are outside this slice.
+
 ## Product order
 
 1. Broad provider/model support through the shared runtime. It is implemented;

@@ -2517,8 +2517,10 @@ name = "waywr-backend"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "regex",
  "reqwest",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Check private project identifiers in incoming Git history and locally built release tarballs. Exceptions apply to exact content.
+
 - Show draft status and local branch differences after PR publication. Confirm a fast-forward or mark the PR ready from `/deliverable`.
 
 - Keep new worker branches private and send a checked repair directly to a selected pull request from `/deliverable`.
