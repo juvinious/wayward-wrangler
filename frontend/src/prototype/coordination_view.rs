@@ -150,11 +150,14 @@ impl App {
         }
         match work["status"].as_str() {
             Some("delivered") => {
-                let headline = if work["delivery"]["kind"] == "github-pr" { "Pull request merged".into() }
+                let pr=self.pr_record(&work["work_id"]);
+                if work["delivery"]["kind"] == "review-pr" && pr["observed_head"].is_null() {
+                    return (format!("Ready to update PR #{}",work["delivery"]["destination"]["number"]),"/deliverable · Review and publish the repair".into());
+                }
+                let headline = if work["delivery"]["kind"] == "review-pr" { format!("PR #{} · {}",pr["number"],pr["phase"].as_str().unwrap_or("updated")) } else if work["delivery"]["kind"] == "github-pr" { "Pull request merged".into() }
                     else if let Some(target) = work["delivery"]["target"].as_str().or(work["main_branch"].as_str()) {
                         format!("Delivered to {target}")
                     } else { "Work delivered".into() };
-                let pr=self.pr_record(&work["work_id"]);
                 let hint=if pr["phase"]=="failed" {"/deliverable · Ask coordinator to fix failed CI"}
                     else if pr.is_object(){"/deliverable · View pull request"}
                     else{"/deliverable · Manage branches or prepare a pull request"};
@@ -215,7 +218,11 @@ impl App {
             text.push_str(&format!("Start with {} project files. ",
                 workflow["input_manifest"]["files"].as_u64().unwrap_or(0)));
         }
-        if workflow["completion"] == "github-pr" {
+        if workflow["completion"] == "review-pr" {
+            let dest = &workflow["pr_destination"];
+            text.push_str(&format!("Prepare the checked repair for {} #{}. You confirm publication in /deliverable.\n",
+                dest["repository"].as_str().unwrap_or("?"),dest["number"]));
+        } else if workflow["completion"] == "github-pr" {
             text.push_str(&format!("Open a PR in {} via {} and {} merge into {target} after checks.\n",
                 workflow["repository"].as_str().unwrap_or("?"),
                 workflow["remote"].as_str().unwrap_or("?"),

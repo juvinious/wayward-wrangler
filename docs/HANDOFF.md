@@ -4,18 +4,15 @@ Start each session by checking the branch. Follow the
 [Git and review boundary](../AGENTS.md#git-and-review-boundary) before editing,
 creating a branch, or performing GitHub operations involving `main`. PR #28 merged at `56e56ac`. The current branch is `feat/pr-delivery-and-ci`.
 
-Checked local deliveries now offer explicit draft PR publication, separate
-base and push remotes, local-only preparation, and an editable coordinator
-request for failed CI. A checked follow-up can update the same PR. The
-isolated acceptance test used real Git branches, a bare remote and simulated
-GitHub responses, including an interrupted create. TUI tests cover explicit
-preview, publication and the repair draft. Hosted publication, real CI status
-and authenticated coordinator repair remain operator verification. The Sumshade
-trial exposed divergent PR and working-branch histories with identical starting
-trees. The service now joins those histories on its integration branch and
-reruns the saved checks. Reopened blocked work and publication to an existing
-PR with a dirty local checkout were exercised in isolated fixtures. The next
-step is branch review. See [draft pull requests](ordinary-project-workflow.md#prepare-a-draft-pull-request).
+New ordinary requests keep worker and integration branches in the project’s
+private Git repository. F3 → Project can select an existing GitHub PR as the
+destination. After checks, `/deliverable` previews and confirms an update to
+that PR. Local delivery and already initialized requests retain their saved
+destinations. The isolated trial exercised two worker submissions, the real
+combined check, publication against a bare remote, and preservation of staged
+and unstaged topic edits. GitHub responses were simulated. Next is operator
+review of the branch and a hosted PR trial. See
+[repair an existing pull request](ordinary-project-workflow.md#repair-an-existing-pull-request).
 
 Worker-reported limitations are now advisory. The active workflow reclassifies
 legacy worker entries and sends a checked closeout back to the coordinator for

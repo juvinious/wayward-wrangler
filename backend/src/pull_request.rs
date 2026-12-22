@@ -44,7 +44,7 @@ fn external(project: &Path, program: &str, args: &[&str]) -> Result<String, Stri
         .map_err(|e| e.to_string())
 }
 
-fn remote_repo(project: &Path, remote: &str, push: bool) -> Result<String, String> {
+pub(crate) fn remote_repo(project: &Path, remote: &str, push: bool) -> Result<String, String> {
     if remote.is_empty()
         || !remote
             .bytes()
@@ -122,6 +122,9 @@ pub fn delivery_baseline(work: &Value) -> Option<&str> {
 }
 
 fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Value, String> {
+    let dest = &work["delivery"]["destination"];
+    let direct = work["delivery"]["kind"] == "review-pr";
+    let storage = if direct { crate::work_repository::root(s,work) } else { s.project.clone() };
     let settings = project_workflow::settings(s)?.unwrap_or_default();
     let remote = field(p, "remote")?;
     let upstream = field(p, "base_remote")?;
@@ -130,7 +133,11 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
     if remote_repo(&s.project, remote, false)? != head_repo {
         return Err("The push and fetch repositories differ on the head remote".into());
     }
-    if settings["repository"]
+    if direct && (dest["remote"] != remote || dest["base_remote"] != upstream
+        || dest["base"] != p["base"] || dest["repository"] != repo || dest["head_repository"] != head_repo) {
+        return Err("The PR destination differs from the approved repository and remotes.".into());
+    }
+    if !direct && settings["repository"]
         .as_str()
         .is_some_and(|r| !r.is_empty() && !r.eq_ignore_ascii_case(&repo))
     {
@@ -166,12 +173,12 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
     }
     let checked = field(&work["delivery"], "commit")?;
     let before = delivery_baseline(work).ok_or("Missing delivery baseline")?;
-    let base_tip = fetch(call, &s.project, upstream, base)?;
+    let base_tip = fetch(call, &storage, upstream, base)?;
     let prior = s
         .development_records("pull_request")?
         .into_iter()
         .find(|r| {
-            r["checked"] == before
+            !direct && r["checked"] == before
                 && r["repository"] == repo
                 && r["head_repository"] == head_repo
                 && r["topic"] == topic
@@ -179,7 +186,12 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
                 && r["number"].is_u64()
                 && matches!(r["phase"].as_str(), Some("failed" | "waiting" | "passed"))
         });
-    let listed = if prior.is_none() {
+    let listed = if direct {
+        let number = dest["number"].as_u64().ok_or("Missing approved PR number")?.to_string();
+        let pr = query(call,&["pr","view",&number,"--repo",&repo,"--json",PR_FIELDS])?;
+        if pr["number"] != dest["number"] { return Err("GitHub returned another PR".into()); }
+        Some(json!([pr]))
+    } else if prior.is_none() {
         query(
             call,
             &[
@@ -207,7 +219,7 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
             pr["state"] == "OPEN"
                 && pr["headRefOid"] == baseline
                 && pr["number"].is_u64()
-                && (p["match_baseline_pr"] == true || name == topic)
+                && (direct || p["match_baseline_pr"] == true || name == topic)
                 && valid_working_branch(name)
                 && !project_workflow::primary_branch(name)
                 && name != base
@@ -219,6 +231,7 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
         })
         .collect();
     let existing = match matches.as_slice() {
+        [] if direct => return Err("The selected PR is no longer open at the approved starting commit and destination. Refresh its head and review a new repair.".into()),
         [] => None,
         [one] => Some(*one),
         several => Some(*several.iter().find(|pr| pr["headRefName"] == topic).ok_or(
@@ -234,27 +247,30 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
         .or_else(|| existing.and_then(|pr| pr["headRefOid"].as_str()))
         .unwrap_or(&base_tip);
     let before = if existing.is_some() { baseline } else { before };
-    let common = git(&s.project, &["merge-base", before, &base_tip])?;
+    let common = git(&storage, &["merge-base", before, &base_tip])?;
     let include = p["include_earlier"] == true && prior.is_none() && existing.is_none();
     let start = if include { common.as_str() } else { before };
-    let tree=local_git(&s.project,&["merge-tree","--write-tree",&format!("--merge-base={start}"),parent,checked])
+    let tree=local_git(&storage,&["merge-tree","--write-tree",&format!("--merge-base={start}"),parent,checked])
         .map_err(|_|"This delivery conflicts with the destination. Integrate and check the changes on the working branch first.".to_owned())?;
     let tree = tree.lines().next().ok_or("Missing PR tree")?;
-    let diff_from = git(&s.project, &["merge-base", &base_tip, parent])?;
+    if direct && tree != git(&storage,&["rev-parse",&format!("{checked}^{{tree}}")])? {
+        return Err("The PR update must contain the exact checked files.".into());
+    }
+    let diff_from = git(&storage, &["merge-base", &base_tip, parent])?;
     let changes = git(
-        &s.project,
+        &storage,
         &["diff", "--stat", "--no-ext-diff", &diff_from, tree, "--"],
     )?;
     if changes.is_empty() {
         return Err("The destination already contains these changes".into());
     }
     let commit = local_git(
-        &s.project,
+        &storage,
         &["commit-tree", tree, "-p", parent, "-m", title, "-m", body],
     )?;
-    project_workflow::check_delivery_content(&s.project, parent, &commit)?;
+    project_workflow::check_delivery_content_in(&s.project, &storage, parent, &commit)?;
     let reference = format!("refs/heads/{topic}");
-    let local = git(&s.project, &["show-ref", "--verify", "--hash", &reference]).ok();
+    let local = git(&storage, &["show-ref", "--verify", "--hash", &reference]).ok();
     let previous = s
         .development_record("pull_request", field(work, "work_id")?)?
         .unwrap_or_default();
@@ -266,11 +282,11 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
         && existing != parent
         && !our_local
     {
-        if git(&s.project, &["rev-parse", &format!("{existing}^{{tree}}")])? != tree {
+        if git(&storage, &["rev-parse", &format!("{existing}^{{tree}}")])? != tree {
             return Err("The local topic branch has different content. Choose a new topic or the matching repair branch.".into());
         }
         // A tree match alone cannot authorize publication of another local commit message.
-        if git(&s.project, &["show", "-s", "--format=%P", existing])? != parent {
+        if git(&storage, &["show", "-s", "--format=%P", existing])? != parent {
             return Err("The existing topic has different history. Choose another branch.".into());
         }
         let advertised = call("git", &["ls-remote", "--heads", remote, &reference])?;
@@ -283,7 +299,7 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
     }
     let earlier = if common != before && prior.is_none() && existing.is_none() {
         git(
-            &s.project,
+            &storage,
             &[
                 "log",
                 "--first-parent",
@@ -302,7 +318,7 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
         "phase":"preview","topic":topic,"repository":repo,"head_repository":head_repo,"base":base,"base_head":base_tip,
         "remote":remote,"base_remote":upstream,"title":title,"body":body,"head":head,"parent":parent,"local_before":local,
         "diff_from":diff_from,"changes":changes,"earlier":earlier,"include_earlier":include,"previous_work":prior.as_ref().map(|r|&r["work_id"]),
-        "baseline_pr":existing.is_some(),"number":prior.as_ref().map(|r|&r["number"]).or_else(||existing.map(|pr|&pr["number"]))});
+        "private_git":direct,"baseline_pr":existing.is_some(),"number":prior.as_ref().map(|r|&r["number"]).or_else(||existing.map(|pr|&pr["number"]))});
     r["match_baseline_pr"] = json!(p["match_baseline_pr"] == true);
     if prior.is_none()
         && p["match_baseline_pr"] == true
@@ -331,14 +347,14 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
                 candidate["topic"] = json!(name);
                 if same_pr(&candidate, pr)
                     && git(
-                        &s.project,
+                        &storage,
                         &["rev-parse", "--verify", &format!("{oid}^{{tree}}")],
                     )
                     .ok()
                     .as_deref()
                         == Some(tree)
                     && (oid == checked
-                        || git(&s.project, &["show", "-s", "--format=%P", oid])
+                        || git(&storage, &["show", "-s", "--format=%P", oid])
                             .ok()
                             .as_deref()
                             == Some(parent))
@@ -364,7 +380,7 @@ fn preview(s: &Session, work: &Value, p: &Value, call: &Transport) -> Result<Val
     }
     // Keep a preview's exact commit reachable before the operator creates a branch.
     local_git(
-        &s.project,
+        &storage,
         &[
             "update-ref",
             &format!("refs/waywr/pr-previews/{}", digest(&work["work_id"])?),
@@ -387,7 +403,7 @@ fn same_pr(r: &Value, pr: &Value) -> bool {
 }
 
 fn apply_status(r: &mut Value, pr: &Value) -> Result<(), String> {
-    if !same_pr(r, pr) || !pr["number"].is_u64() {
+    if !same_pr(r, pr) || !pr["number"].is_u64() || (r["number"].is_u64() && r["number"] != pr["number"]) {
         return Err("GitHub returned a different PR identity".into());
     }
     r["number"] = pr["number"].clone();
@@ -661,13 +677,13 @@ fn publish(s: &Session, r: &mut Value, call: &Transport) -> Result<(), String> {
     apply_status(r, pr)
 }
 
-fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, String> {
+pub(crate) fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, String> {
     let key = field(p, "work_id")?;
     let work = s
         .development_record("workflow", key)?
         .ok_or("Missing delivery")?;
     if work["status"] != "delivered"
-        || work["delivery"]["kind"] != "checked-local"
+        || !matches!(work["delivery"]["kind"].as_str(),Some("checked-local" | "review-pr"))
         || !p["checked"].is_string()
         || p["checked"] != work["delivery"]["commit"]
     {
@@ -677,6 +693,34 @@ fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, String> {
         .development_record("pull_request", key)?
         .unwrap_or_default();
     let op = field(p, "operation")?;
+    let direct = work["delivery"]["kind"] == "review-pr";
+    let directory = crate::work_repository::root(s, &work);
+    let private_call = |program: &str, args: &[&str]| {
+        if program != "git" || !direct { return call(program, args); }
+        let dest = &work["delivery"]["destination"];
+        if directory.canonicalize().map_err(|e|e.to_string())? != directory {
+            return Err("Private Git directory moved".into());
+        }
+        let path = directory.to_str().ok_or("Unsupported Git directory")?;
+        let mut options = vec!["-C".to_owned(),path.to_owned(),"--git-dir".to_owned(),path.to_owned()];
+        for (key,expected,push) in [("remote","head_repository",true),("base_remote","repository",false)] {
+            let name = field(dest,key)?;
+            if remote_repo(&s.project,name,push)? != dest[expected] {
+                return Err("Configured remote changed since approval".into());
+            }
+            let url = git(&s.project,&["remote","get-url",name])?;
+            options.extend(["-c".into(),format!("remote.{name}.url={url}")]);
+            if push {
+                let url = git(&s.project,&["remote","get-url","--push",name])?;
+                options.extend(["-c".into(),format!("remote.{name}.pushurl={url}")]);
+            }
+            if dest["base_remote"] == dest["remote"] { break; }
+        }
+        let mut command: Vec<_> = options.iter().map(String::as_str).collect();
+        command.extend_from_slice(args);
+        call(program,&command)
+    };
+    let call: &Transport = &private_call;
     let mut r = previous.clone();
     if op == "preview"
         && p["preview_token"].is_string()
@@ -716,6 +760,9 @@ fn apply(s: &Session, p: &Value, call: &Transport) -> Result<Value, String> {
         if op == "publish" && r["needs_pr_lookup"] == true {
             return Err("GitHub PR lookup was unavailable. Please preview again before publishing.".into());
         }
+        if direct && (op == "prepare" || r["number"] != work["delivery"]["destination"]["number"] || r["baseline_pr"] != true) {
+            return Err("This delivery can only update the selected existing PR.".into());
+        }
         if op == "prepare" || r["baseline_pr"] != true {
             prepare_local(s, &r)?;
         }
@@ -753,7 +800,7 @@ fn diff_page(s: &Session, p: &Value) -> Result<Value, String> {
     let offset = p["offset"].as_u64().ok_or("Missing diff offset")?;
     const PAGE: u64 = 12 * 1024;
     let mut child = Command::new("git")
-        .current_dir(&s.project)
+        .current_dir(crate::work_repository::root(s,&r))
         .args([
             "diff",
             "--no-color",

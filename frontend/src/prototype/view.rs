@@ -662,7 +662,7 @@ impl App {
             "delivery.pr_failed"|"delivery.pr_passed"|"delivery.pr_status"|"delivery.pr_publishing"=>("Waywr",format!("Pull request · {} · {} · /deliverable",body["topic"].as_str().unwrap_or("delivery"),body["phase"].as_str().unwrap_or("updating"))),
             "delivery.managed"=>("Waywr",format!("{} · {} {}",body["target"].as_str().unwrap_or("Working branch"), match body["operation"].as_str(){Some("merge")=>"merged into",Some("rebase")=>"rebased onto",_=>"deleted after integration into"},body["destination"].as_str().unwrap_or("destination"))),
             "development.followup_deferred"=>("You",format!("Deferred to follow-up · {}",body["name"].as_str().unwrap_or("Worker follow-up"))),
-            "development.delivered"=>("Waywr",if body["delivery"]["kind"]=="github-pr"{format!("Delivery complete · PR merged: {} · local target {}. Inspect the exact merged/candidate commits and history.",body["delivery"]["url"],body["delivery"]["local_target"])}else{format!("Delivery complete · Combined checks passed. Review the result on {}. Open /deliverable when ready to merge.",body["main_branch"].as_str().unwrap_or("main"))}),
+            "development.delivered"=>("Waywr",if body["delivery"]["kind"]=="review-pr"{format!("Ready to update PR #{}. Review and publish in /deliverable.",body["delivery"]["destination"]["number"])}else if body["delivery"]["kind"]=="github-pr"{format!("Delivery complete · PR merged: {} · local target {}. Inspect the exact merged/candidate commits and history.",body["delivery"]["url"],body["delivery"]["local_target"])}else{format!("Delivery complete · Combined checks passed. Review the result on {}. Open /deliverable when ready to merge.",body["main_branch"].as_str().unwrap_or("main"))}),
             "development.promotion_intent"=>("Waywr",format!("Final checks accepted · {} completion queued.",body["kind"].as_str().unwrap_or("selected"))),
             "development.publication_wait"=>("Waywr",format!("PR awaiting checks/review · {}\nNormal GitHub gates apply; the local target has not advanced.",body["publication"]["pr"]["url"])),
             "development.resource_retired"=>("Waywr",format!("Owned resource retired · {}\nExact Git objects retained at {}. Receipts/history remain available.",body["path"],body["archive_ref"])),
@@ -6738,6 +6738,22 @@ mod tests {
         assert_eq!(msg["payload"]["destination_head"],"def");
         assert_eq!(msg["payload"]["source_head"],"abc");
         assert_eq!(msg["payload"]["body"],"Added a tray.");
+    }
+    #[test]
+    fn reviewed_pr_delivery_opens_the_named_update_directly() {
+        let mut app = continuous_app();
+        let dev = &mut app.live.as_mut().unwrap().conversation.as_mut().unwrap()["development"];
+        *dev = json!({"workflows":[{"work_id":"t-scope","status":"delivered","delivery":{
+            "kind":"review-pr","commit":"abc","destination":{"number":7,"repository":"team/app","head_repository":"team/app",
+            "remote":"upstream","base_remote":"upstream","base":"main"}}}],"project_setup":{"observed":{"branches":{"main":"old"}}}});
+        app.command("deliverable");
+        assert!(app.modal_body().1.contains("team/app #7"), "Show which PR will be updated");
+        app.input(key(KeyCode::Enter));
+        let Some(LiveIntent::Dialogue(preview)) = app.take_intent() else { panic!("expected PR preview"); };
+        assert_eq!(preview["payload"]["operation"], "preview");
+        assert_eq!(preview["payload"]["remote"], "upstream");
+        app.input(key(KeyCode::Esc));
+        assert!(app.delivery_draft.is_none());
     }
     #[test]
     fn ordinary_finished_delivery_offers_a_draft_pr_and_failed_ci_repair() {

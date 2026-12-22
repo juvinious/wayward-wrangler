@@ -329,7 +329,7 @@ fn tree(s: &Session, commit: &Value) -> Value {
     commit
         .as_str()
         .and_then(|c| {
-            crate::development::git(&s.project, &["rev-parse", &format!("{c}^{{tree}}")]).ok()
+            crate::development::git(&crate::work_repository::source(s,c), &["rev-parse", &format!("{c}^{{tree}}")]).ok()
         })
         .map(Value::from)
         .unwrap_or_else(|| commit.clone())

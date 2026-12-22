@@ -37,9 +37,9 @@ impl App {
                 workflows
                     .iter()
                     .rev()
-                    .find(|w| w["delivery"]["kind"] == "checked-local")
+                    .find(|w| matches!(w["delivery"]["kind"].as_str(),Some("checked-local" | "review-pr")))
             })
-            .filter(|w| w["status"] == "delivered" && w["delivery"]["kind"] == "checked-local")
+            .filter(|w| w["status"] == "delivered" && matches!(w["delivery"]["kind"].as_str(),Some("checked-local" | "review-pr")))
     }
 
     fn delivery_unavailable(&self) -> Option<&'static str> {
@@ -57,7 +57,7 @@ impl App {
         let Some(work) = self.finished_delivery() else {
             return Some("Choose a completed local delivery");
         };
-        if self.pr_record(&work["work_id"]).is_object() || self.development_view()["project_setup"]["observed"]["remotes"].as_str().is_some_and(|s|!s.is_empty()) {
+        if work["delivery"]["kind"] == "review-pr" || self.pr_record(&work["work_id"]).is_object() || self.development_view()["project_setup"]["observed"]["remotes"].as_str().is_some_and(|s|!s.is_empty()) {
             return None;
         }
         self.local_branch_unavailable(work)
@@ -99,9 +99,8 @@ impl App {
             return;
         };
         let observed = &self.development_view()["project_setup"]["observed"];
-        let Some(branch) = work["delivery"]["target"].as_str() else {
-            return;
-        };
+        let direct = work["delivery"]["kind"] == "review-pr";
+        let branch = work["delivery"]["target"].as_str().unwrap_or("");
         let Some(tips) = observed["branches"].as_object() else {
             return;
         };
@@ -134,7 +133,7 @@ impl App {
         let prefer_pr = branches.is_empty() || self.pr_record(&work["work_id"]).is_object() ||
             self.development_view()["project_setup"]["settings"]["pr_default"]=="draft";
         self.delivery_draft = Some(DeliveryDraft {
-            step: DeliveryStep::Action,
+            step: if direct { DeliveryStep::PullRequest } else { DeliveryStep::Action },
             action: if prefer_pr {3} else {0},
             pr,
             destination,
@@ -161,7 +160,7 @@ impl App {
                 .collect(),
         });
         self.open(Modal::Deliverable);
-        if let Some(name) = missing_target {
+        if !direct && let Some(name) = missing_target {
             self.notice = format!("Target branch {name} is missing locally. Choose a destination or edit F3 → Project.");
         }
     }

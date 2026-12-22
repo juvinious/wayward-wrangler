@@ -99,6 +99,30 @@ or deleting it. Waywr protects primary branches from these two operations.
 Conflicting changes leave both branch tips intact. If either tip moves while
 you review an action, reopen the command to review the current branches.
 
+## Repair an existing pull request
+
+Before approving the repair, open **F3 → 7 Project** and set **Finish work via**
+to **Update existing PR after confirmation**. Set **Existing PR number**, **GitHub
+repository** (for example, `team/app`), **Target branch** (the PR base), and
+**Git push remote**. For a fork, select the base repository's remote under
+**PR base remote**. Set **Starting commit** to the PR head. `HEAD` works when
+your checkout is already at that revision, even with staged or unstaged edits.
+These project settings apply to future approvals until you change them.
+
+New requests keep worker and integration branches in `.waywr/repository.git`.
+The PR repair runs its combined checks there and reports **Ready to update PR
+#…**. Open `/deliverable` and press **Enter** to preview. Waywr verifies the
+open PR's identity and head and shows its branch, push remote and base.
+**D** opens the diff. **Enter update existing PR** publishes the checked files
+to that PR's branch. If its head moved, Waywr stops for a fresh review.
+Your checkout, index and local branches stay available throughout.
+
+Git displays remote-tracking names as `remote/branch`. For example,
+`upstream/fix/privacy-and-release-checks` is the last observed tip of
+`fix/privacy-and-release-checks` on the remote named `upstream`. In
+`/deliverable`, check the observed PR head and CI status to see what reached
+GitHub.
+
 ## Prepare a draft pull request
 
 After a checked local delivery, open `/deliverable` and choose **Pull request…**.

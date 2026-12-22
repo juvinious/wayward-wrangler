@@ -26,6 +26,7 @@ pub fn retire(s: &Session, w: &Value) -> Result<(), String> {
     {
         return Ok(());
     }
+    let repo = crate::work_repository::root(s,w);
     let all = s
         .development_records("unit")?
         .into_iter()
@@ -115,17 +116,17 @@ pub fn retire(s: &Session, w: &Value) -> Result<(), String> {
                 continue;
             }
             let head = git(path, &["rev-parse", "HEAD"])?;
-            if crate::project_workflow::ref_head(&s.project, branch)? != head {
+            if crate::project_workflow::ref_head(&repo, branch)? != head {
                 continue;
             }
             let archive = format!("refs/waywr/archive/{}/{}", t(w, "work_id")?, id);
-            if let Ok(existing) = git(&s.project, &["rev-parse", "--verify", &archive]) {
+            if let Ok(existing) = git(&repo, &["rev-parse", "--verify", &archive]) {
                 if existing != head {
                     return Err("Resource archive identity collision; retain resources".into());
                 }
             } else {
                 git(
-                    &s.project,
+                    &repo,
                     &[
                         "update-ref",
                         &archive,
@@ -155,16 +156,16 @@ pub fn retire(s: &Session, w: &Value) -> Result<(), String> {
             {
                 continue;
             }
-            git(&s.project, &["worktree", "remove", t(u, "worktree")?])?;
+            git(&repo, &["worktree", "remove", t(u, "worktree")?])?;
         }
-        if let Ok(actual) = crate::project_workflow::ref_head(&s.project, branch) {
+        if let Ok(actual) = crate::project_workflow::ref_head(&repo, branch) {
             if actual != head
-                || crate::project_workflow::target_checkout(&s.project, branch)?.is_some()
+                || crate::project_workflow::target_checkout(&repo, branch)?.is_some()
             {
                 continue;
             }
             git(
-                &s.project,
+                &repo,
                 &["update-ref", "-d", &format!("refs/heads/{branch}"), head],
             )?;
         }
@@ -177,6 +178,7 @@ pub fn retire(s: &Session, w: &Value) -> Result<(), String> {
     Ok(())
 }
 fn retire_governing(s: &Session, w: &Value) -> Result<(), String> {
+    let repo = crate::work_repository::root(s,w);
     let id = format!("{}-governing", t(w, "work_id")?);
     let previous = s.development_record("cleanup", &id)?;
     if previous.as_ref().is_some_and(|r| r["status"] == "retired") {
@@ -187,7 +189,7 @@ fn retire_governing(s: &Session, w: &Value) -> Result<(), String> {
     let head = t(w, "head")?;
     let Some(_locks) = cleanup_locks(&s.workflow.state)? else { return Ok(()) };
     let mut record=previous.unwrap_or(json!({"work_id":w["work_id"],"request_id":w["request_id"],"path":path,"branch":branch,"head":head,"status":"checking"}));
-    if let Some(owner) = crate::project_workflow::target_checkout(&s.project, branch)? {
+    if let Some(owner) = crate::project_workflow::target_checkout(&repo, branch)? {
         if owner != path {
             record["status"] = json!("retained");
             record["reason"] = json!(format!(
@@ -230,13 +232,13 @@ fn retire_governing(s: &Session, w: &Value) -> Result<(), String> {
         return Ok(());
     }
     let archive = format!("refs/waywr/archive/{}/governing", t(w, "work_id")?);
-    if let Ok(saved) = git(&s.project, &["rev-parse", "--verify", &archive]) {
+    if let Ok(saved) = git(&repo, &["rev-parse", "--verify", &archive]) {
         if saved != head {
             return Err("Governing archive collision; resources retained".into());
         }
     } else {
         git(
-            &s.project,
+            &repo,
             &[
                 "update-ref",
                 &archive,
@@ -250,16 +252,16 @@ fn retire_governing(s: &Session, w: &Value) -> Result<(), String> {
     s.development_save("cleanup", &id, &record, "development.cleanup_intent")?;
     if path.exists() {
         git(
-            &s.project,
+            &repo,
             &["worktree", "remove", t(w, "integration_worktree")?],
         )?;
     }
-    if let Ok(current) = crate::project_workflow::ref_head(&s.project, branch) {
+    if let Ok(current) = crate::project_workflow::ref_head(&repo, branch) {
         if current != head {
             return Err("Governing branch changed after delivery; no deletion".into());
         }
         git(
-            &s.project,
+            &repo,
             &["update-ref", "-d", &format!("refs/heads/{branch}"), head],
         )?;
     }

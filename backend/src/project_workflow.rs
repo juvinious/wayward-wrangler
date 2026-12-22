@@ -164,7 +164,7 @@ pub fn validate(v: &Value) -> Result<(), String> {
         )
         || !matches!(
             v["completion"].as_str(),
-            Some("checked-local" | "github-pr")
+            Some("checked-local" | "review-pr" | "github-pr")
         )
         || !v["human_validation"].is_boolean()
         || !matches!(
@@ -184,6 +184,12 @@ pub fn validate(v: &Value) -> Result<(), String> {
         if !valid_working_branch(target) {
             return Err("Invalid or reserved working branch".into());
         }
+    }
+    if v["completion"] == "review-pr" && (v["pr_number"].as_str().and_then(|n| n.parse::<u64>().ok()).is_none_or(|n| n == 0)
+        || v["baseline_input"] != "committed" || v["remote"].as_str().is_none_or(str::is_empty)
+        || v["repository"].as_str().is_none_or(str::is_empty)
+        || !v["merge_target"].as_str().is_some_and(valid_working_branch)) {
+        return Err("For an existing PR choose its number, repository, push remote, base branch and committed starting revision.".into());
     }
     if v["completion"] == "github-pr" {
         if !matches!(
@@ -308,6 +314,27 @@ pub fn policy(s: &Session) -> Result<Option<Value>, String> {
     if v["completion"] == "checked-local" {
         v["human_validation"] = json!(review_before_local_delivery(&v, origin_default(&s.project).as_deref()));
     }
+    if v["completion"] == "review-pr" {
+        let remote = text(&v,"remote")?;
+        let upstream = v["pr_base_remote"].as_str().filter(|r| !r.is_empty()).unwrap_or(remote);
+        let repo = crate::pull_request::remote_repo(&s.project, upstream, false);
+        let fork = crate::pull_request::remote_repo(&s.project, remote, true);
+        let mut blockers = Vec::new();
+        for result in [&repo, &fork] {
+            if let Err(reason) = result { blockers.push(reason.clone()); }
+        }
+        if let Ok(base) = &repo && !base.eq_ignore_ascii_case(text(&v,"repository")?) {
+            blockers.push("PR base remote differs from the selected repository".into());
+        }
+        if head.is_none() { blockers.push("Choose the existing PR head as the starting commit".into()); }
+        v["pr_destination"] = json!({"number":text(&v,"pr_number")?.parse::<u64>().map_err(|e|e.to_string())?,
+            "repository":repo.ok(),"head_repository":fork.ok(),"base":v["merge_target"],"remote":remote,"base_remote":upstream});
+        v["baseline_commit"] = json!(head);
+        v["human_validation"] = json!(false);
+        v["ready"] = json!(blockers.is_empty());
+        v["blockers"] = json!(blockers);
+        return Ok(Some(v));
+    }
     let target = v["target"].as_str().map(str::to_owned);
     let target_head = target.as_ref().and_then(|t| {
         git(
@@ -429,6 +456,10 @@ pub fn baseline(s: &Session, w: &Value) -> Result<Option<(String, String, String
         return Ok(None);
     }
     require_ready(&w["policy"])?;
+    if p["completion"] == "review-pr" {
+        let commit = text(p,"baseline_commit")?.to_owned();
+        return Ok(Some((commit.clone(),format!("PR #{}",p["pr_destination"]["number"]),commit)));
+    }
     let target = text(p, "target")?.to_owned();
     let mut base = p["baseline_commit"].as_str().map(str::to_owned);
     if p["baseline_input"] == "initialize-files" {
@@ -697,8 +728,12 @@ pub(crate) fn checkout_blocker(
 /// Inspect committed bytes, including intermediate revisions and tracked binaries.
 /// Keep matched content and the operator's paths out of workflow records.
 pub(crate) fn check_delivery_content(project: &Path, base: &str, tip: &str) -> Result<(), String> {
+    check_delivery_content_in(project, project, base, tip)
+}
+
+pub(crate) fn check_delivery_content_in(project: &Path, repo: &Path, base: &str, tip: &str) -> Result<(), String> {
     let range = format!("{base}..{tip}");
-    let objects = git(project, &[
+    let objects = git(repo, &[
         "rev-list", "--objects", "--no-object-names", "--filter=object:type=blob",
         "--filter-provided-objects", &range,
     ])?;
@@ -711,7 +746,7 @@ pub(crate) fn check_delivery_content(project: &Path, base: &str, tip: &str) -> R
     }
     for batch in blobs.chunks(128) {
         let mut grep = Command::new("git");
-        grep.current_dir(project).args(["grep", "--threads=1", "--no-textconv", "--no-color", "-aFl"]);
+        grep.current_dir(repo).args(["grep", "--threads=1", "--no-textconv", "--no-color", "-aFl"]);
         for root in &roots {
             // The separator keeps sibling paths with a common name prefix distinct.
             grep.arg("-e").arg(root.join(""));
@@ -719,7 +754,7 @@ pub(crate) fn check_delivery_content(project: &Path, base: &str, tip: &str) -> R
         reject_blob_match(grep, batch, "machine-specific path")?;
 
         let mut secrets = Command::new("git");
-        secrets.current_dir(project).env("LC_ALL", "C").args([
+        secrets.current_dir(repo).env("LC_ALL", "C").args([
             "grep", "--threads=1", "--no-textconv", "--no-color", "-aEl",
             "-e", "-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----",
             "-e", "(gh[pousr]_[[:alnum:]]{36}|github_pat_[[:alnum:]_]{82})([^[:alnum:]_]|$)",

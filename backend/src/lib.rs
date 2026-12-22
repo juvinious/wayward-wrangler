@@ -64,3 +64,5 @@ pub mod project_resources;
 
 pub mod project_publication;
 pub mod ipc_limits;
+
+mod work_repository;

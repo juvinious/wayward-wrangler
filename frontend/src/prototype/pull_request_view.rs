@@ -106,6 +106,12 @@ impl App {
                 fields[k] = value.clone();
             }
         }
+        if work["delivery"]["kind"] == "review-pr" {
+            let dest = &work["delivery"]["destination"];
+            for k in ["number","repository","head_repository","base","remote","base_remote"] {
+                fields[k] = dest[k].clone();
+            }
+        }
         PrForm {
             fields,
             editing: None,
@@ -131,24 +137,22 @@ impl App {
         if let Some(field) = d.pr.editing {
             return (format!("Edit PR {field}"), String::new());
         }
-        let mut text = format!(
-            "{} → {}/{}\nPush to {}/{}\n\n{}\n{}",
-            f["topic"].as_str().unwrap_or(""),
-            r["repository"]
-                .as_str()
-                .unwrap_or(f["base_remote"].as_str().unwrap_or("")),
-            f["base"].as_str().unwrap_or(""),
-            f["head_repository"]
-                .as_str()
-                .or(f["remote"].as_str())
-                .unwrap_or(""),
-            f["topic"].as_str().unwrap_or(""),
-            f["title"].as_str().unwrap_or(""),
-            f["body"].as_str().unwrap_or("")
-        );
+        let direct = d.pr.fields["number"].is_u64();
+        let mut text = String::new();
+        if direct {
+            text.push_str(&format!("Update {} #{}\n",d.pr.fields["repository"].as_str().unwrap_or(""),d.pr.fields["number"]));
+        }
+        if !direct || r["topic"].is_string() {
+            text.push_str(&format!("PR branch  {}\n",f["topic"].as_str().unwrap_or("")));
+        }
+        let remote = f["remote"].as_str().unwrap_or("");
+        let push = f["head_repository"].as_str().map(|repo| format!("{remote} ({repo})")).unwrap_or_else(||remote.to_owned());
+        text.push_str(&format!("Push remote  {push}\nBase branch  {} in {}\n\n{}\n{}",f["base"].as_str().unwrap_or(""),
+            f["repository"].as_str().or(f["base_remote"].as_str()).unwrap_or(""),
+            f["title"].as_str().unwrap_or(""), f["body"].as_str().unwrap_or("")));
         let phase = d.pr.phase(r);
         if phase.is_empty() {
-            text.push_str("\n\nPreview the upstream changes before creating the branch.");
+            text.push_str(if direct {"\n\nPreview the checked repair against the current PR head."} else {"\n\nPreview the upstream changes before creating the branch."});
             if f["include_earlier"] == true {
                 text.push_str("\nIncludes earlier unpublished work.");
             }
@@ -157,7 +161,7 @@ impl App {
                 "\n\nChecked delivery {} · PR head {}\n{}\n\n{}",
                 d.checked,
                 r["head"].as_str().unwrap_or(""),
-                if phase == "prepared" {
+                if phase == "prepared" && direct { "Awaiting explicit PR update" } else if phase == "prepared" {
                     "Topic branch prepared locally"
                 } else if phase == "publishing" {
                     "Publication pending · Enter to reconcile and continue"
@@ -175,7 +179,7 @@ impl App {
             if r["needs_pr_lookup"] == true {
                 text.push_str("\nGitHub PR lookup was unavailable. Press P to preview again before publishing.");
             }
-            if phase != "publishing" {
+            if phase != "publishing" && !direct {
                 text.push_str("\n\nN edit topic · T edit title · B edit body");
             }
             if let Some(earlier) = r["earlier"].as_str().filter(|v| !v.is_empty()) {
@@ -244,6 +248,7 @@ impl App {
             "preview" => "Enter publish draft · L local only · D diff · P preview · Esc back",
             "prepared" => "Enter publish draft · D diff · P preview · Esc back",
             "publishing" => "Enter resume publication · Esc back",
+            "" if d.pr.fields["number"].is_u64() => "Enter preview · T title · B body · Esc back",
             "" => "Enter preview · N topic · T title · B body · I earlier commits · Esc back",
             _ => "R refresh checks · PgUp/PgDn read · Esc back",
         }
@@ -332,6 +337,11 @@ impl App {
         }
         let op = match k.code {
             KeyCode::Esc => {
+                if d.pr.fields["number"].is_u64() {
+                    self.delivery_draft = None;
+                    self.modal = Modal::None;
+                    return;
+                }
                 d.step = DeliveryStep::Action;
                 return;
             }
@@ -346,7 +356,7 @@ impl App {
                 self.modal_scroll = self.modal_scroll.saturating_sub(6);
                 return;
             }
-            KeyCode::Char('n' | 't' | 'b') if editable => {
+            KeyCode::Char('n' | 't' | 'b') if editable && (k.code != KeyCode::Char('n') || !d.pr.fields["number"].is_u64()) => {
                 let field = match k.code {
                     KeyCode::Char('n') => "topic",
                     KeyCode::Char('t') => "title",
@@ -361,7 +371,7 @@ impl App {
                 d.pr.editing = Some(field);
                 return;
             }
-            KeyCode::Char('i') if editable => {
+            KeyCode::Char('i') if editable && !d.pr.fields["number"].is_u64() => {
                 d.pr.fields["include_earlier"] =
                     serde_json::json!(d.pr.fields["include_earlier"] != true);
                 d.pr.edited = true;
@@ -411,7 +421,7 @@ impl App {
             KeyCode::Enter if phase.is_empty() => "preview",
             KeyCode::Char('p') if editable => "preview",
             KeyCode::Enter if matches!(phase, "preview" | "prepared" | "publishing") => "publish",
-            KeyCode::Char('l') if phase == "preview" => "prepare",
+            KeyCode::Char('l') if phase == "preview" && !d.pr.fields["number"].is_u64() => "prepare",
             KeyCode::Enter | KeyCode::Char('r') if r["number"].is_u64() => "refresh",
             _ => return,
         };

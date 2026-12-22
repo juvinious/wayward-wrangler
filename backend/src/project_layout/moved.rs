@@ -39,9 +39,14 @@ pub fn finish_project_move(project: &Path, state: &Path, key: &str) -> Result<()
 }
 
 fn repair_worktrees(old: &Path, project: &Path) -> Result<(), String> {
+    repair_links(old,project,Path::new(".git"))?;
+    repair_links(old,project,Path::new(".waywr/repository.git"))
+}
+
+fn repair_links(old: &Path, project: &Path, metadata: &Path) -> Result<(), String> {
     // Git's administrative back-pointers let us locate retained dirty worktrees
     // even when the moved worktree's own .git file no longer resolves.
-    let admin = project.join(".git/worktrees");
+    let admin = project.join(metadata).join("worktrees");
     if !admin.try_exists().map_err(err)? {
         return Ok(());
     }
@@ -83,7 +88,7 @@ fn repair_worktrees(old: &Path, project: &Path) -> Result<(), String> {
                 .strip_prefix("gitdir: ")
                 .ok_or("Invalid worktree Git link")?,
         );
-        if target != old.join(".git/worktrees").join(item.file_name()) && target != admin_path {
+        if target != old.join(metadata).join("worktrees").join(item.file_name()) && target != admin_path {
             return Err("Moved worktree points to different Git metadata".into());
         }
         paths.push(moved.parent().ok_or("Invalid worktree path")?.to_owned());
@@ -91,8 +96,10 @@ fn repair_worktrees(old: &Path, project: &Path) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
-    let result = Command::new("git")
-        .current_dir(project)
+    let mut command = Command::new("git");
+    command.current_dir(project);
+    if metadata != Path::new(".git") { command.arg("--git-dir").arg(project.join(metadata)); }
+    let result = command
         .args(["worktree", "repair"])
         .args(&paths)
         .output()

@@ -53,8 +53,13 @@ credentials are changed. Worktrees remain a trusted-client/same-UID boundary.
 
 One explicit exact scope/policy approval creates a parent development record. Routine
 assignments/checks/commits/integration then need no repeated approval. Workers own
-separate task branches/worktrees under `.waywr/worktrees/`; canonical state
-stays in the original project. Readable request namespaces identify the combined
+separate task checkouts under `.waywr/worktrees/`. New ordinary requests record
+their Git ownership at initialization. A project-private bare repository at
+`.waywr/repository.git` owns their task branches, integration and archive refs.
+Previously initialized requests continue in their recorded repository.
+Checked local delivery transfers the required Git objects before advancing the
+approved branch. Existing-PR delivery retains the checked revision privately
+until the operator previews and confirms the update. Readable request namespaces identify the combined
 branch and worker refs; legacy refs remain with a checked named result alias.
 Coordinator context and Inspect distinguish the combined preview checkout from main.
 New setup freezes a committed baseline and named target with completion/validation
