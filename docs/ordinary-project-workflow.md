@@ -196,11 +196,12 @@ To discuss another way to verify the work, use `/reply` on the request.
 
 Use `/defer` to open two lists. Left and Right switch between them.
 
-- **Closeout** shows open worker follow-ups for the selected request when its
-  combined checks have passed and the coordinator is waiting for an answer.
-  Read the coordinator’s question and the originating task to decide which item
-  belongs in a later request. Press Enter to defer that item and resume closeout.
-  Other open items can still block delivery.
+- **Worker notes** shows limitations reported by workers when checks have passed
+  and the coordinator has an open question. These notes never require individual
+  decisions. The coordinator compares them with the approved requirements and
+  later evidence, arranges any missing in-scope work, and summarizes limitations
+  at delivery. Press Enter only to save a note you want to revisit. Answer the
+  coordinator separately if it still needs a decision.
 - **Deferred** shows saved items from across the project, including completed
   requests. Select an item and press Enter to draft a new request. You can edit
   it, send it for planning, or leave it as a draft. The original deferral stays

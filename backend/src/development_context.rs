@@ -171,6 +171,7 @@ fn compact_workflow(w: &Value) -> Result<Value, String> {
         "last_coordinator_result",
         "last_obsolete_result",
         "interrupted_coordinator",
+        "closeout_reassessment",
         "workspace_recoveries",
         "generated_resources",
         "checks",
@@ -184,7 +185,7 @@ fn compact_workflow(w: &Value) -> Result<Value, String> {
     out["source_record"] =
         json!({"sha256":hash(w)?,"evidence_id":"workflow","omitted_fields":omitted});
     if let Some(all) = out["obligations"].as_array() {
-        out["obligations"]=json!(all.iter().map(|o|{
+        out["obligations"]=json!(all.iter().filter(|o| o["status"] != "reported").map(|o|{
         if o["status"]!="resolved" {o.clone()} else {json!({"name":o["name"],"status":o["status"],"owner":o["owner"],"resolution_ref":hash(&o["resolution"]).ok()})}
     }).collect::<Vec<_>>());
     }
@@ -483,6 +484,10 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
         packet["working_summary"]["delivery_history"] = json!({"joined":w["history_alignment"]["joined"],
             "state":w["history_alignment"]["state"],"previous_question":w["history_alignment"]["previous_question"]["prompt"],
             "guidance":"Waywr joined the approved equivalent starting histories on the integration branch. Reassess any unanswered question against the fresh checks. Preserve open requirements; no human answer or waiver was recorded."});
+    }
+    if packet["operation_kind"] == "development-coordinator" && w["closeout_reassessment"].is_object() {
+        packet["working_summary"]["closeout_reassessment"] = json!({"previous_question":w["closeout_reassessment"]["previous_question"]["prompt"],
+            "guidance":"This question predates the separation of worker reports from requirements. No user answer was recorded. Reassess against the approved scope and all later evidence. Ask again only if a substantive decision remains."});
     }
     packet["working_summary"]["integration_checkout"] = crate::development::integration_checkout(s,&w);
     if packet["operation_kind"]=="development-coordinator" { packet["convergence"] = crate::development::convergence(s,&w,&all); }

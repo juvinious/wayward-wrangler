@@ -17,6 +17,12 @@ reruns the saved checks. Reopened blocked work and publication to an existing
 PR with a dirty local checkout were exercised in isolated fixtures. The next
 step is branch review. See [draft pull requests](ordinary-project-workflow.md#prepare-a-draft-pull-request).
 
+Worker-reported limitations are now advisory. The active workflow reclassifies
+legacy worker entries and sends a checked closeout back to the coordinator for
+one reassessment. Assigned requirements and explicit deferrals retain their
+status. The Sumshade trial exposed 26 open worker entries on one PR repair.
+The changed service has not been run against that live request.
+
 The TUI now retrieves saved worker follow-ups across the project after
 delivery. The picker shows the originating request and task and supports
 categories, including labeling older deferrals. Enter on a saved item opens

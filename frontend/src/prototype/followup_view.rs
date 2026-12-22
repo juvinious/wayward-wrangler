@@ -148,7 +148,7 @@ impl App {
             return (title, String::new());
         };
         let mut body = format!(
-            "{} Closeout ({})    {} Deferred ({})\nType to filter: {}",
+            "{} Worker notes ({})    {} Deferred ({})\nType to filter: {}",
             if picker.browsing_saved { " " } else { "›" },
             picker.open.len(),
             if picker.browsing_saved { "›" } else { " " },
@@ -187,7 +187,7 @@ impl App {
         if picker.browsing_saved {
             body.push_str("\n\nAlready deferred. Enter opens an editable new request.");
         } else {
-            body.push_str("\n\nEnter defers only this item and resumes closeout.");
+            body.push_str("\n\nOptional. Enter saves this note for a later request.");
             if !picker.question.is_empty() {
                 body.push_str(&format!("\n\nCoordinator asks: {}", picker.question));
             }
@@ -203,7 +203,7 @@ impl App {
             Some(picker) if picker.browsing_saved => {
                 "←/→ list · ↑/↓ item · Ctrl-G category · Enter draft · Esc back"
             }
-            _ => "←/→ list · ↑/↓ item · Ctrl-G category · Enter defer · Esc back",
+            _ => "←/→ list · ↑/↓ item · Ctrl-G category · Enter save · Esc back",
         }
     }
 

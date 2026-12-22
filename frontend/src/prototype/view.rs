@@ -1644,7 +1644,7 @@ impl App {
         }
     }
     fn enabled_reason(&self, name: &str) -> Option<&'static str> {
-        if name=="defer" {return (self.deferrable_items().is_none() && !self.has_saved_followups()).then_some("No eligible closeout items or saved follow-ups");}
+        if name=="defer" {return (self.deferrable_items().is_none() && !self.has_saved_followups()).then_some("No worker notes or saved follow-ups available");}
         if name=="deliverable" {return self.delivery_unavailable();}
         if name=="roles" {return (self.development_view()["providers"]["schema_version"] != 1).then_some("Open a project with team profiles")}
         if name=="mode"{return (!self.continuous_mode()).then_some("Available in project conversation")}
@@ -3311,7 +3311,7 @@ impl App {
             } else if delivery_banner {
                 "F9  File instructions · Waywr rechecks automatically"
             } else if branch_review_banner { "Shift+← review options · F9  Open inbox"
-            } else if direct_reply && self.deferrable_items().is_some() { "Shift+← reply · /defer worker follow-up · F9 inbox" } else if direct_reply { "Shift+← reply here · F9  Open inbox" }
+            } else if direct_reply { "Shift+← reply here · F9  Open inbox" }
             else if pending_count > 1 { "Shift+← or F9  Open inbox" }
             else if self.focus == Focus::Activity { "Enter  Open inbox" } else { "F9  Open inbox" };
             Self::draw_line(frame, Rect::new(0,activity_y+1+question_rows,screen.width,1), hint, base.fg(accent));

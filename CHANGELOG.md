@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Worker-reported limitations no longer block delivery or require individual deferrals. Active requests reassess old closeout questions.
+
 - Recheck PR repairs automatically when the working branch and PR started with identical files under different commits. The delivery preview can update the existing PR even when it was opened outside Waywr.
 
 - Preview a checked delivery in `/deliverable`, prepare a local topic branch or publish a draft GitHub PR, and send failed CI checks to the coordinator for a repair on the same PR.
