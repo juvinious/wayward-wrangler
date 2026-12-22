@@ -47,7 +47,7 @@ pub(super) fn verify_saved_checkout(
             tree,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )? != git(
-            &s.project,
+            &crate::work_repository::root(s,work),
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?
         || git(tree, &["symbolic-ref", "--short", "HEAD"])? != strv(unit, "branch")?

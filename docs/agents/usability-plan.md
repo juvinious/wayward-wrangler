@@ -57,7 +57,37 @@ uses saved receipts and a fixture worker result. Live account exhaustion remains
 unverified. Keep discussion grants, request policy and task pins distinct when
 extending routing. See [delegated verification](task-profile-routing.md#delegated-verification) for tester routing, observed results and verification limits.
 
+## Assignment sizing and communication
+
+Proposed next feature for new projects. The configured worker maximum is a
+ceiling. A small edit should use one implementation assignment. Split a larger
+request where work can proceed independently or has a clear handoff. Give each
+assignment its own acceptance criteria, relevant files and dependency results.
+Keep required independent review and QA in either case.
+
+When one assignment needs another's input, route a short, addressed question
+and reply through the project service. Keep the exchange scoped to the same
+request, visible to its coordinator, and available after detach or restart.
+A running agent should be able to receive the answer at a supported input
+boundary. A waiting assignment should leave capacity for the agent that can
+answer. Avoid broadcasting full transcripts or requiring every assignment to
+discuss every change.
+
+Acceptance example: an implementation worker asks its sibling to clarify an
+interface. The reviewer and tester then compare the behavior and agree which
+case to check. Preserve each role's findings and evidence, including any
+disagreement for the coordinator to resolve. Agreement alone does not sign
+off a revision. A simple independent task should complete without any exchange.
+
 ## Workflow recovery checkpoint
+
+For recurring delivery failures, the service should verify the cause, apply
+a scoped repair when it can prove the result, and report the outcome to the
+coordinator. For unfamiliar failures, a proposed troubleshooting assignment
+would let the coordinator delegate inspection of the affected task's Git
+state, check results and receipts. It would return a diagnosis and a suggested
+service operation. Ask the user when the alternatives would change their work
+or require additional authority. A separate troubleshooting role is still a proposal.
 
 The operator confirmed the live task recovered and completed after its request
 log exceeded the old reader limit. Waywr rebuilds model-facing history from

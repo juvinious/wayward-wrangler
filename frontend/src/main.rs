@@ -716,7 +716,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
                 alert_cursor = seq;
                 let body = &event["body"];
                 let ring = match event["type"].as_str() {
-                    Some("development.delivered" | "conversation.question") => true,
+                    Some("development.delivered" | "conversation.question" | "delivery.pr_failed" | "delivery.pr_passed") => true,
                     Some("development.coordinator_decision" | "development.attention" | "development.combined_checks")
                         if body["question"]["prompt"].is_string() => {
                         body["work_id"].as_str().is_some_and(|work|
@@ -818,6 +818,7 @@ fn run_ui(socket: String, key: String, release: String, title: String, outbox_di
                         update.body["message"].as_str().unwrap_or("Inspect this project's service"));
                 },
                 "command_result"=>{
+                    if let Some(page)=update.body.get("pr_diff"){app.receive_pr_diff(page);}
                     app.inbox_reply_result(&update.request_id,&update.body);
                     app.provider_command_result(&update.request_id,&update.body);
                     app.interrupt_command_result(&update.request_id,&update.body);

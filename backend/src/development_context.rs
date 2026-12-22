@@ -30,10 +30,10 @@ pub const MEMORY_INSTRUCTION: &str = "Working memory v2: evidence_pages retains 
 fn compact(v: &Value) -> Result<Vec<u8>, String> {
     serde_json::to_vec(v).map_err(|e| e.to_string())
 }
-fn git_snapshot(s: &Session, args: &[&str]) -> Result<Value, String> {
+fn git_snapshot(s: &Session, commit: &str, args: &[&str]) -> Result<Value, String> {
     let mut child = Command::new("git")
         .arg("-C")
-        .arg(&s.project)
+        .arg(crate::work_repository::source(s, commit))
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -171,6 +171,7 @@ fn compact_workflow(w: &Value) -> Result<Value, String> {
         "last_coordinator_result",
         "last_obsolete_result",
         "interrupted_coordinator",
+        "closeout_reassessment",
         "workspace_recoveries",
         "generated_resources",
         "checks",
@@ -184,7 +185,7 @@ fn compact_workflow(w: &Value) -> Result<Value, String> {
     out["source_record"] =
         json!({"sha256":hash(w)?,"evidence_id":"workflow","omitted_fields":omitted});
     if let Some(all) = out["obligations"].as_array() {
-        out["obligations"]=json!(all.iter().map(|o|{
+        out["obligations"]=json!(all.iter().filter(|o| o["status"] != "reported").map(|o|{
         if o["status"]!="resolved" {o.clone()} else {json!({"name":o["name"],"status":o["status"],"owner":o["owner"],"resolution_ref":hash(&o["resolution"]).ok()})}
     }).collect::<Vec<_>>());
     }
@@ -329,7 +330,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
         }
         if let (Some(base), Some(head)) = (u["base_commit"].as_str(), u["result_commit"].as_str()) {
             let meta = git_snapshot(
-                s,
+                s, head,
                 &["diff", "--no-ext-diff", "--no-textconv", base, head],
             )?;
             add_meta(
@@ -346,7 +347,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
         if c.len() != 40 || !c.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Evidence requires exact commit IDs".into());
         }
-        let tree = git_snapshot(s, &["ls-tree", "-r", "--name-only", &c])?;
+        let tree = git_snapshot(s, &c, &["ls-tree", "-r", "--name-only", &c])?;
         add_meta(
             &mut entries,
             &format!("tree:{c}"),
@@ -355,7 +356,7 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
             tree,
             json!({"commit":c}),
         );
-        let index=crate::project_knowledge::index(&s.project,&c)?;
+        let index=crate::project_knowledge::index(&crate::work_repository::source(s,&c),&c)?;
         add(s,&mut entries,&format!("project-index:{c}"),"knowledge","Complete eligible project path/instruction/convention map",&index,json!({"commit":c}))?;
         entries.push(json!({"id":format!("source:{c}"),"kind":"source","commit":c,"title":"Read a tracked blob at this exact commit using path; no filesystem traversal"}));
     }
@@ -476,9 +477,18 @@ pub fn prepare(s: &Session, directory: &Path, packet: &mut Value) -> Result<(), 
     packet["working_summary"] = json!({"prior_turn":if packet["operation_kind"]=="development-coordinator" && w["context_summary"].is_object() {w["context_summary"].clone()} else if active {previous["summary"].clone()} else {Value::Null},"source_request":if discussion&&!service_continuation||previous["source_request"].is_null(){packet["selected_context"]["current_message"].clone()}else{previous["source_request"].clone()},"goal":packet["requirements"]["objective"],"head":w["head"],"status":w["status"],"attention":w["attention"],"unresolved_findings":previous["unresolved_findings"]});
     if let Some(commit)=w["head"].as_str().or(packet["assignment"]["base_commit"].as_str()) {
         let paths=if let Some(paths)=packet["assignment"]["paths"].as_array(){paths.iter().filter_map(|p|p.as_str().map(str::to_owned)).collect::<Vec<_>>()}else{packet["review_targets"].as_array().into_iter().flatten().flat_map(|u|u["paths"].as_array().into_iter().flatten()).filter_map(|p|p.as_str().map(str::to_owned)).collect::<Vec<_>>()};
-        packet["applicable_instructions"]=json!(crate::project_knowledge::applicable(&s.project,commit,&paths)?);
+        packet["applicable_instructions"]=json!(crate::project_knowledge::applicable(&crate::work_repository::source(s,commit),commit,&paths)?);
     }
     if w["policy"]["project_workflow"].is_object(){packet["ordinary_project_contract"]=json!(1);}
+    if packet["operation_kind"] == "development-coordinator" && w["history_alignment"].is_object() {
+        packet["working_summary"]["delivery_history"] = json!({"joined":w["history_alignment"]["joined"],
+            "state":w["history_alignment"]["state"],"previous_question":w["history_alignment"]["previous_question"]["prompt"],
+            "guidance":"Waywr joined the approved equivalent starting histories on the integration branch. Reassess any unanswered question against the fresh checks. Preserve open requirements; no human answer or waiver was recorded."});
+    }
+    if packet["operation_kind"] == "development-coordinator" && w["closeout_reassessment"].is_object() {
+        packet["working_summary"]["closeout_reassessment"] = json!({"previous_question":w["closeout_reassessment"]["previous_question"]["prompt"],
+            "guidance":"This question predates the separation of worker reports from requirements. No user answer was recorded. Reassess against the approved scope and all later evidence. Ask again only if a substantive decision remains."});
+    }
     packet["working_summary"]["integration_checkout"] = crate::development::integration_checkout(s,&w);
     if packet["operation_kind"]=="development-coordinator" { packet["convergence"] = crate::development::convergence(s,&w,&all); }
     if packet["finding_contract"]==1{packet["working_summary"]["unresolved_findings"]=json!(packet["prior_findings"].as_array().into_iter().flatten().filter(|f|f["disposition"]=="blocking").map(|f|f["text"].clone()).collect::<Vec<_>>());}
@@ -681,7 +691,7 @@ pub(crate) fn page(s: &Session, manifest: &Value, request: &Request) -> Result<V
             .as_str()
             .ok_or("Missing frozen source commit")?;
         git_snapshot(
-            s,
+            s, commit,
             &["cat-file", "blob", &format!("{commit}:{}", request.path)],
         )?
     } else {

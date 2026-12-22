@@ -1,4 +1,4 @@
-const PROJECT_FIELDS: [(&str, &str); 12] = [
+const PROJECT_FIELDS: [(&str, &str); 15] = [
     ("baseline", "Starting commit"),
     ("baseline_input", "Starting files"),
     ("target", "Working branch (receives checked work)"),
@@ -7,10 +7,13 @@ const PROJECT_FIELDS: [(&str, &str); 12] = [
     ("human_validation", "Human review"),
     ("retention", "Worker checkouts"),
     ("generated_outputs", "Generated output folders"),
-    ("remote", "Git remote"),
+    ("remote", "Git push remote"),
     ("repository", "GitHub repository"),
     ("merge_method", "PR merge method"),
     ("command_recipes", "Project commands"),
+    ("pr_default", "After local delivery"),
+    ("pr_base_remote", "PR base remote"),
+    ("pr_number", "Existing PR number"),
 ];
 
 impl App {
@@ -113,6 +116,10 @@ impl App {
                 }
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
+                if field == "human_validation" && self.project_draft()["completion"] == "review-pr" {
+                    self.notice = "Review the checked repair when you confirm the PR update in /deliverable.".into();
+                    return;
+                }
                 if field == "human_validation" && self.project_draft()["completion"] == "checked-local" {
                     self.notice = "For local delivery, the working and target branches determine when review happens.".into();
                     self.mark();
@@ -121,7 +128,8 @@ impl App {
                 let v = &mut self.project_edit.as_mut().unwrap()[field];
                 let options: &[&str] = match field {
                     "baseline_input" => &["committed", "initialize-files"],
-                    "completion" => &["checked-local", "github-pr"],
+                    "completion" => &["checked-local", "review-pr", "github-pr"],
+                    "pr_default" => &["local","draft"],
                     "retention" => &["retain", "retire-clean-owned"],
                     "merge_method" => &["squash", "merge", "rebase"],
                     _ => &[],
@@ -145,6 +153,7 @@ impl App {
                 if matches!(
                     field,
                     "baseline_input"
+                        | "pr_default"
                         | "completion"
                         | "human_validation"
                         | "retention"
@@ -187,12 +196,16 @@ impl App {
         if draft["target"].as_str().is_some_and(waywr_backend::project_workflow::primary_branch) {
             text.push_str("Warning: accepted deliveries will advance your primary branch directly.\n");
         }
-        if draft["continue_on_target"] == true { text.push_str("Starting commit seeds a new branch. Later work continues from its tip.\n"); }
+        if draft["completion"] == "review-pr" { text.push_str("Use the PR head as the starting commit. Review and publish the checked repair in /deliverable.\n"); } else if draft["continue_on_target"] == true { text.push_str("Starting commit seeds a new branch. Later work continues from its tip.\n"); }
         for (i, (field, label)) in PROJECT_FIELDS.iter().enumerate() {
             let selected = self.provider_row == i;
             let value = &draft[*field];
             let display = if self.provider_typing && selected {
                 self.scope_editor.text()
+            } else if draft["completion"] == "review-pr" && *field == "target" {
+                "Private integration checkout".into()
+            } else if draft["completion"] == "review-pr" && *field == "human_validation" {
+                "Before publishing the PR update".into()
             } else if *field == "human_validation" && draft["completion"] == "checked-local" {
                 if self.requires_target_review(&draft) { "Before direct delivery".into() }
                 else { "At merge into the target branch".into() }
@@ -205,8 +218,11 @@ impl App {
                 match value.as_str() {
                     Some("committed") => "From a commit".into(),
                     Some("initialize-files") => "Files in this folder".into(),
+                    Some("draft") => "Prepare draft pull request".into(),
+                    _ if *field=="pr_default" => "Local branch actions".into(),
                     Some("checked-local") => "Local integration".into(),
-                    Some("github-pr") => "GitHub pull request".into(),
+                    Some("review-pr") => "Update existing PR after confirmation".into(),
+                    Some("github-pr") => "Preapproved GitHub merge".into(),
                     Some("retire-clean-owned") => "Remove clean worker checkouts".into(),
                     Some("retain") => "Keep".into(),
                     Some(s) => s.to_owned(),

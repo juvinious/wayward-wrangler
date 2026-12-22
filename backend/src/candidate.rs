@@ -35,6 +35,9 @@ pub fn instruction() -> &'static str {
     "Ordinary project workflow v1: project_workflow freezes baseline, target, completion, human validation and retention. Do not invent a mandatory human gate when human_validation is false. When working_summary.integration_checkout.review_branch is available, direct human verification to that branch and commit in a normal checkout. Keep outstanding verification visible. When checks/reviews support a usable candidate, choose action candidate with delivery instructions derived from its actual README/manifests: environment, prerequisites, build/run/inspect commands, expected result and shutdown. Suggestions are not execution receipts. The service presents and binds feedback/acceptance to that commit, handles checkout ownership, policy completion and safe cleanup. Candidate readiness is not delivery. A user acceptance report is separate from check receipts. While validation owns the governing branch, no integration/promotion writes are allowed. Human feedback is context within existing scope, never scope expansion. Use refresh_target to integrate a newly observed target commit before rechecking when the target advanced. Complete automatically after agreed checks/reviews/obligations and required candidate validation; no second approval for unchanged scope."
 }
 pub fn context_instruction(packet: &Value) -> &'static str {
+    if packet["policy"]["project_workflow"]["completion"] == "review-pr" && packet["role"] == "coordinator" {
+        return "Work in the private integration checkout. After the required reviews and combined checks, use complete to prepare the repair for the approved PR. Tell the operator to review and confirm Update PR in /deliverable. Only an observed GitHub result establishes publication.";
+    }
     if packet["ordinary_project_contract"] != 1 {
         return "";
     }
@@ -219,7 +222,7 @@ pub fn start_handoff(s: &Session, w: &mut Value) -> Result<bool, String> {
     let tree = Path::new(&directory);
     let branch = text(w, "integration_branch")?.to_owned();
     let commit = text(&w["candidate"], "commit")?.to_owned();
-    if crate::project_workflow::ref_head(&s.project, &branch)? != commit
+    if crate::project_workflow::ref_head(&crate::work_repository::root(s,w), &branch)? != commit
         || git(tree, &["rev-parse", "HEAD"])? != commit
     {
         return Err(
@@ -248,10 +251,25 @@ fn release(s: &Session, w: &mut Value, include: Option<&str>) -> Result<(), Stri
     let branch = text(w, "integration_branch")?.to_owned();
     let commit = text(&w["candidate"], "commit")?.to_owned();
     let expected = include.unwrap_or(&commit);
-    if crate::project_workflow::ref_head(&s.project, &branch)? != expected {
+    let repo = crate::work_repository::root(s,w);
+    if w["private_git"] == true && let Some(owner) = w["checkout_handoff"]["owner"].as_str() {
+        let owner = Path::new(owner);
+        clean(owner)?;
+        if !git(owner, &["branch","--show-current"])?.is_empty() || git(owner, &["rev-parse","HEAD"])? != expected {
+            return Err("Validation checkout moved. Review and explicitly include its committed changes.".into());
+        }
+        if include.is_some() {
+            git(owner, &["merge-base","--is-ancestor",&commit,expected])?;
+            crate::work_repository::transfer(owner,&repo,expected)?;
+            if crate::project_workflow::ref_head(&repo,&branch)? == commit {
+                git(&repo,&["update-ref",&format!("refs/heads/{branch}"),expected,&commit])?;
+            }
+        }
+    }
+    if crate::project_workflow::ref_head(&repo, &branch)? != expected {
         return Err("Governing ref changed from the candidate/action input; preserve and explicitly include committed changes".into());
     }
-    if let Some(owner) = crate::project_workflow::target_checkout(&s.project, &branch)? {
+    if let Some(owner) = crate::project_workflow::target_checkout(&repo, &branch)? {
         if owner != PathBuf::from(text(w, "integration_worktree")?) {
             clean(&owner)?;
             if git(&owner, &["rev-parse", "HEAD"])? != expected {
@@ -332,10 +350,10 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     } else {
         let mut value = json!({"work_id":w["work_id"],"request_id":w["request_id"],"action":action,"candidate_id":p["candidate_id"],"payload":p,"status":"intent"});
         if action == "candidate.include" {
-            value["included_commit"] = json!(crate::project_workflow::ref_head(
-                &s.project,
-                text(&w, "integration_branch")?
-            )?);
+            value["included_commit"] = json!(if w["private_git"] == true {
+                let owner = Path::new(text(&w["checkout_handoff"], "owner")?);
+                git(owner, &["rev-parse", "HEAD"])?
+            } else { crate::project_workflow::ref_head(&crate::work_repository::root(s,&w), text(&w, "integration_branch")?)? });
         }
         s.development_save(
             "candidate_action",
@@ -355,13 +373,14 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
             if review_destination(&w, &settings, crate::project_workflow::origin_default(&s.project).as_deref()) != Some(branch)
                 || card["target"] != branch || card["work_id"] != w["work_id"] || card["commit"] != commit
                 || w["candidate"]["checks_sha256"] != card["checks_sha256"] || card["checks"] != w["checks"]
-                || crate::project_workflow::ref_head(&s.project, text(&w, "integration_branch")?)? != commit {
+                || crate::project_workflow::ref_head(&crate::work_repository::root(s,&w), text(&w, "integration_branch")?)? != commit {
                 return Err("The checked candidate or working branch changed. Reopen the current review.".into());
             }
             let expected = text(p, "expected_head")?;
             if Some(expected) != w["target_base_commit"].as_str().or(w["base_commit"].as_str()) {
                 return Err("The working branch baseline changed. Reopen the current review.".into());
             }
+            crate::work_repository::transfer(&crate::work_repository::root(s,&w), &s.project, commit)?;
             crate::project_workflow::advance_target(&s.project, branch, expected, commit)?;
             w["target_base_commit"] = json!(commit);
             w["candidate"]["review_branch"] = json!(branch);
@@ -370,7 +389,7 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
             if !w["pending"].is_null() {
                 return Err("Candidate checkout waits for the current coordinator/check turn to settle; no work interrupted".into());
             }
-            if crate::project_workflow::ref_head(&s.project, text(&w, "integration_branch")?)?
+            if crate::project_workflow::ref_head(&crate::work_repository::root(s,&w), text(&w, "integration_branch")?)?
                 != p["commit"]
             {
                 return Err("Candidate ref changed; explicitly include committed validation changes before checkout".into());
@@ -403,7 +422,33 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
             }
             clean(&selected)?;
             let branch = text(&w, "integration_branch")?.to_owned();
-            if git(&selected, &["branch", "--show-current"])? != branch {
+            if w["private_git"] == true {
+                let commit = text(&card, "commit")?;
+                if w["checkout_handoff"]["owner"].as_str().is_some_and(|owner| Path::new(owner) != selected) {
+                    return Err("Candidate already has a validation checkout".into());
+                }
+                let current_branch = git(&selected, &["branch","--show-current"])?;
+                let current_head = git(&selected, &["rev-parse","HEAD"])?;
+                let at_candidate = current_branch.is_empty() && current_head == commit;
+                match w["checkout_handoff"]["state"].as_str() {
+                    Some("user-owned") if !at_candidate => return Err("Validation checkout moved. Review its changes before continuing.".into()),
+                    Some("checkout-intent") if !at_candidate
+                        && (w["checkout_handoff"]["prior_branch"] != current_branch || w["checkout_handoff"]["prior_head"] != current_head) =>
+                        return Err("Checkout moved after the handoff started. Existing work was preserved.".into()),
+                    Some("available") => {
+                        w["checkout_handoff"]["owner"] = json!(selected);
+                        w["checkout_handoff"]["prior_branch"] = json!(current_branch);
+                        w["checkout_handoff"]["prior_head"] = json!(current_head);
+                        w["checkout_handoff"]["state"] = json!("checkout-intent");
+                        save(s,&w,"development.candidate_checkout_intent")?;
+                    }
+                    _ => {}
+                }
+                if !at_candidate {
+                    crate::work_repository::transfer(&crate::work_repository::root(s,&w), &selected, commit)?;
+                    git(&selected,&["checkout","--detach",commit])?;
+                }
+            } else if git(&selected, &["branch", "--show-current"])? != branch {
                 if crate::project_workflow::target_checkout(&s.project, &branch)?.is_some() {
                     return Err(
                         "Candidate is owned by another checkout; Inspect shows its owner".into(),

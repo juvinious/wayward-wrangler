@@ -15,7 +15,7 @@ and execution approvals. Browsing never grants authority or executes work.
 | Modal action row | Left/Right or Tab/Shift-Tab selects an action. Enter activates it. The initial choice stays non-destructive. |
 | Existing task, queue, question and history lists | Up/Down selects a row. Actions remain in their own action row. Page keys scroll displayed content. |
 | Select and copy text | Drag the left mouse button across visible chat or read-only detail text. Release to copy the highlight. |
-| Worker follow-ups | `/defer` opens Closeout for eligible items or Deferred for saved items. Left/Right switches lists. Type to filter, Up/Down or Tab/Shift-Tab selects, PgUp/PgDn scrolls, and Ctrl-G chooses a category. Enter in Closeout defers one item. Enter in Deferred opens a new request draft. Esc goes back. |
+| Worker follow-ups | `/defer` opens Worker notes for optional follow-ups or Deferred for saved items. Left/Right switches lists. Type to filter, Up/Down or Tab/Shift-Tab selects, PgUp/PgDn scrolls, and Ctrl-G chooses a category. Enter in Worker notes saves one item. Enter in Deferred opens a new request draft. Esc goes back. |
 | Mouse wheel | Over conversation: scroll three lines per notch, keep the reading anchor through new output, and return to following latest at the bottom. Over a popup: scroll its content; provider/model pickers move their highlight without applying. Outside those regions: ignore. Focus, composer text and actions are unchanged. |
 | Main composer | Up/Down moves within multiline input and recalls history at its first/last line. Ctrl-J or Shift+Enter inserts a newline; F2 is the fallback. Enter sends idle input or steers an active coordinator; Alt+Enter queues a follow-up. Ctrl-C/Esc clears nonempty input or interrupts with empty input. Tab/Shift-Tab changes focus. |
 | Request inbox | F9 or `/actions` opens pending requests for the current topic. Up/Down, Tab/Shift-Tab or the wheel selects a row. Page keys move a page, Home/End selects the first/last request. Enter opens the selection. D shows its full text and reason. Esc backs out. |
@@ -128,3 +128,9 @@ closing the UI. Whole-workflow cancellation and destructive resource removal are
 separate explicit actions. Neither detach nor a new message discards prior work.
 
 After local delivery, `/deliverable` opens branch actions. Use arrows or Tab to choose an action and destination, Enter to continue, and Esc to go back. Merge includes editable title and body steps before confirmation.
+
+In **Pull request…**, **N/T/B** edit the topic branch, title and body. **I**
+toggles earlier unpublished commits. **Enter** previews. On the preview,
+**D** opens the diff (←/→ changes section), **L** prepares a local branch, and
+**Enter** publishes. On a failed PR, **Enter** opens an editable CI repair
+request. **R** refreshes the checks. [Draft pull requests](ordinary-project-workflow.md#prepare-a-draft-pull-request)

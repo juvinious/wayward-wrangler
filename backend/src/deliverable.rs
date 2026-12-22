@@ -15,7 +15,7 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
         .as_str()
         .ok_or_else(|| format!("Missing delivery {key}"))
 }
-fn local_git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn local_git(root: &Path, args: &[&str]) -> Result<String, String> {
     let mut options = vec![
         "-c",
         "user.name=Waywr",

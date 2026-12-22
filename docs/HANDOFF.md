@@ -2,13 +2,31 @@
 
 Start each session by checking the branch. Follow the
 [Git and review boundary](../AGENTS.md#git-and-review-boundary) before editing,
-creating a branch, or performing GitHub operations involving `main`. The
-approved branch `fix/delivery-privacy-and-closeout` holds the closeout and privacy work. Local `main` is at `81f31f6`.
+creating a branch, or performing GitHub operations involving `main`. PR #28 merged at `56e56ac`. The current branch is `feat/pr-delivery-and-ci`.
 
-After Sumshade closeout, discuss the contribution workflow: keep local delivery
-available and let a reviewed deliverable become a subject-named PR branch based
-on its intended upstream target. Branch naming, publication and merge behavior
-are design questions for that discussion.
+After PR publication, `/deliverable` shows draft status and how the same-named
+local topic compares to the PR head. The operator can confirm a local
+fast-forward or mark a draft ready for review. The isolated repair trial
+covered stale heads, a dirty checkout, and both confirmations using a bare
+Git remote and simulated GitHub responses. Hosted actions from this card
+remain unverified. The pending feature is
+[assignment sizing and communication](agents/usability-plan.md#assignment-sizing-and-communication).
+
+New ordinary requests keep worker and integration branches in the project’s
+private Git repository. F3 → Project can select an existing GitHub PR as the
+destination. After checks, `/deliverable` previews and confirms an update to
+that PR. Local delivery and already initialized requests retain their saved
+destinations. The isolated trial exercised two worker submissions, the real
+combined check, publication against a bare remote, and preservation of staged
+and unstaged topic edits. GitHub responses were simulated. Next is operator
+review of the branch and a hosted PR trial. See
+[repair an existing pull request](ordinary-project-workflow.md#repair-an-existing-pull-request).
+
+Worker-reported limitations are now advisory. The active workflow reclassifies
+legacy worker entries and sends a checked closeout back to the coordinator for
+one reassessment. Assigned requirements and explicit deferrals retain their
+status. The Sumshade trial exposed 26 open worker entries on one PR repair.
+The changed service has not been run against that live request.
 
 The TUI now retrieves saved worker follow-ups across the project after
 delivery. The picker shows the originating request and task and supports

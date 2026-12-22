@@ -5,12 +5,14 @@ enum DeliveryStep {
     Title,
     Body,
     Confirm,
+    PullRequest,
 }
 
-const DELIVERY_ACTIONS: [(&str, &str); 3] = [
+const DELIVERY_ACTIONS: [(&str, &str); 4] = [
     ("merge", "Merge into…"),
     ("rebase", "Rebase onto…"),
     ("delete", "Delete working branch…"),
+    ("pr", "Pull request…"),
 ];
 
 struct DeliveryDraft {
@@ -24,6 +26,7 @@ struct DeliveryDraft {
     source: String,
     title: String,
     body: String,
+    pr: PrForm,
 }
 
 impl App {
@@ -34,9 +37,9 @@ impl App {
                 workflows
                     .iter()
                     .rev()
-                    .find(|w| w["delivery"]["kind"] == "checked-local")
+                    .find(|w| matches!(w["delivery"]["kind"].as_str(),Some("checked-local" | "review-pr")))
             })
-            .filter(|w| w["status"] == "delivered" && w["delivery"]["kind"] == "checked-local")
+            .filter(|w| w["status"] == "delivered" && matches!(w["delivery"]["kind"].as_str(),Some("checked-local" | "review-pr")))
     }
 
     fn delivery_unavailable(&self) -> Option<&'static str> {
@@ -54,6 +57,14 @@ impl App {
         let Some(work) = self.finished_delivery() else {
             return Some("Choose a completed local delivery");
         };
+        if work["delivery"]["kind"] == "review-pr" || self.pr_record(&work["work_id"]).is_object() || self.development_view()["project_setup"]["observed"]["remotes"].as_str().is_some_and(|s|!s.is_empty()) {
+            return None;
+        }
+        self.local_branch_unavailable(work)
+    }
+
+    fn local_branch_unavailable(&self, work: &Value) -> Option<&'static str> {
+        let dev = self.development_view();
         let branch = work["delivery"]["target"].as_str()?;
         let previous = self.delivery_disposition(work);
         if previous["operation"] == "delete" {
@@ -88,9 +99,8 @@ impl App {
             return;
         };
         let observed = &self.development_view()["project_setup"]["observed"];
-        let Some(branch) = work["delivery"]["target"].as_str() else {
-            return;
-        };
+        let direct = work["delivery"]["kind"] == "review-pr";
+        let branch = work["delivery"]["target"].as_str().unwrap_or("");
         let Some(tips) = observed["branches"].as_object() else {
             return;
         };
@@ -99,9 +109,7 @@ impl App {
             .filter(|(b, _)| b.as_str() != branch && !b.starts_with("waywr/"))
             .filter_map(|(b, tip)| Some((b.clone(), tip.as_str()?.to_owned())))
             .collect();
-        if branches.is_empty() {
-            return;
-        }
+
         let configured = self.development_view()["project_setup"]["settings"]["merge_target"].as_str();
         let destination = [
             configured,
@@ -121,9 +129,13 @@ impl App {
             .and_then(|t| t["title"].as_str())
             .unwrap_or("Integrate local delivery");
         let missing_target = configured.filter(|name| *name != branch && observed["branches"][*name].is_null()).map(str::to_owned);
+        let pr = self.pr_form(work,title);
+        let prefer_pr = branches.is_empty() || self.pr_record(&work["work_id"]).is_object() ||
+            self.development_view()["project_setup"]["settings"]["pr_default"]=="draft";
         self.delivery_draft = Some(DeliveryDraft {
-            step: DeliveryStep::Action,
-            action: 0,
+            step: if direct { DeliveryStep::PullRequest } else { DeliveryStep::Action },
+            action: if prefer_pr {3} else {0},
+            pr,
             destination,
             branches,
             work_id: work["work_id"].as_str().unwrap_or("").to_owned(),
@@ -148,7 +160,7 @@ impl App {
                 .collect(),
         });
         self.open(Modal::Deliverable);
-        if let Some(name) = missing_target {
+        if !direct && let Some(name) = missing_target {
             self.notice = format!("Target branch {name} is missing locally. Choose a destination or edit F3 → Project.");
         }
     }
@@ -157,9 +169,11 @@ impl App {
         let Some(d) = &self.delivery_draft else {
             return ("Local delivery".into(), String::new());
         };
-        let (dest, tip) = &d.branches[d.destination];
+        if d.step == DeliveryStep::PullRequest { return self.pr_body(d); }
+        let (dest, tip) = d.branches.get(d.destination).map(|(d,t)|(d.as_str(),t.as_str())).unwrap_or(("",""));
         let short = |s: &str| s.chars().take(12).collect::<String>();
         let title = match d.step {
+            DeliveryStep::PullRequest => unreachable!(),
             DeliveryStep::Action => "Local delivery",
             DeliveryStep::Destination => "Choose local destination",
             DeliveryStep::Title => "Merge commit title",
@@ -167,6 +181,7 @@ impl App {
             DeliveryStep::Confirm => "Confirm branch action",
         };
         let body = match d.step {
+            DeliveryStep::PullRequest => unreachable!(),
             DeliveryStep::Action => format!(
                 "{} · {}\n{}\n\n{}\n\n{}",
                 d.branch,
@@ -227,6 +242,7 @@ impl App {
     fn delivery_controls(&self) -> &'static str {
         match self.delivery_draft.as_ref().map(|d| d.step) {
             Some(DeliveryStep::Title | DeliveryStep::Body) => "Enter continue · Shift-Tab/Esc back",
+            Some(DeliveryStep::PullRequest) => self.pr_controls(),
             Some(DeliveryStep::Confirm) => "Enter confirm · Esc back",
             _ => "↑/↓ or Tab/Shift-Tab choose · Enter continue · Esc back",
         }
@@ -234,6 +250,8 @@ impl App {
 
     fn deliverable_input(&mut self, event: Event) {
         self.mark();
+        if self.delivery_draft.as_ref().is_some_and(|d|d.step==DeliveryStep::PullRequest){self.pr_input(event);return;}
+        let local_reason=self.finished_delivery().and_then(|w|self.local_branch_unavailable(w));
         let Some(d) = self.delivery_draft.as_mut() else {
             return;
         };
@@ -257,7 +275,7 @@ impl App {
                         self.delivery_draft = None;
                         return;
                     }
-                    DeliveryStep::Destination => DeliveryStep::Action,
+                    DeliveryStep::Destination | DeliveryStep::PullRequest => DeliveryStep::Action,
                     DeliveryStep::Title => DeliveryStep::Destination,
                     DeliveryStep::Body => DeliveryStep::Title,
                     DeliveryStep::Confirm if d.action == 0 => DeliveryStep::Body,
@@ -269,6 +287,9 @@ impl App {
                     return;
                 }
                 d.step = match d.step {
+                    DeliveryStep::PullRequest => unreachable!(),
+                    DeliveryStep::Action if d.action==3 => DeliveryStep::PullRequest,
+                    DeliveryStep::Action if local_reason.is_some() => {self.notice=local_reason.unwrap().into();return;}
                     DeliveryStep::Action => DeliveryStep::Destination,
                     DeliveryStep::Destination if d.action == 0 => DeliveryStep::Title,
                     DeliveryStep::Destination => DeliveryStep::Confirm,
@@ -292,7 +313,7 @@ impl App {
                     DeliveryStep::Confirm => {
                         let (dest, head) = &d.branches[d.destination];
                         let payload = serde_json::json!({"work_id":d.work_id,"delivered_commit":d.checked,"source_head":d.source,"operation":DELIVERY_ACTIONS[d.action].0,"destination":dest,"destination_head":head,"title":d.title,"body":d.body});
-                        if let Some(reason) = self.delivery_unavailable() {
+                        if let Some(reason) = local_reason.or_else(||self.delivery_unavailable()) {
                             self.notice = reason.into();
                         } else {
                             self.intent(LiveIntent::Dialogue(

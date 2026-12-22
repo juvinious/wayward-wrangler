@@ -80,8 +80,27 @@ fn can_defer_followup(work: &Value) -> bool {
 }
 
 fn worker_followup(item: &Value) -> bool {
-    item["status"] == "open" && item["source_submission"].is_string()
+    matches!(item["status"].as_str(), Some("open" | "reported")) && item["source_submission"].is_string()
         && item["name"].as_str().is_some_and(|s| !s.is_empty() && !s.starts_with("policy:"))
+}
+
+// Build the optional picker from saved submissions. Only an explicit save creates a follow-up.
+fn optional_worker_notes(work: &Value, units: &[Value]) -> Vec<Value> {
+    let obligations = work["obligations"].as_array().into_iter().flatten();
+    let mut notes: Vec<_> = obligations.clone().filter(|item| worker_followup(item)).cloned().collect();
+    let mut seen: std::collections::HashSet<_> = obligations.filter_map(|item| item["name"].as_str()).collect();
+    for unit in units.iter().filter(|unit| belongs(unit, work)
+        && unit["requirement_generation"] == work["requirement_generation"]
+        && unit["status"] != "superseded" && unit["result_commit"].is_string())
+    {
+        for name in unit["submission"]["remaining_obligations"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !name.is_empty() && !name.starts_with("policy:") && seen.insert(name) {
+                notes.push(json!({"name":name,"owner":unit["unit_id"],"status":"reported",
+                    "contract_revision":work["scope_base"],"source_submission":unit["result_commit"],"resolution":null}));
+            }
+        }
+    }
+    notes
 }
 
 pub const FOLLOWUP_CATEGORIES: &[&str] =
@@ -100,7 +119,7 @@ fn validated_category(value: &Value) -> Result<&str, String> {
 }
 
 pub(crate) fn obligation_blocks_closeout(item: &Value) -> bool {
-    !matches!(item["status"].as_str(), Some("deferred" | "resolved"))
+    !matches!(item["status"].as_str(), Some("deferred" | "resolved" | "reported"))
 }
 
 fn development_display_record(kind: &str, record: &Value) -> Result<Value, String> {
@@ -112,13 +131,6 @@ fn development_display_record(kind: &str, record: &Value) -> Result<Value, Strin
         "retained_input_snapshot", "continuation_snapshot", "receipt", "runtime_usage", "qa_plan_usage", "evidence",
         "instructions", "submission", "diff", "result", "evidence_context", "native_review", "progress", "recovery_boundary"] {
         if fields.remove(name).is_some() { omitted.push(name); }
-    }
-    if kind == "workflow" && can_defer_followup(record) {
-        let mut choices = Vec::new();
-        for item in record["obligations"].as_array().into_iter().flatten().filter(|item| worker_followup(item)) {
-            choices.push(json!({"name":item["name"],"owner":item["owner"],"obligation_sha256":hash(item)?}));
-        }
-        fields.insert("deferrable_followups".into(), json!(choices));
     }
     if let Some(all) = record["obligations"].as_array() {
         if kind == "workflow" {
@@ -161,9 +173,15 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&git_bytes(root,args)?).trim_end().to_owned())
 }
 fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root);
+    if root.ends_with(".waywr/repository.git") {
+        if root.canonicalize().map_err(|e| e.to_string())? != root {
+            return Err("Private repository path changed; preserve the checkout".into());
+        }
+        command.arg("--git-dir").arg(root);
+    }
+    let out = command
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
@@ -311,7 +329,7 @@ pub fn policy(s: &Session) -> Result<Value, String> {
     if result["project_workflow"]["completion"]=="github-pr"{result["boundary"]=json!("Approved exact GitHub repository/remote/base and merge method only; normal checks/reviews, no force/admin bypass. No unrelated destinations or shared provider configuration changes.");}
     Ok(result)
 }
-fn row(
+pub(crate) fn row(
     project: &Path,
     tx: &Transaction<'_>,
     kind: &str,
@@ -561,6 +579,12 @@ impl Session {
         if previous.as_ref() == Some(value) {
             return Ok(());
         }
+        if event_kind == "development.worker_notes_updated" && previous.as_ref().is_none_or(|old|
+            old["revision"].as_u64().and_then(|revision| revision.checked_add(1)) != value["revision"].as_u64()
+            || old["question"] != value["question"] && value["closeout_reassessment"]["previous_question"] != old["question"]
+            || old["pending"] != value["pending"] || old["policy"] != value["policy"]) {
+            return Ok(());
+        }
         if event_kind == "development.combined_checks" && previous.as_ref().is_none_or(|old|
             old["pending"]["operation_id"] != value["checks"]["receipt"]["operation_id"]) {
             // A reply or a later observation has already consumed this result.
@@ -590,7 +614,13 @@ impl Session {
         if kind == "workflow" && value["status"] == "delivered" {
             tx.execute("UPDATE session_tasks SET status='approved',state_revision=state_revision+1 WHERE task_id=?1 AND status!='approved'",[key]).map_err(|e|e.to_string())?;
         }
-        let public = if matches!(event_kind, "development.working_preview" | "development.working_preview_blocked") {
+        let public = if kind == "pull_request" {
+            json!({"work_id":value["work_id"],"topic":value["topic"],"number":value["number"],"phase":value["phase"],"head":value["head"],"url":value["url"]})
+        } else if event_kind == "development.worker_notes_updated" {
+            json!({"work_id":value["work_id"],"status":value["status"]})
+        } else if matches!(event_kind, "development.delivery_alignment_prepared" | "development.delivery_rechecking") {
+            json!({"work_id":value["work_id"],"head":value["head"],"branch":value["main_branch"],"joined":value["history_alignment"]["joined"]})
+        } else if matches!(event_kind, "development.working_preview" | "development.working_preview_blocked") {
             json!({"work_id":value["work_id"],"checked_preview":value["checked_preview"]})
         } else if event_kind == "development.attention" {
             json!({
@@ -633,6 +663,13 @@ impl Session {
             let all=self.development_records(kind)?;
             all.iter().map(|record|{
                 let mut display=development_display_record(kind,record)?;
+                if kind == "workflow" && can_defer_followup(record) {
+                    let mut choices = Vec::new();
+                    for item in optional_worker_notes(record, &all_units) {
+                        choices.push(json!({"name":item["name"],"owner":item["owner"],"obligation_sha256":hash(&item)?}));
+                    }
+                    display["deferrable_followups"] = json!(choices);
+                }
                 if let Some(items) = display.get_mut("deferred_followups").and_then(Value::as_array_mut) {
                     for item in items {
                         if let Some(category) = item["id"].as_str().and_then(|id| categories.get(id)) {
@@ -647,7 +684,7 @@ impl Session {
             }).collect()
         };
         Ok(
-            json!({"schema_version":1,"workflows":project("workflow")?,"local_deliveries":project("local_delivery")?,"units":project("unit")?,"effects":project("effect")?,"candidates":project("candidate")?,"cleanup":project("cleanup")?,"notifications":project("notification")?,"requests":requests,"context_diagnostics":crate::development_context::diagnostics(self)?,"history_root":crate::project_layout::history_root(&self.project,&self.workflow.state),"project_setup":setup,"providers":if crate::provider_selection::enabled(self){crate::provider_selection::snapshot(self)?}else{Value::Null},"projection":"Display metadata only; full immutable evidence remains in development_records and operation files. Refreshed every scheduler tick"}),
+            json!({"schema_version":1,"workflows":project("workflow")?,"pr_jobs":self.development_records("pull_request_job")?.iter().map(|j|json!({"work_id":j["work_id"],"status":j["status"],"error":j["error"]})).collect::<Vec<_>>(),"pull_requests":self.development_records("pull_request")?,"local_deliveries":project("local_delivery")?,"units":project("unit")?,"effects":project("effect")?,"candidates":project("candidate")?,"cleanup":project("cleanup")?,"notifications":project("notification")?,"requests":requests,"context_diagnostics":crate::development_context::diagnostics(self)?,"history_root":crate::project_layout::history_root(&self.project,&self.workflow.state),"project_setup":setup,"providers":if crate::provider_selection::enabled(self){crate::provider_selection::snapshot(self)?}else{Value::Null},"projection":"Display metadata only; full immutable evidence remains in development_records and operation files. Refreshed every scheduler tick"}),
         )
     }
     pub fn development_say(&self, work: &Value, text: &str) -> Result<(), String> {
@@ -767,6 +804,14 @@ impl Session {
                         return Err("Assignment revision already archived".into());
                     }
                     save(&self.project, &tx, archive_kind, &archive, &previous)?;
+                } else if kind == "unit" && event_kind == "development.unit_accepted" {
+                    let mut expected = previous.clone();
+                    expected["status"] = json!("accepted");
+                    expected["acceptance_commit"] = work["head"].clone();
+                    if previous["status"] != "integrated" || previous["work_id"] != work["work_id"]
+                        || work["delivery"]["kind"] != "review-pr" || work["delivery"]["commit"] != work["head"] || expected != *value {
+                        return Err("Reviewed PR assignment changed before completion".into());
+                    }
                 } else if kind!="unit" || event_kind!="development.assignment_retired" || value["status"]!="superseded"
                     || value["retirement"]["source_operation"]!=operation || value["retirement"]["assignment_sha256"]!=hash(&previous)?
                     || !matches!(previous["status"].as_str(),Some("planned"|"ready")) || previous["work_id"]!=work["work_id"] {
@@ -781,6 +826,9 @@ impl Session {
         let mut public=work.clone();if let Some(o)=public.as_object_mut(){if let Some(context)=o.remove("evidence_context"){o.insert("evidence_context".into(),crate::development_context::audit(&context));}}
         if work["recovery"]!=current["recovery"]&&work["recovery"]["cause"]=="equivalent_work"{event(&tx,"development.reassessment",Some(key),&json!({"work_id":key,"request_id":work["request_id"],"recovery":work["recovery"],"progress_sha256":work["progress"]["current"]["sha256"]}))?;}
         event(&tx, "development.coordinator_decision", Some(key), &public)?;
+        if current["status"] != "delivered" && work["status"] == "delivered" && work["delivery"]["kind"] == "review-pr" {
+            event(&tx,"development.delivered",Some(key),&public)?;
+        }
         tx.commit().map_err(|e| e.to_string())
     }
     pub fn development_command(&self, body: &Value) -> Result<Value, String> {
@@ -965,23 +1013,31 @@ impl Session {
             }
             let category = body["payload"].get("category").map(validated_category).transpose()?.unwrap_or(FOLLOWUP_CATEGORIES[0]);
             let requested = strv(&body["payload"], "obligation_sha256")?;
-            let obligations = work["obligations"].as_array_mut().ok_or("No open follow-ups")?;
-            let item = obligations.iter_mut().find(|item| worker_followup(item)
-                && hash(item).is_ok_and(|digest| digest == requested))
-                .ok_or("This worker follow-up is no longer open")?;
+            let mut item = optional_worker_notes(&work, &units(self, &work)?).into_iter()
+                .find(|item| hash(item).is_ok_and(|digest| digest == requested))
+                .ok_or("This worker note is no longer available")?;
+            let legacy_blocker = item["status"] == "open";
             item["status"] = json!("deferred");
             item["deferral"] = json!({"category":category,"source_command":body["command_id"],"obligation_sha256":requested});
             let record = json!({"name":item["name"],"owner":item["owner"],"deferral":item["deferral"],
                 "work_id":key,"scope_base":work["scope_base"],"question":work["question"]});
-            work["question"] = Value::Null;
-            work["attention"] = Value::Null;
-            work["last_context_sha256"] = Value::Null;
-            work["status"] = json!("running");
+            let obligations = work["obligations"].as_array_mut().ok_or("Invalid workflow obligations")?;
+            if let Some(old) = obligations.iter_mut().find(|old| worker_followup(old) && old["name"] == item["name"] && old["owner"] == item["owner"]) {
+                *old = item;
+            } else {
+                obligations.push(item);
+            }
+            if legacy_blocker {
+                work["question"] = Value::Null;
+                work["attention"] = Value::Null;
+                work["last_context_sha256"] = Value::Null;
+                work["status"] = json!("running");
+            }
             bump(&mut work);
             save(&self.project, &tx, "workflow", key, &work)?;
             let (seq, _) = event(&tx,"development.followup_deferred",Some(key),&record)?;
             request_history::tag(&tx,seq,strv(&work,"request_id")?,"user")?;
-            let out = json!({"status":"accepted","work_id":key,"task_status":"running"});
+            let out = json!({"status":"accepted","work_id":key,"task_status":work["status"]});
             commit(&tx, body, &out)?;
             tx.commit().map_err(|e| e.to_string())?;
             return Ok(out);
@@ -1275,8 +1331,8 @@ pub(crate) fn worker_write_roots(packet:&Value)->Result<Vec<PathBuf>,String>{
     }
     Ok(roots)
 }
-const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. Use available in-scope recovery actions yourself. When human_confirmation is 1, use confirm for a concrete in-scope change that needs a human choice. Describe the proposed change in assistant_text; the person can approve, decline or suggest changes. For missing information use decision. Read their answer in workflow.answers and respect a decline. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. When worker_continuation is 1 and a failed implementation has retained partial work, choose continue_worker with its name in units and instructions in reason. The service verifies local settlement, the saved checkout and its original profile before dispatching a fresh attempt. Partial edits still need submission and review. When submission_repair is 1, use action repair for a correction before integration: units contains the original submitted implementation name, reason tells its worker what to fix and verify. This starts a fresh attempt on its submitted commit. Review the replacement before integration. Retire obsolete unlaunched duplicates if eligible. Use separate assignments for work after integration. Include privacy, portability and security checks relevant to the change, including distributed artifacts and permission boundaries. Report uncovered surfaces and redact sensitive findings. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. A worker follow-up marked deferred by the operator belongs in the handoff. Omit it from resolved_obligations and continue closeout. If a person wishes to defer an open worker follow-up at checked closeout, direct them to /defer. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
-const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use portable paths and synthetic test identities. Keep private machine details and credentials out of commits, shipped artifacts and reports. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Disclose test doubles/stubs as remaining obligations; production behavior may not silently use them. If assignment.saved_work is present, follow its instructions on the retained checkout. For any continuation, inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When assignment.repair is present, start from its commit, address its instructions and submit a new descendant commit. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
+const COORDINATOR: &str = r#"You are the selected live development coordinator for this project request. Derive your plan, task decomposition, dependencies, verification commands and follow-ups from the saved human conversation, approved scope, project context and observed results. No application-specific sequence is prescribed. You select and review work; assigned native workers produce all application code. Never run tools yourself. Return typed decision JSON, all fields required, unused arrays empty. Actions: assign tasks, integrate exact frozen submitted units after reviewing their diff and claims, check with project-appropriate argv commands, complete with outcomes and limitations after successful exact combined checks and no open obligations, wait only while dependent/running work exists, or decision when progress needs human input. Use available in-scope recovery actions yourself. When human_confirmation is 1, use confirm for a concrete in-scope change that needs a human choice. Describe the proposed change in assistant_text; the person can approve, decline or suggest changes. For missing information use decision. Read their answer in workflow.answers and respect a decline. For a decision, start assistant_text with one short question or the specific prerequisite the person can provide. Name the missing dependency when known. Put the supporting evidence in reason, which the person can open in inbox details. Expose your intended decomposition in assistant_text before dispatch and explain later adaptations. Use independent concurrent tasks where useful; define start_after separately from accept_after. Decide whether a shared contract or preparatory task is needed from the actual project. Track significant fixtures/placeholders and real-production verification as explicit obligations. paths restrict file/directory prefixes; give shared files a clear owner. Workers own their task branches; only the service mutates integration/main refs. A submission is not delivery. Review actual worker results, diffs, failures, dependency updates, checks and human steering in every supplied packet. When worker_continuation is 1 and a failed implementation has retained partial work, choose continue_worker with its name in units and instructions in reason. The service verifies local settlement, the saved checkout and its original profile before dispatching a fresh attempt. Partial edits still need submission and review. When submission_repair is 1, use action repair for a correction before integration: units contains the original submitted implementation name, reason tells its worker what to fix and verify. This starts a fresh attempt on its submitted commit. Review the replacement before integration. Retire obsolete unlaunched duplicates if eligible. Use separate assignments for work after integration. Include privacy, portability and security checks relevant to the change, including distributed artifacts and permission boundaries. Report uncovered surfaces and redact sensitive findings. Select meaningful checks required by the approved scope and actual project/toolchain. The check executor supports Cargo commands, tracked shell/Python scripts and worktree executables; a worker can provide a tracked check script for other toolchains. Never substitute a report for execution evidence. Operational recovery notes are labelled context, not new authority. After a concrete repair, adapt using that information; preserve old failures and dirty input. Human answers are in workflow.answers; in-scope deltas are in workflow.steering. Boundary expansion needs exact scope/policy approval, never prose. A worker limitation is evidence of what that attempt observed. Compare it with the approved scope and later results. For an unmet requirement, try an authorized repair, reassignment or verification. Summarize remaining out-of-scope limitations together in the handoff. Never ask the user to defer worker notes to finish delivery. User-saved follow-ups stay separate from resolved obligations. If genuinely blocked, ask one actionable question covering the outstanding decision. Resolve only obligations proved by integrated code and actual checks. No remote push/publication, shared provider changes or unrelated project access. Wait on capacity under configured policy; no mandatory task time/call/repair ceilings. Closeout distinguishes observed results, claims and limitations, records the actual request outcomes and links its history. When routing_preferences is present, each task also has role (implementation, review, or qa when offered by the schema), profile (an allowed named profile, or empty to inherit), routing_reason and review_targets (saved task names; empty for implementation). Review tasks have paths empty and inspect frozen commits without tools or commits. Use independent review where justified; concrete findings require implementation follow-ups. Select profiles only inside the approved policy and task override. Output no hidden reasoning."#;
+const WORKER: &str = r#"You are a Wayward Wrangler launched development worker, authorized only for the assigned task and project worktree. Produce the application code yourself. Inspect the frozen assignment and relevant local files; implement, test, format, and make a local commit on your assigned branch. Use portable paths and synthetic test identities. Keep private machine details and credentials out of commits, shipped artifacts and reports. Use the project toolchain and applicable project instructions. For Rust use permanent ~/.cargo/bin rustup, no CARGO_HOME/RUSTUP_HOME overrides. Dependency downloads require the frozen policy grant. Work only inside your assigned worktree and paths. Never modify another worktree, integration/main refs, Waywr state, shared provider config/credentials or another project. No push/publication. Preserve unexpected files. Do not run waywr init or launch another agent. No subagents. Report exact commit and actual checks (claims are reviewed later). Report remaining work against the assigned requirements. Put environmental limits and out-of-scope observations in the summary. Disclose test doubles and stubs without creating new requirements. If assignment.saved_work is present, follow its instructions on the retained checkout. For any continuation, inspect retained edits/commits and continue from them without resetting or blindly replaying completed effects. Do not wait for peers: finish and commit your portion. Service owns synchronization at quiescent clean points. When assignment.repair is present, start from its commit, address its instructions and submit a new descendant commit. When fixing/reviewing, inspect source and behavior, repair issues, update README if assigned. Return the typed worker result, no hidden reasoning. If blocked before creating a commit, return commit as an empty string with the concrete cause in summary and observed failed checks. This is a failure report, never a submitted application result."#;
 pub fn instruction(packet:&Value)->&'static str {
     if packet["operation_kind"] == "conversation" && packet["selected_context"]["interaction"]["version"]==1 {
         crate::coordination::DISCUSSION
@@ -1554,9 +1610,14 @@ fn worktree_path(s: &Session, work: &str, name: &str) -> Result<PathBuf, String>
     }
     Ok(parent.join(name))
 }
+#[cfg(test)]
 fn ensure_tree(s: &Session, path: &Path, branch: &str, base: &str) -> Result<(), String> {
+    ensure_tree_in(&s.project, path, branch, base)
+}
+fn ensure_tree_in(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<(), String> {
     if path.exists() {
         if path.canonicalize().map_err(|e| e.to_string())? != path
+            || git(path, &["rev-parse","--path-format=absolute","--git-common-dir"])? != git(repo, &["rev-parse","--path-format=absolute","--git-common-dir"])?
             || git(path, &["symbolic-ref", "--short", "HEAD"])? != branch
         {
             return Err("Existing worktree path has unexpected ownership; preserved".into());
@@ -1567,24 +1628,19 @@ fn ensure_tree(s: &Session, path: &Path, branch: &str, base: &str) -> Result<(),
         crate::execution::create_runtime_dirs(p).map_err(|e| e.to_string())?;
     }
     if git(
-        &s.project,
+        repo,
         &["show-ref", "--verify", &format!("refs/heads/{branch}")],
     )
     .is_ok()
     {
         return Err("Existing branch has no assigned worktree; preserve and reconcile".into());
     }
-    git(
-        &s.project,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            branch,
-            path.to_str().ok_or("Non-UTF8 worktree")?,
-            base,
-        ],
-    )?;
+    let mut args = Vec::new();
+    if repo.ends_with(".waywr/repository.git") {
+        args.extend(["-c", "worktree.useRelativePaths=true"]);
+    }
+    args.extend(["worktree","add","-b",branch,path.to_str().ok_or("Non-UTF8 worktree")?,base]);
+    git(repo, &args)?;
     Ok(())
 }
 fn valid_paths(paths: &[String]) -> bool {
@@ -1770,7 +1826,7 @@ impl Service {
             return Ok(false);
         };
         let previous = &w["checked_preview"];
-        if previous["check_operation"] == op && previous["branch"] == branch && previous["commit"] == commit
+        if w["history_alignment"]["state"] != "prepared" && previous["check_operation"] == op && previous["branch"] == branch && previous["commit"] == commit
             && (previous["reason"].is_null() || !self.preview_retry_due(&key, op)?)
         {
             return Ok(false);
@@ -1816,11 +1872,25 @@ impl Service {
             || checks["receipt"]["status"] != "completed"
             || operation::receipt(&dir).map_err(|e| e.detail)?.as_ref() != Some(&checks["receipt"])
             || read(&operation::result_path(&dir).map_err(|e| e.detail)?)? != checks["result"]
-            || crate::project_workflow::ref_head(&s.project, strv(w, "integration_branch")?)? != commit
         {
             return Ok(false);
         }
+        let repo = crate::work_repository::root(s, w);
+        let integration_tip = crate::project_workflow::ref_head(&repo, strv(w, "integration_branch")?)?;
+        if integration_tip != commit && !(w["history_alignment"]["state"] == "prepared"
+            && w["history_alignment"]["joined"] == integration_tip) {
+            return Ok(false);
+        }
+        if expected != commit && git(&repo, &["merge-base", "--is-ancestor", expected, commit]).is_err()
+            && self.align_equivalent_delivery_base(w, &packet, &integration_tip)? {
+            return Ok(true);
+        }
+        let branch = strv(&w["policy"]["project_workflow"], "target")?;
+        let expected = strv(w, "target_base_commit")?;
+        let commit = strv(w, "head")?;
+        let op = strv(&packet, "operation_id")?;
         let mut preview = json!({"branch":branch,"commit":commit,"check_operation":op});
+        crate::work_repository::transfer(&repo, &s.project, commit)?;
         let event = match crate::project_workflow::advance_target(&s.project, branch, expected, commit) {
             Ok(tip) if tip == commit => {
                 w["target_base_commit"] = json!(tip);
@@ -1837,6 +1907,121 @@ impl Service {
             s.development_save("workflow", &key, w, event)?;
         }
         Ok(false)
+    }
+    /// Called under the supervision and Git fences after validating the check receipt.
+    /// Link both approved histories without modifying files, then check the new commit.
+    fn align_equivalent_delivery_base(
+        &self,
+        work: &mut Value,
+        packet: &Value,
+        integration_tip: &str,
+    ) -> Result<bool, String> {
+        let s = &self.session;
+        let policy = &work["policy"]["project_workflow"];
+        let target = strv(work, "target_base_commit")?;
+        let base = strv(work, "base_commit")?;
+        let checked = strv(work, "head")?;
+        let key = strv(work, "work_id")?;
+        let Some(namespace) = work["branch_namespace"].as_str() else {
+            return Ok(false);
+        };
+        let integration = strv(work, "integration_branch")?;
+        let tree = Path::new(strv(work, "integration_worktree")?);
+        // A typed prerequisite, approval or human validation belongs to the operator.
+        if !work["question"]["kind"].is_null()
+            || (work["status"] == "attention"
+                && (work["recovery"]["cause"] != "product_decision"
+                    || work["checked_preview"]["commit"] != checked
+                    || !work["checked_preview"]["reason"].is_string()))
+            || !valid_namespace(namespace, key)
+            || integration != format!("{namespace}/integration")
+            || tree != worktree_path(s, key, "integration")?
+            || policy["target_commit"] != target
+            || policy["baseline_commit"] != base
+            || crate::project_workflow::ref_head(&s.project, strv(policy, "target")?)? != target
+            || git(tree, &["symbolic-ref", "--short", "HEAD"])? != integration
+            || git(tree, &["merge-base", base, target]).is_err()
+            || git(tree, &["merge-base", "--is-ancestor", base, checked]).is_err()
+            || git(tree, &["rev-parse", &format!("{base}^{{tree}}")])?
+                != git(tree, &["rev-parse", &format!("{target}^{{tree}}")])?
+            || clean(tree).is_err()
+        {
+            return Ok(false);
+        }
+        let contents = git(tree, &["rev-parse", &format!("{checked}^{{tree}}")])?;
+        let intent = &work["history_alignment"];
+        if intent["state"] != "prepared" {
+            if integration_tip != checked {
+                return Ok(false);
+            }
+            let joined = crate::deliverable::local_git(
+                tree,
+                &[
+                    "commit-tree",
+                    &contents,
+                    "-p",
+                    checked,
+                    "-p",
+                    target,
+                    "-m",
+                    "Join equivalent working and PR histories before rechecking delivery",
+                ],
+            )?;
+            let mut saved = work.clone();
+            saved["history_alignment"] = json!({"state":"prepared","original":checked,"target":target,"joined":joined,
+                "scope_base":work["scope_base"],"generation":work["requirement_generation"],"check_operation":packet["operation_id"],
+                "previous_question":work["question"]});
+            s.development_save(
+                "workflow",
+                key,
+                &saved,
+                "development.delivery_alignment_prepared",
+            )?;
+            *work = saved;
+            return Ok(true);
+        }
+        let joined = strv(intent, "joined")?;
+        if intent["original"] != checked
+            || intent["target"] != target
+            || intent["check_operation"] != packet["operation_id"]
+            || intent["scope_base"] != work["scope_base"]
+            || intent["generation"] != work["requirement_generation"]
+            || git(tree, &["show", "-s", "--format=%P", joined])? != format!("{checked} {target}")
+            || git(tree, &["rev-parse", &format!("{joined}^{{tree}}")])? != contents
+        {
+            return Err("Delivery history changed while preparing the checked repair".into());
+        }
+        if integration_tip == checked {
+            crate::deliverable::local_git(
+                tree,
+                &[
+                    "update-ref",
+                    &format!("refs/heads/{integration}"),
+                    joined,
+                    checked,
+                ],
+            )?;
+        } else if integration_tip != joined {
+            return Err("Integration moved while reconciling delivery history".into());
+        }
+        let mut saved = work.clone();
+        saved["head"] = json!(joined);
+        saved["history_alignment"]["state"] = json!("rechecking");
+        saved["checks"] = Value::Null;
+        saved["candidate"] = Value::Null;
+        saved["question"] = Value::Null;
+        saved["attention"] = Value::Null;
+        saved["status"] = json!("running");
+        saved["last_context_sha256"] = Value::Null;
+        prepare_development_checks(
+            s,
+            &mut saved,
+            serde_json::from_value(packet["checks"].clone()).map_err(|e| e.to_string())?,
+        )?;
+        bump(&mut saved);
+        s.development_save("workflow", key, &saved, "development.delivery_rechecking")?;
+        *work = saved;
+        Ok(true)
     }
     /// Legacy integration refs stay checked out and all old refs/worktrees remain
     /// intact. Publish a readable local result alias using a saved CAS intent.
@@ -1965,6 +2150,43 @@ impl Service {
         }
         Ok(())
     }
+    fn reclassify_worker_reports(&self, work: &mut Value, units: &[Value]) -> Result<bool, String> {
+        let legacy = |item: &Value| item["status"] == "open" && item.get("source_submission").is_some();
+        if !work["obligations"].as_array().is_some_and(|items| items.iter().any(legacy))
+            || self.session.phase()?["phase"] != "running" || !work["pending"].is_null()
+        {
+            return Ok(false);
+        }
+        let generation = work["requirement_generation"].clone();
+        let mut reclassified = 0;
+        // Older versions promoted every worker caveat to a requirement. An independently
+        // planned obligation of the same name still has to be met.
+        for item in work["obligations"].as_array_mut().unwrap().iter_mut().filter(|item| legacy(item)) {
+            if let Some(unit) = units.iter().find(|unit| {
+                unit["requirement_generation"] == generation
+                    && unit["obligations"].as_array().is_some_and(|planned| planned.contains(&item["name"]))
+            }) {
+                item.as_object_mut().unwrap().remove("source_submission");
+                item["owner"] = unit["unit_id"].clone();
+            } else {
+                item["status"] = json!("reported");
+                reclassified += 1;
+            }
+        }
+        if reclassified > 0 && can_defer_followup(work) && work["recovery"]["cause"] == "product_decision"
+            && authority(&self.session, work)?
+        {
+            work["closeout_reassessment"] = json!({"previous_question":work["question"],"reports_reclassified":reclassified});
+            work["question"] = Value::Null;
+            work["attention"] = Value::Null;
+            work["status"] = json!("running");
+            work["recovery"] = recovery::resolved(&work["recovery"], json!({"reports_reclassified":reclassified}));
+            work["last_context_sha256"] = Value::Null;
+        }
+        bump(work);
+        self.session.development_save("workflow", strv(work, "work_id")?, work, "development.worker_notes_updated")?;
+        Ok(true)
+    }
     fn tick_development_work(&self, w: &mut Value) -> Result<(), String> {
         let s = &self.session;
         let key = strv(w, "work_id")?.to_owned();
@@ -1974,30 +2196,7 @@ impl Service {
         if self.sync_checked_preview(w)? { return Ok(()); }
         // Adopt settled receipts even during stop/steering. No missing-process inference or replay.
         let mut all = units(s, w)?;
-        let mut obligations_changed = false;
-        for unit in &all {
-            for obligation in unit["submission"]["remaining_obligations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                if !w["obligations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|o| o["name"] == obligation)
-                {
-                    let contract = w["scope_base"].clone();
-                    w["obligations"].as_array_mut().unwrap().push(json!({"name":obligation,"owner":unit["unit_id"],"status":"open","contract_revision":contract,"source_submission":unit["result_commit"],"resolution":null}));
-                    obligations_changed = true;
-                }
-            }
-        }
-        if obligations_changed {
-            bump(w);
-            s.development_save("workflow", &key, w, "development.obligations_disclosed")?;
-        }
+        if self.reclassify_worker_reports(w, &all)? { return Ok(()); }
         for u in &mut all {
             let before_unit=u.clone();
             let observed=(||->Result<(),String>{
@@ -2166,8 +2365,8 @@ impl Service {
                             }
                             // A rejected commit stays in its own checkout. Forward only the
                             // finding instead of freezing the raw diff for coordinator review.
-                            if let Err(reason) = crate::project_workflow::check_delivery_content(
-                                &s.project, strv(u, "base_commit")?, &head,
+                            if let Err(reason) = crate::project_workflow::check_delivery_content_in(
+                                &s.project, tree, strv(u, "base_commit")?, &head,
                             ) {
                                 u["status"] = json!(if u["supersede_pending"] == true { "superseded" } else { "failed" });
                                 u["attention"] = json!(reason);
@@ -2356,11 +2555,18 @@ impl Service {
             w["base_commit"] = json!(base);
             w["main_branch"] = json!(main);
             w["target_base_commit"] = json!(target_base);
+            if w["integration_branch"].is_null() && w["policy"]["project_workflow"].is_object() {
+                w["private_git"] = json!(true);
+            }
             w["integration_branch"] = json!(branch);
             w["integration_worktree"] = json!(tree);
             retain_convergence_contract(s)?;
             s.development_save("workflow", &key, w, "development.git_intent")?;
-            ensure_tree(s, &tree, &branch, &base)?;
+            let repo = crate::work_repository::root(s, w);
+            crate::work_repository::initialize(s, w)?;
+            crate::work_repository::transfer(&s.project, &repo, &base)?;
+            crate::work_repository::transfer(&s.project, &repo, &target_base)?;
+            ensure_tree_in(&repo, &tree, &branch, &base)?;
             clean(&tree)?;
             w["head"] = json!(git(&tree, &["rev-parse", "HEAD"])?);
             w["status"] = json!("running");
@@ -2578,7 +2784,8 @@ hash(&json!([
                     } else { w["head"].clone() };
                     s.development_save("unit", strv(u, "unit_id")?, u, "development.unit_base")?;
                 }
-                if w["policy"]["project_workflow"].is_object()&&u["resource_intent"].is_null()&&!tree.exists()&&crate::project_workflow::ref_head(&s.project,strv(u,"branch")?).is_err(){
+                let repo = crate::work_repository::root(s, w);
+                if w["policy"]["project_workflow"].is_object()&&u["resource_intent"].is_null()&&!tree.exists()&&crate::project_workflow::ref_head(&repo,strv(u,"branch")?).is_err(){
                     u["resource_intent"]=json!({"path":tree,"branch":u["branch"],"base":u["base_commit"],"owner":"service"});s.development_save("unit",strv(u,"unit_id")?,u,"development.resource_intent")?;
                 }
                 let repair_commit = u["repair"]["commit"].as_str();
@@ -2588,7 +2795,7 @@ hash(&json!([
                 if u["continuation_snapshot"]["index_sha256"].is_string() {
                     verify_saved_checkout(s,w,u,&u["continuation_snapshot"])?;
                 }
-                ensure_tree(s, &tree, strv(u, "branch")?, strv(u, "base_commit")?)?;
+                ensure_tree_in(&repo, &tree, strv(u, "branch")?, strv(u, "base_commit")?)?;
                 let expected_head = repair_commit.unwrap_or(strv(u,"base_commit")?);
                 if u["continuation_snapshot"].is_null()&&u["receipt"].is_null()&&git(&tree,&["rev-parse","HEAD"])?!=expected_head{return Err("Fresh assignment checkout differs from its frozen base; preserve and reconcile before launch".into())}
                 if u["resource_intent"].is_object(){u["resource_owned"]=json!(true);}
@@ -2616,7 +2823,7 @@ hash(&json!([
                 u["operation_id"] = json!(op);
                 u["status"] = json!("running");
                 u["started_at"] = json!(now());
-                let mut packet = json!({"schema_version":1,"development":true,"assignment_reporting":1,"operation_kind":"development-worker","operation_id":op,"run_id":key,"stage":u["name"],"role":"implementation","provider":execution["provider"],"model":execution["model"],"execution":execution,"project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"worktree":tree,"git_common_dir":git(&s.project,&["rev-parse","--path-format=absolute","--git-common-dir"])?,"assignment":u,"requirements":s.scope_detail(&key)? .map(|v|v["record"]["proposal"].clone()),"notifications":s.development_records("notification")?.into_iter().filter(|n|n["recipient"]==u["unit_id"]).collect::<Vec<_>>()});
+                let mut packet = json!({"schema_version":1,"development":true,"assignment_reporting":1,"operation_kind":"development-worker","operation_id":op,"run_id":key,"stage":u["name"],"role":"implementation","provider":execution["provider"],"model":execution["model"],"execution":execution,"project_key":s.key,"request_id":w["request_id"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"policy":w["policy"],"worktree":tree,"git_common_dir":git(&tree,&["rev-parse","--path-format=absolute","--git-common-dir"])?,"assignment":u,"requirements":s.scope_detail(&key)? .map(|v|v["record"]["proposal"].clone()),"notifications":s.development_records("notification")?.into_iter().filter(|n|n["recipient"]==u["unit_id"]).collect::<Vec<_>>()});
                 preparation_cause=Cause::Preparation;
                 crate::development_context::prepare(s,&op_dir(s,&key,&op),&mut packet)?;
                 fit_development_packet(&mut packet)?;
@@ -2867,6 +3074,9 @@ hash(&json!([
             let generated = result_path.with_file_name("generated-after.json");
             w["checks"] = json!({"commit":pending["checked_commit"],"result":result,"evidence":crate::project_layout::references::stored(&s.project,&dir),"receipt":done,"generated_resources":if generated.exists(){json!({"path":crate::project_layout::references::stored(&s.project,&generated),"sha256":execution::hash_file(&generated)?})}else{Value::Null}});
             w["generated_resources"]=w["checks"]["generated_resources"].clone();
+            if w["history_alignment"]["state"] == "rechecking" && w["history_alignment"]["joined"] == w["checks"]["commit"] {
+                w["history_alignment"]["state"] = json!(if result["passed"] == true {"checked"} else {"checks-failed"});
+            }
             if let Some((dependency, command)) = blocked_check(&result, &frozen_packet) {
                 let name = dependency.name;
                 let action = match dependency.kind {
@@ -2899,6 +3109,9 @@ hash(&json!([
         let repeated = w["last_action_fingerprint"] == fingerprint;
         w["last_action_fingerprint"] = json!(fingerprint);
         w["last_context_sha256"] = pending["context_sha256"].clone();
+        if frozen_packet["working_summary"]["closeout_reassessment"].is_object() && decision.action != "retrieve" {
+            w.as_object_mut().unwrap().remove("closeout_reassessment");
+        }
         w["last_coordinator_result"] = json!({"evidence":dir,"result":result,"receipt":done});
         w["evidence_pending"]=json!(false);
         if frozen_packet["context_delivery"]["memory_version"]==2{w["context_summary"]=json!({"text":decision.context_summary,"source_operation":op,"label":"public model-reported facts; execution receipts remain authoritative"});}
@@ -2990,7 +3203,7 @@ hash(&json!([
                                 .as_array()
                                 .unwrap()
                                 .iter()
-                                .any(|o| o["name"] == *obligation)
+                                .any(|o| o["name"] == *obligation && o.get("source_submission").is_none())
                             {
                                 w["obligations"].as_array_mut().unwrap().push(json!({"name":obligation,"owner":uid,"status":"open","contract_revision":contract_revision,"resolution":null}));
                             }
@@ -3029,8 +3242,8 @@ hash(&json!([
                     {
                         return Err("Obsolete submission cannot integrate".into());
                     }
-                    crate::project_workflow::check_delivery_content(
-                        &s.project, strv(w, "head")?, strv(u, "result_commit")?,
+                    crate::project_workflow::check_delivery_content_in(
+                        &s.project, &crate::work_repository::root(s,w), strv(w, "head")?, strv(u, "result_commit")?,
                     )?;
                     let effect_id = format!(
                         "integration-{}-{}",
@@ -3087,10 +3300,11 @@ hash(&json!([
                     w["last_context_sha256"]=Value::Null;
                 }
                 "refresh_target"=>{
-                    if !w["policy"]["project_workflow"].is_object()||crate::candidate::writes_held(w){return Err("Target refresh requires ordinary policy and service checkout ownership".into())}
+                    if !w["policy"]["project_workflow"].is_object()||w["policy"]["project_workflow"]["completion"]=="review-pr"||crate::candidate::writes_held(w){return Err("Target refresh requires ordinary policy and service checkout ownership".into())}
                     let target=crate::project_workflow::ref_head(&s.project,strv(w,"main_branch")?)?;
                     if w["target_base_commit"]==target{return Err("Target has not advanced; no repeated merge".into())}
                     git(&s.project,&["merge-base","--is-ancestor",strv(w,"target_base_commit")?,&target]).map_err(|_|"Target moved non-fast-forward; preserve both histories and obtain a substantive baseline decision before changing integration authority")?;
+                    crate::work_repository::transfer(&s.project, &crate::work_repository::root(s,w), &target)?;
                     let id=format!("target-{}",&target[..12]);let e=json!({"schema_version":1,"effect_id":id,"work_id":key,"request_id":w["request_id"],"kind":"target-merge","status":"intent","expected_head":w["head"],"submitted_commit":target,"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"owner_generation":self.generation});records.push(("effect".into(),id,e,"development.integration_intent".into()));w["last_context_sha256"]=Value::Null;
                 }
                 "check" => prepare_development_checks(s, w, decision.checks)?,
@@ -3126,7 +3340,7 @@ hash(&json!([
                         if name=="policy:human-validation"&&!crate::candidate::accepted(w){continue}
                         let evidence = w["checks"].clone();
                         for o in w["obligations"].as_array_mut().unwrap() {
-                            if o["name"] == *name && o["status"] != "deferred" {
+                            if o["name"] == *name && obligation_blocks_closeout(o) {
                                 o["status"] = json!("resolved");
                                 o["resolution"] = json!({"commit":evidence["commit"],"checks":evidence["evidence"],"review":op,"rationale":decision.reason});
                             }
@@ -3142,8 +3356,20 @@ hash(&json!([
                     }
                     let delivery_base = w["target_base_commit"].as_str().or(w["base_commit"].as_str())
                         .ok_or("Missing delivery base")?;
-                    crate::project_workflow::check_delivery_content(&s.project, delivery_base, strv(w, "head")?)?;
+                    crate::project_workflow::check_delivery_content_in(&s.project, &crate::work_repository::root(s,w), delivery_base, strv(w, "head")?)?;
                     w["summary"] = json!({"label":"coordinator narrative / opinion","text":decision.assistant_text,"rationale":decision.reason,"commit":w["head"],"source_operation":op});
+                    if w["policy"]["project_workflow"]["completion"] == "review-pr" {
+                        w["delivery"] = json!({"kind":"review-pr","commit":w["head"],"destination":w["policy"]["project_workflow"]["pr_destination"]});
+                        w["delivered_commit"] = w["head"].clone();
+                        w["status"] = json!("delivered");
+                        w["attention"] = Value::Null;
+                        for mut unit in all.into_iter().filter(|u| u["status"] == "integrated") {
+                            unit["status"] = json!("accepted");
+                            unit["acceptance_commit"] = w["head"].clone();
+                            records.push(("unit".into(),strv(&unit,"unit_id")?.into(),unit,"development.unit_accepted".into()));
+                        }
+                        return Ok(());
+                    }
                     // Promotion itself has a saved durable intent, including expected local main.
                     let effect_id = format!("promote-{}", &strv(w, "head")?[..12]);
                     let e = json!({"schema_version":1,"effect_id":effect_id,"work_id":key,"request_id":w["request_id"],"kind":if w["policy"]["project_workflow"]["completion"]=="github-pr"{"github-pr"}else{"promote"},"status":"intent","expected_head":w["target_base_commit"].as_str().or(w["base_commit"].as_str()),"submitted_commit":w["head"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"owner_generation":self.generation,"result_commit":null});
@@ -3219,7 +3445,7 @@ hash(&json!([
             return Err("Git effect fenced by owner or current requirements".into());
         }
         if crate::candidate::writes_held(w){return Err("Candidate checkout is owned for validation; feedback/end-validation must reconcile and release it before Git writes".into())}
-        if e["kind"]=="github-pr"{if e["retry_at"].as_f64().is_some_and(|t|t>now()){return Ok(())}if let Err(reason)=crate::project_publication::tick(s,w,e){e["retry_at"]=json!(now()+30.0);e["publication_error"]=json!(reason);s.development_save("effect",strv(e,"effect_id")?,e,"development.publication_wait")?;return Err(reason)}return Ok(())}
+        if e["kind"]=="github-pr"{crate::work_repository::transfer(&crate::work_repository::root(s,w), &s.project, strv(e,"submitted_commit")?)?;if e["retry_at"].as_f64().is_some_and(|t|t>now()){return Ok(())}if let Err(reason)=crate::project_publication::tick(s,w,e){e["retry_at"]=json!(now()+30.0);e["publication_error"]=json!(reason);s.development_save("effect",strv(e,"effect_id")?,e,"development.publication_wait")?;return Err(reason)}return Ok(())}
         let promote = e["kind"] == "promote";
         let ordinary_target=promote&&w["policy"]["project_workflow"].is_object();
         let target_owner=if ordinary_target{crate::project_workflow::target_checkout(&s.project,strv(w,"main_branch")?)?}else{None};
@@ -3229,6 +3455,7 @@ hash(&json!([
         if promote && (w["checks"]["commit"] != submitted || w["checks"]["result"]["passed"] != true) {
             return Err("Working branch advancement lacks the checked revision".into());
         }
+        if promote { crate::work_repository::transfer(&crate::work_repository::root(s,w), &s.project, &submitted)?; }
         let head = if ordinary_target{crate::project_workflow::ref_head(&s.project,strv(w,"main_branch")?)?}else{git(&tree,&["rev-parse","HEAD"])?};
         let branch = if promote {
             strv(w, "main_branch")?
@@ -3278,7 +3505,7 @@ hash(&json!([
                 // Older saved intents may predate the privacy check. A refusal
                 // must happen before the marker that makes a Git retry ambiguous.
                 if promote || e["kind"] == "merge" {
-                    crate::project_workflow::check_delivery_content(&s.project, &expected, &submitted)?;
+                    crate::project_workflow::check_delivery_content_in(&s.project, &tree, &expected, &submitted)?;
                 }
                 write(
                     &marker,
@@ -3408,7 +3635,7 @@ hash(&json!([
                     .into(),
             );
         }
-        let knowledge = json!({"schema_version":1,"work_id":key,"request_id":w["request_id"],"source_commit":w["head"],"requirement_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"source_map":git(Path::new(strv(w,"integration_worktree")?),&["ls-tree","-r","--name-only",strv(w,"head")?])?,"contracts":source_contracts(Path::new(strv(w,"integration_worktree")?),strv(w,"head")?)?,"conventions":"Follow approved request, project instructions and detected toolchain; no application-specific sequence","checks":w["checks"],"open_obligations":w["obligations"],"next_steps":if promote{"Delivered; new work starts a new request"}else{"Review/check integrated changes and remaining obligations"}});
+        let knowledge = json!({"schema_version":1,"work_id":key,"request_id":w["request_id"],"source_commit":w["head"],"requirement_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"source_map":git(Path::new(strv(w,"integration_worktree")?),&["ls-tree","-r","--name-only",strv(w,"head")?])?,"contracts":source_contracts(Path::new(strv(w,"integration_worktree")?),strv(w,"head")?)?,"conventions":"Follow approved request, project instructions and detected toolchain; no application-specific sequence","checks":w["checks"],"open_obligations":w["obligations"].as_array().into_iter().flatten().filter(|item|obligation_blocks_closeout(item)).collect::<Vec<_>>(),"next_steps":if promote{"Delivered; new work starts a new request"}else{"Review/check integrated changes and remaining obligations"}});
         s.development_save(
             "knowledge",
             &key,
@@ -4127,6 +4354,62 @@ mod tests {
         assert!(crate::development_context::validate_memory(&json!({"context_summary":"","release_evidence":[digest]})).is_err());
     }
     #[test]
+    fn worker_caveats_do_not_become_a_queue_of_closeout_decisions() {
+        let (_dir, service, mut work) = fixture();
+        let s = &service.session;
+        let key = strv(&work, "work_id").unwrap().to_owned();
+        let names: Vec<_> = (0..40).map(|i| format!("Environment observation {i}")).collect();
+        let mut items: Vec<_> = names.iter().map(|name| json!({
+            "name":name,"status":"open","owner":"writer","source_submission":work["head"],
+            "contract_revision":work["scope_base"],"resolution":null
+        })).collect();
+        items[0]["status"] = json!("deferred");
+        items.push(json!({"name":"Verify the archive","status":"open","owner":"tester"}));
+        work["obligations"] = json!(items);
+        work["checks"] = json!({"commit":work["head"],"result":{"passed":true}});
+        work["status"] = json!("attention");
+        work["question"] = json!({"prompt":"Use /defer for the remaining hosted follow-ups."});
+        work["recovery"] = json!({"cause":"product_decision","phase":"needs-decision"});
+        work["pending"] = Value::Null;
+        let mut report = names;
+        report.push("Verification unavailable on this host".into());
+        let unit = json!({"unit_id":"writer","work_id":key,"status":"integrated","requirement_generation":work["requirement_generation"],
+            "result_commit":work["head"],"submission":{"remaining_obligations":report}});
+        s.development_save("unit","writer",&unit,"fixture.report").unwrap();
+        s.development_save("workflow",&key,&work,"fixture.wait").unwrap();
+        fn close(service: Service) -> crate::session_service::Config { service.config }
+        let service = Service::new(close(service)).unwrap();
+        let s = &service.session;
+        write(&s.workflow.state.join("supervision/owner.json"),
+            &json!({"schema_version":1,"generation":service.generation,"project_key":s.key}), false).unwrap();
+        let mut work = s.development_record("workflow",&key).unwrap().unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        let work = s.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(convergence(s,&work,&[unit.clone()])["open_obligation_names"],json!(["Verify the archive"]));
+        assert!(!work["obligations"].as_array().unwrap().iter().any(|item| item["name"] == "Verification unavailable on this host"), "New worker notes belong in submission evidence");
+        assert_eq!(work["status"], "running");
+        assert!(work["answers"].as_array().is_none_or(Vec::is_empty));
+        let summary = request_history::compact_workflow(&work);
+        assert_eq!(summary["obligations"]["deferred_count"],1);
+        assert_eq!(summary["obligations"]["resolved"],0);
+        assert_eq!(s.development_record("unit","writer").unwrap().unwrap()["submission"],unit["submission"]);
+        // A subsequent real question stays open. Browsing and saving one report is optional.
+        let mut work = work;
+        work["status"] = json!("attention");
+        work["question"] = json!({"prompt":"Which release platform do you want?"});
+        s.development_save("workflow",&key,&work,"fixture.question").unwrap();
+        service.tick_development_work(&mut work).unwrap();
+        let snapshot = s.development_snapshot().unwrap();
+        let shown = &snapshot["workflows"][0];
+        let note = shown["deferrable_followups"].as_array().unwrap().iter().find(|item| item["name"] == "Verification unavailable on this host").unwrap();
+        s.development_command(&json!({"command_id":"save-worker-note","action":"development.defer_followup",
+            "payload":{"work_id":key,"revision":shown["revision"],"obligation_sha256":note["obligation_sha256"]}})).unwrap();
+        let after = s.development_record("workflow",&key).unwrap().unwrap();
+        assert_eq!(after["question"], work["question"]);
+        assert_eq!(after["status"], "attention");
+        assert_eq!(request_history::compact_workflow(&after)["obligations"]["deferred_count"],2);
+    }
+    #[test]
     fn checked_closeout_defers_only_the_selected_worker_followup() {
         let (_dir, service, mut work) = fixture();
         let session = &service.session;
@@ -4169,6 +4452,8 @@ mod tests {
         assert_eq!(checkpoint["obligations"]["resolved"], 0);
         assert_eq!(checkpoint["obligations"]["unresolved_count"], 1);
 
+        // A later worker limitation is neither an outstanding requirement nor a completed check.
+        after["obligations"].as_array_mut().unwrap().push(json!({"name":"Hosted CI unobserved","owner":"worker","status":"reported","source_submission":item["source_submission"]}));
         // Adopt the subsequent coordinator response through the ordinary receipt path.
         let op = "fixture-followup-completion";
         let dir = op_dir(session, &key, op);
@@ -4176,7 +4461,7 @@ mod tests {
             "operation_id":op,"run_id":key,"project_key":session.key});
         let result = json!({"schema_version":1,"assistant_text":"Verified handoff; audit cleanup deferred.",
             "action":"complete","tasks":[],"units":[],"checks":[],
-            "resolved_obligations":["Verify handoff","Retire audit scratch"],"reason":"Handoff checks passed.",
+            "resolved_obligations":["Verify handoff","Retire audit scratch","Hosted CI unobserved"],"reason":"Handoff checks passed.",
             "delivery":{"environment":"Local checkout","prerequisites":[],"build":[],"run":[],
                 "inspect":["Read handoff"],"expected":["Report present"],"shutdown":[],"notes":[]}});
         let packet_hash = hash(&packet).unwrap();
@@ -4192,6 +4477,7 @@ mod tests {
         assert_eq!(after["obligations"][1]["status"], "resolved", "{}", after["attention"]);
         service.tick_development_work(&mut after).unwrap();
         assert_eq!(after["status"], "delivered", "{}",after["attention"]);
+        assert_eq!(after["obligations"][2]["status"],"reported");
         let saved = session.development_snapshot().unwrap();
         let deferred = &saved["workflows"][0]["deferred_followups"][0];
         assert_eq!(deferred["category"], "Cleanup");
@@ -4650,6 +4936,9 @@ exit 1
         fixture_with_preferences(crate::provider_selection::recovery_tests::prefs())
     }
     pub(super) fn fixture_with_preferences(preferences: Value) -> (tempfile::TempDir, Service, Value) {
+        fixture_setup(preferences, |_| {})
+    }
+    fn fixture_setup(preferences: Value, setup: impl FnOnce(&Session)) -> (tempfile::TempDir, Service, Value) {
         let d = tempfile::tempdir().unwrap();
         let project = d.path().join("project");
         let state = project.join(".waywr/state");
@@ -4670,6 +4959,7 @@ exit 1
         })
         .unwrap();
         let s = &service.session;
+        setup(s);
         let card=crate::coordination::tests::seed(s);
         crate::coordination::tests::present(s,&card);
         let task="fixture-task".to_owned();
@@ -4689,6 +4979,377 @@ exit 1
         service.tick_development_work(&mut w).unwrap();
         w["pending"] = Value::Null;
         (d, service, w)
+    }
+    #[test]
+    fn new_work_uses_private_git_for_integration_and_workers() {
+        let (_d, service, mut w) =
+            fixture_setup(crate::provider_selection::recovery_tests::prefs(), |s| {
+                git(&s.project, &["init", "-b", "main"]).unwrap();
+                commit_files(
+                    &s.project,
+                    &[(".gitignore", ".waywr/"), ("tracked", "original")],
+                );
+                git(&s.project, &["switch", "-c", "fix/topic"]).unwrap();
+                crate::project_workflow::initialize_with_target(
+                    &s.project,
+                    "waywr-work",
+                    "HEAD",
+                    "committed",
+                    Some("main"),
+                )
+                .unwrap();
+                fs::write(s.project.join("tracked"), "unsaved").unwrap();
+            });
+        let s = &service.session;
+        let tree = PathBuf::from(strv(&w, "integration_worktree").unwrap());
+        let common = |dir: &Path| {
+            git(
+                dir,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )
+            .unwrap()
+        };
+        assert_ne!(
+            common(&tree),
+            common(&s.project),
+            "service branches must live in the private Git repository"
+        );
+        assert_eq!(
+            fs::read_to_string(tree.join("tracked")).unwrap(),
+            "original"
+        );
+        assert_eq!(
+            fs::read_to_string(s.project.join("tracked")).unwrap(),
+            "unsaved"
+        );
+        let work_id = strv(&w, "work_id").unwrap().to_owned();
+        let namespace = strv(&w, "branch_namespace").unwrap();
+        for name in ["code", "docs"] {
+            let id = format!("{work_id}-{name}");
+            let unit = json!({"unit_id":id,"name":name,"work_id":work_id,"role":"implementation","request_id":w["request_id"],
+                "status":"planned","title":name,"instructions":"Add the assigned file","paths":[name],"start_after":[],"accept_after":[],
+                "branch":format!("{namespace}/tasks/{name}/work"),"branch_namespace":namespace,
+                "worktree":worktree_path(s,&work_id,name).unwrap(),"attempt_revision":1});
+            s.development_save("unit", &id, &unit, "fixture.assignment")
+                .unwrap();
+        }
+        service.start_development_units(&w).unwrap();
+        let workers = units(s, &w).unwrap();
+        assert_eq!(workers.len(), 2);
+        for mut u in workers {
+            assert_eq!(u["status"], "running", "{u}");
+            let worker = Path::new(strv(&u, "worktree").unwrap());
+            assert_eq!(common(worker), common(&tree));
+            let packet =
+                read(&op_dir(s, &work_id, strv(&u, "operation_id").unwrap()).join("packet.json"))
+                    .unwrap();
+            assert!(
+                worker_write_roots(&packet)
+                    .unwrap()
+                    .iter()
+                    .all(|p| p.starts_with(common(&tree)))
+            );
+            let tip = commit_files(worker, &[(strv(&u, "name").unwrap(), "worker change")]);
+            assert!(git(&s.project, &["cat-file", "-e", &tip]).is_err());
+            let partial = saved_worker_snapshot(worker).unwrap();
+            assert_eq!(verify_saved_checkout(s, &w, &u, &partial).unwrap(), partial);
+            u["result_commit"] = json!(tip);
+            u["status"] = json!("submitted");
+            s.development_save(
+                "unit",
+                strv(&u, "unit_id").unwrap(),
+                &u,
+                "fixture.submission",
+            )
+            .unwrap();
+            let mut merge = effect(&w, &u);
+            merge["kind"] = json!("merge");
+            service
+                .apply_development_effect(&mut w, &mut merge)
+                .unwrap();
+        }
+        let mut promote = json!({"kind":"promote","effect_id":"promote-local","status":"intent","expected_head":w["base_commit"],
+            "submitted_commit":w["head"],"scope_base":w["scope_base"],"requirement_generation":w["requirement_generation"]});
+        w["checks"] = json!({"commit":w["head"],"result":{"passed":true}});
+        service
+            .apply_development_effect(&mut w, &mut promote)
+            .unwrap();
+        assert_eq!(
+            git(&s.project, &["rev-parse", "waywr-work"]).unwrap(),
+            w["head"]
+        );
+        assert_eq!(
+            fs::read_to_string(s.project.join("tracked")).unwrap(),
+            "unsaved"
+        );
+        assert_eq!(
+            git(&s.project, &["branch", "--show-current"]).unwrap(),
+            "fix/topic"
+        );
+        assert_eq!(
+            git(&s.project, &["worktree", "list", "--porcelain"])
+                .unwrap()
+                .lines()
+                .filter(|l| l.starts_with("worktree "))
+                .count(),
+            1
+        );
+        assert!(
+            git(&s.project, &["for-each-ref", "refs/heads/waywr/"])
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
+    fn private_candidate_includes_committed_validation_edits_from_detached_checkout() {
+        let (_d, service, mut w) =
+            fixture_setup(crate::provider_selection::recovery_tests::prefs(), |s| {
+                git(&s.project, &["init", "-b", "main"]).unwrap();
+                commit_files(
+                    &s.project,
+                    &[(".gitignore", ".waywr/"), ("tracked", "original")],
+                );
+                crate::project_workflow::initialize_with_target(
+                    &s.project,
+                    "main",
+                    "HEAD",
+                    "committed",
+                    Some("main"),
+                )
+                .unwrap();
+            });
+        let s = &service.session;
+        let tree = PathBuf::from(strv(&w, "integration_worktree").unwrap());
+        let candidate = commit_files(&tree, &[("feature", "candidate")]);
+        w["head"] = json!(candidate);
+        w["checks"] = json!({"commit":candidate,"result":{"passed":true,"checks":[{"success":true}]}});
+        let delivery = json!({"environment":"Local","prerequisites":[],"build":[],"run":[],"inspect":[],"expected":[],"shutdown":[],"notes":[]});
+        let card = crate::candidate::prepare(s, &mut w, &delivery, "fixture")
+            .unwrap()
+            .unwrap();
+        s.development_save(
+            "candidate",
+            strv(&card, "candidate_id").unwrap(),
+            &card,
+            "fixture",
+        )
+        .unwrap();
+        s.development_save("workflow", strv(&w, "work_id").unwrap(), &w, "fixture")
+            .unwrap();
+        let action = |name: &str| {
+            crate::candidate::command(
+                s,
+                &json!({"command_id":format!("test-{name}"),"action":format!("candidate.{name}"),
+            "payload":{"work_id":w["work_id"],"candidate_id":card["candidate_id"],"commit":candidate}}),
+            )
+            .unwrap()
+        };
+        action("present");
+        action("checkout");
+        assert_eq!(git(&s.project, &["branch", "--show-current"]).unwrap(), "");
+        assert_eq!(git(&s.project, &["rev-parse", "HEAD"]).unwrap(), candidate);
+        let edited = commit_files(&s.project, &[("feature", "tested edit")]);
+        action("include");
+        let after = s
+            .development_record("workflow", strv(&w, "work_id").unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(after["head"], edited);
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]).unwrap(), edited);
+        assert_eq!(
+            git(&s.project, &["rev-parse", "main"]).unwrap(),
+            w["base_commit"]
+        );
+        assert_eq!(
+            git(&s.project, &["branch", "--list", "waywr/*"]).unwrap(),
+            ""
+        );
+    }
+    #[test]
+    fn checked_pr_repair_preserves_the_operator_checkout_through_publication() {
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "--bare", "-b", "main"]).unwrap();
+        let local = bare.path().to_str().unwrap();
+        let (_d, service, mut work) =
+            fixture_setup(crate::provider_selection::recovery_tests::prefs(), |s| {
+                git(&s.project, &["init", "-b", "main"]).unwrap();
+                commit_files(
+                    &s.project,
+                    &[
+                        (".gitignore", ".waywr/"),
+                        ("tracked", "original"),
+                        ("test.sh", "test -f code && test -f docs"),
+                    ],
+                );
+                git(&s.project, &["switch", "-c", "fix/topic"]).unwrap();
+                git(&s.project, &["push", local, "main", "fix/topic"]).unwrap();
+                git(
+                    &s.project,
+                    &[
+                        "remote",
+                        "add",
+                        "upstream",
+                        "https://github.com/team/app.git",
+                    ],
+                )
+                .unwrap();
+                crate::project_workflow::initialize(s.project.as_path()).unwrap();
+                let mut cfg = crate::project_workflow::settings(s).unwrap().unwrap();
+                cfg["completion"] = json!("review-pr");
+                cfg["pr_number"] = json!("7");
+                cfg["remote"] = json!("upstream");
+                cfg["repository"] = json!("team/app");
+                write(&s.project.join(".waywr/workflow.json"), &cfg, false).unwrap();
+                fs::write(s.project.join("tracked"), "staged").unwrap();
+                git(&s.project, &["add", "tracked"]).unwrap();
+                fs::write(s.project.join("tracked"), "unstaged").unwrap();
+            });
+        let s = &service.session;
+        let key = strv(&work, "work_id").unwrap().to_owned();
+        let original = git(&s.project, &["rev-parse", "HEAD"]).unwrap();
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        let verify_checkout = || {
+            assert_eq!(
+                git(&s.project, &["branch", "--show-current"]).unwrap(),
+                "fix/topic"
+            );
+            assert_eq!(
+                git(
+                    &s.project,
+                    &[
+                        "for-each-ref",
+                        "--format=%(refname:short) %(objectname)",
+                        "refs/heads"
+                    ]
+                )
+                .unwrap(),
+                format!("fix/topic {original}\nmain {original}")
+            );
+            assert_eq!(git(&s.project, &["show", ":tracked"]).unwrap(), "staged");
+            assert_eq!(
+                fs::read_to_string(s.project.join("tracked")).unwrap(),
+                "unstaged"
+            );
+            assert_eq!(
+                git(&s.project, &["worktree", "list", "--porcelain"])
+                    .unwrap()
+                    .matches("worktree ")
+                    .count(),
+                1
+            );
+        };
+        verify_checkout();
+        for name in ["code", "docs"] {
+            let u = submission(s, &work, name, &original, &[(name, name)], json!([]));
+            let mut e = effect(&work, &u);
+            e["kind"] = json!("merge");
+            service.apply_development_effect(&mut work, &mut e).unwrap();
+        }
+        prepare_development_checks(s, &mut work, vec![vec!["sh".into(), "test.sh".into()]]).unwrap();
+        s.development_save("workflow", &key, &work, "fixture.check")
+            .unwrap();
+        let pending = work["pending"].clone();
+        qa::tests::settle(&service, &mut work, &pending, None);
+        assert_eq!(
+            work["checks"]["result"]["passed"], true,
+            "{}",
+            work["attention"]
+        );
+        verify_checkout();
+        service.tick_development_work(&mut work).unwrap();
+        let pending = work["pending"].clone();
+        let obligations: Vec<_> = work["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["name"].clone())
+            .collect();
+        let result = json!({"schema_version":1,"action":"complete","assistant_text":"Both files passed the check.","context_summary":"Both assignments were integrated and checked.","release_evidence":[],"tasks":[],"units":[],
+            "checks":[],"resolved_obligations":obligations,"reason":"Combined check passed.","evidence_requests":[],
+            "delivery":{"environment":"Local checkout","prerequisites":[],"build":[],"run":[],"inspect":[],"expected":[],"shutdown":[],"notes":[]}});
+        qa::tests::settle(&service, &mut work, &pending, Some(result));
+        assert_eq!(
+            work["delivery"]["kind"], "review-pr",
+            "{}",
+            work["attention"]
+        );
+        verify_checkout();
+        let hosted_head_changed = std::cell::Cell::new(false);
+        let draft = std::cell::Cell::new(true);
+        let call = |program: &str, args: &[&str]| -> Result<String, String> {
+            if program == "git" {
+                // Route only the synthetic GitHub remote to the fixture's bare repository.
+                let mut cmd = vec!["-c", "protocol.file.allow=always"];
+                cmd.extend(
+                    args.iter()
+                        .map(|a| if *a == "upstream" { local } else { *a }),
+                );
+                return git(&s.project, &cmd);
+            }
+            assert_eq!(program, "gh");
+            let pr = json!({"number":7,"baseRefName":"main","headRefName":"fix/topic","headRepositoryOwner":{"login":"team"},
+                "headRepository":{"name":"app"},"state":"OPEN","isDraft":draft.get(),"headRefOid":if hosted_head_changed.get() { "0".repeat(40) } else { git(bare.path(),&["rev-parse","fix/topic"])? },"statusCheckRollup":[]});
+            match args[1] {
+                "view" => Ok(pr.to_string()),
+                "ready" => { draft.set(false); Ok(String::new()) },
+                "list" => Ok(json!([pr]).to_string()),
+                _ => panic!("Unexpected hosted write {args:?}"),
+            }
+        };
+        let mut payload = json!({"operation":"preview","work_id":key,"checked":work["head"],"base":"main","topic":"fix/topic",
+            "remote":"upstream","base_remote":"upstream","title":"Fix both files","body":"","match_baseline_pr":true});
+        hosted_head_changed.set(true);
+        assert!(crate::pull_request::apply(s, &payload, &call).is_err());
+        hosted_head_changed.set(false);
+        crate::pull_request::apply(s, &payload, &call).unwrap();
+        let preview = s.development_record("pull_request", &key).unwrap().unwrap();
+        assert_eq!(preview["number"], 7);
+        assert_eq!(
+            git(bare.path(), &["rev-parse", "fix/topic"]).unwrap(),
+            original
+        );
+        verify_checkout();
+        payload["preview_id"] = preview["preview_id"].clone();
+        payload["operation"] = json!("prepare");
+        assert!(crate::pull_request::apply(s, &payload, &call).is_err());
+        payload["operation"] = json!("publish");
+        hosted_head_changed.set(true);
+        assert!(crate::pull_request::apply(s, &payload, &call).is_err());
+        assert_eq!(
+            git(bare.path(), &["rev-parse", "fix/topic"]).unwrap(),
+            original
+        );
+        hosted_head_changed.set(false);
+        crate::pull_request::apply(s, &payload, &call).unwrap();
+        let observed = s.development_record("pull_request", &key).unwrap().unwrap();
+        assert_eq!(observed["observed_head"], preview["head"]);
+        assert_eq!(
+            git(bare.path(), &["rev-parse", "fix/topic^{tree}"]).unwrap(),
+            git(&tree, &["rev-parse", "HEAD^{tree}"]).unwrap()
+        );
+        assert_eq!(git(bare.path(), &["rev-parse", "main"]).unwrap(), original);
+        verify_checkout();
+        assert_eq!(observed["draft"], true, "surface GitHub draft state after publication");
+        assert_eq!(observed["local_branch"]["behind"], 1);
+        assert_eq!(observed["local_branch"]["ahead"], 0);
+        payload["local_head"] = json!(original);
+        payload["observed_head"] = preview["head"].clone();
+        payload["operation"] = json!("sync");
+        assert!(crate::pull_request::apply(s, &payload, &call).is_err());
+        verify_checkout();
+        payload["operation"] = json!("ready");
+        crate::pull_request::apply(s, &payload, &call).unwrap();
+        assert!(!draft.get());
+        verify_checkout();
+        git(&s.project, &["restore","--source=HEAD","--staged","--worktree","tracked"]).unwrap();
+        payload["operation"] = json!("sync");
+        hosted_head_changed.set(true);
+        assert!(crate::pull_request::apply(s, &payload, &call).is_err());
+        assert_eq!(git(&s.project,&["rev-parse","HEAD"]).unwrap(), original);
+        hosted_head_changed.set(false);
+        crate::pull_request::apply(s, &payload, &call).unwrap();
+        assert_eq!(git(&s.project,&["rev-parse","HEAD"]).unwrap(), preview["head"]);
+        assert_eq!(git(&s.project,&["rev-parse","main"]).unwrap(), original);
     }
     pub(super) fn commit_files(tree: &Path, files: &[(&str, &str)]) -> String {
         for (p, t) in files {
@@ -4720,7 +5381,7 @@ exit 1
     ) -> Value {
         let tree = worktree_path(s, w["work_id"].as_str().unwrap(), name).unwrap();
         let branch = format!("waywr/{}/{name}", w["work_id"].as_str().unwrap());
-        ensure_tree(s, &tree, &branch, base).unwrap();
+        ensure_tree_in(&crate::work_repository::root(s,w), &tree, &branch, base).unwrap();
         let commit = commit_files(&tree, files);
         let uid = format!("{}-{name}", w["work_id"].as_str().unwrap());
         let u = json!({"schema_version":1,"work_id":w["work_id"],"request_id":w["request_id"],"unit_id":uid,"name":name,"status":"submitted","base_commit":base,"result_commit":commit,"branch":branch,"worktree":tree,"requirement_base":w["scope_base"],"requirement_generation":w["requirement_generation"],"start_after":[],"accept_after":deps,"diff":"fixture"});
@@ -6004,6 +6665,142 @@ mod convergence_tests {
 
 #[cfg(test)] mod ordinary_candidate_tests {
  use super::*;
+    #[test]
+    fn ordinary_checked_repair_reconciles_equivalent_working_history_after_reopen() {
+        verify_repair_history(true);
+    }
+    #[test]
+    fn ordinary_checked_repair_preserves_distinct_working_branch_content() {
+        verify_repair_history(false);
+    }
+    fn verify_repair_history(equivalent_files: bool) {
+        let (_root, service, mut work) = super::coordinator_recovery_tests::fixture();
+        let s = &service.session;
+        let id = work["work_id"].as_str().unwrap().to_owned();
+        let base = git(&s.project, &["rev-parse", "HEAD"]).unwrap();
+        let files = git(&s.project, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        let other_tree = if equivalent_files {
+            files
+        } else {
+            crate::deliverable::local_git(&s.project, &["mktree"]).unwrap()
+        };
+        let equivalent = crate::deliverable::local_git(
+            &s.project,
+            &[
+                "commit-tree",
+                &other_tree,
+                "-p",
+                &base,
+                "-m",
+                "Other baseline history",
+            ],
+        )
+        .unwrap();
+        let branch = "waywr-work";
+        git(&s.project, &["branch", branch, &equivalent]).unwrap();
+        crate::project_workflow::initialize_with_target(
+            &s.project,
+            branch,
+            "HEAD",
+            "committed",
+            Some("main"),
+        )
+        .unwrap();
+        let settings_file = s.project.join(".waywr/workflow.json");
+        let mut settings = read(&settings_file).unwrap();
+        settings["continue_on_target"] = json!(false);
+        write(&settings_file, &settings, false).unwrap();
+        work["policy"]["project_workflow"] = crate::project_workflow::policy(s).unwrap().unwrap();
+        assert_eq!(work["policy"]["project_workflow"]["baseline_commit"], base);
+        work["target_base_commit"] = json!(equivalent);
+        work["main_branch"] = json!(branch);
+        let tree = PathBuf::from(strv(&work, "integration_worktree").unwrap());
+        let checked = super::tests::commit_files(&tree, &[("check.sh", "test -f check.sh")]);
+        work["head"] = json!(checked);
+        prepare_development_checks(s, &mut work, vec![vec!["sh".into(), "check.sh".into()]])
+            .unwrap();
+        s.workflow
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE development_records SET record_json=?1 WHERE kind='workflow' AND id=?2",
+                params![work.to_string(), id],
+            )
+            .unwrap();
+        let pending = work["pending"].clone();
+        qa::tests::settle(&service, &mut work, &pending, None);
+        work["checked_preview"] = json!({"branch":branch,"commit":checked,"check_operation":pending["operation_id"],"reason":"Target requires fast-forward"});
+        work["status"] = json!("attention");
+        work["question"] = json!({"prompt":"How should I integrate the two histories?"});
+        work["recovery"] = json!({"cause":"product_decision","phase":"needs-decision"});
+        s.development_save("workflow", &id, &work, "fixture.waiting")
+            .unwrap();
+        let mut saved = s.development_record("workflow", &id).unwrap().unwrap();
+        // A typed approval remains a human decision even if the tree matches.
+        saved["question"]["kind"] = json!("confirmation");
+        s.development_save("workflow", &id, &saved, "fixture.confirmation")
+            .unwrap();
+        service.tick_development_work(&mut saved).unwrap();
+        assert!(saved["history_alignment"].is_null());
+        assert_eq!(saved["question"]["kind"], "confirmation");
+        // Reopen at the ordinary blocked question, as an upgraded service would.
+        saved["question"].as_object_mut().unwrap().remove("kind");
+        s.development_save("workflow", &id, &saved, "fixture.waiting")
+            .unwrap();
+        fn close(service: Service) -> crate::session_service::Config { service.config }
+        let service = Service::new(close(service)).unwrap();
+        let s = &service.session;
+        write(&s.workflow.state.join("supervision/owner.json"),
+            &json!({"schema_version":1,"generation":service.generation,"project_key":s.key}), false).unwrap();
+        let mut saved = s.development_record("workflow", &id).unwrap().unwrap();
+        for _ in 0..4 {
+            service.tick_development_work(&mut saved).unwrap();
+            saved = s.development_record("workflow", &id).unwrap().unwrap();
+            if saved["pending"]["kind"] == "check" {
+                break;
+            }
+        }
+        if !equivalent_files {
+            assert!(saved["history_alignment"].is_null());
+            assert_eq!(
+                crate::project_workflow::ref_head(&s.project, branch).unwrap(),
+                equivalent
+            );
+            assert_eq!(git(&tree, &["rev-parse", "HEAD"]).unwrap(), checked);
+            assert_eq!(saved["status"], "attention");
+            return;
+        }
+        assert_eq!(
+            saved["pending"]["kind"], "check",
+            "The service should arrange fresh checks without an operator relaying the Git operation"
+        );
+        let joined = git(&tree, &["rev-parse", "HEAD"]).unwrap();
+        assert_ne!(joined, checked);
+        assert_eq!(
+            saved["history_alignment"]["previous_question"]["prompt"],
+            "How should I integrate the two histories?"
+        );
+        assert!(saved["candidate"].is_null());
+        for parent in [&checked, &equivalent] {
+            git(&tree, &["merge-base", "--is-ancestor", parent, &joined]).unwrap();
+        }
+        assert_eq!(
+            git(&tree, &["rev-parse", "HEAD^{tree}"]).unwrap(),
+            git(&tree, &["rev-parse", &format!("{checked}^{{tree}}")]).unwrap()
+        );
+        assert_eq!(
+            crate::project_workflow::ref_head(&s.project, branch).unwrap(),
+            equivalent
+        );
+        let pending = saved["pending"].clone();
+        qa::tests::settle(&service, &mut saved, &pending, None);
+        service.tick_development_work(&mut saved).unwrap();
+        assert_eq!(
+            crate::project_workflow::ref_head(&s.project, branch).unwrap(),
+            joined
+        );
+        assert_eq!(git(&s.project, &["rev-parse", "HEAD"]).unwrap(), base);
+    }
     #[test]
     fn checked_work_reaches_working_branch_before_coordinator_can_ask_for_review() {
         verify_checked_working_branch(false);

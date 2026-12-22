@@ -82,7 +82,7 @@ external prerequisite can still require your help.
 ## Manage a local delivery
 
 Open `/deliverable` after the coordinator and assignments finish. Review the
-delivered task and review the preselected target branch or choose another local destination. The action applies to the
+delivered task and review the preselected target branch or choose another local destination. Local merge, rebase and delete apply to the
 working branch tip, which can include several deliveries.
 
 - **Merge into…** lets you edit the merge commit title and body. Confirm to
@@ -98,6 +98,78 @@ Switch any checkout using the working branch to another branch before rebasing
 or deleting it. Waywr protects primary branches from these two operations.
 Conflicting changes leave both branch tips intact. If either tip moves while
 you review an action, reopen the command to review the current branches.
+
+## Repair an existing pull request
+
+Before approving the repair, open **F3 → 7 Project** and set **Finish work via**
+to **Update existing PR after confirmation**. Set **Existing PR number**, **GitHub
+repository** (for example, `team/app`), **Target branch** (the PR base), and
+**Git push remote**. For a fork, select the base repository's remote under
+**PR base remote**. Set **Starting commit** to the PR head. `HEAD` works when
+your checkout is already at that revision, even with staged or unstaged edits.
+These project settings apply to future approvals until you change them.
+
+New requests keep worker and integration branches in `.waywr/repository.git`.
+The PR repair runs its combined checks there and reports **Ready to update PR
+#…**. Open `/deliverable` and press **Enter** to preview. Waywr verifies the
+open PR's identity and head and shows its branch, push remote and base.
+**D** opens the diff. **Enter update existing PR** publishes the checked files
+to that PR's branch. If its head moved, Waywr stops for a fresh review.
+Your checkout, index and local branches stay available throughout.
+
+Git displays remote-tracking names as `remote/branch`. For example,
+`upstream/fix/privacy-and-release-checks` is the last observed tip of
+`fix/privacy-and-release-checks` on the remote named `upstream`. In
+`/deliverable`, check the observed PR head and CI status to see what reached
+GitHub.
+
+After publication, `/deliverable` shows the PR's draft status, CI results,
+and the local topic's commit counts relative to the observed GitHub head.
+When the local topic is only behind, **F** previews a fast-forward. **Enter**
+confirms it. If the checkout has tracked edits or conflicting local files,
+Waywr reports the blocker and preserves them. For an open draft, **M** then
+**Enter** marks the PR ready for review on GitHub. **Esc** cancels either
+confirmation. **R** refreshes the observations.
+
+## Prepare a draft pull request
+
+After a checked local delivery, open `/deliverable` and choose **Pull request…**.
+In **F3 → 7 Project**, keep **Finish work via** set to **Local integration**.
+Set **After local delivery** to **Prepare draft pull request** to preselect
+this action. **Target branch** sets the PR base. **Git push remote** receives
+the topic branch. Set **PR base remote** when the destination is a different
+repository, such as an upstream project and your fork. **GitHub repository**,
+if set, must match the base remote. Publishing uses your Git credentials and
+a signed-in GitHub CLI with access to both repositories.
+
+1. Review the suggested topic branch, title and body. Use **N**, **T**, or
+   **B** to edit. Press **Enter** to fetch the base and preview the change.
+   Waywr builds a squash commit from the selected delivery. The preview
+   lists earlier unpublished commits separately. Press **I** to include
+   them, then preview again.
+2. Check the file summary or press **D** to read the diff. **L** prepares
+   just the local topic branch. **Enter publish draft** pushes the reviewed
+   commit and opens a draft PR. If Waywr finds a matching open PR whose commit
+   is available locally, it shows that PR. After an interrupted publication,
+   reopen the card and resume to check what reached GitHub.
+3. The project service refreshes checks about every 45 seconds. Open
+   `/deliverable` to see the PR number, URL and checks, or press **R** to
+   refresh. A transition to passing or failing checks rings the attached TUI.
+   On failure, press **Enter** to draft a coordinator request with the PR
+   head, failed checks, links and any available failing GitHub Actions steps.
+   Edit and send the request when ready.
+4. When the checked repair directly follows the failed delivery, open
+   `/deliverable` for the repair. Review the preview marked **Updates PR**
+   and confirm to push to that PR's branch. Review and merge upstream on GitHub.
+
+A repair can also start on the head of a PR opened outside Waywr. If the PR
+baseline and the approved working branch have identical file trees under
+different commits, Waywr can link both histories on its own integration
+branch and rerun the saved checks. A passing check applies to the new commit.
+If the starting files differ, the existing conflict and review rules apply.
+The PR preview recognizes an open PR at the exact repair baseline across the
+configured repositories. Confirm **Updates PR** to push the checked changes.
+Publication can use that remote branch while your local PR checkout has edits.
 
 ## Project knowledge and recipes
 
@@ -156,11 +228,12 @@ To discuss another way to verify the work, use `/reply` on the request.
 
 Use `/defer` to open two lists. Left and Right switch between them.
 
-- **Closeout** shows open worker follow-ups for the selected request when its
-  combined checks have passed and the coordinator is waiting for an answer.
-  Read the coordinator’s question and the originating task to decide which item
-  belongs in a later request. Press Enter to defer that item and resume closeout.
-  Other open items can still block delivery.
+- **Worker notes** shows limitations reported by workers when checks have passed
+  and the coordinator has an open question. These notes never require individual
+  decisions. The coordinator compares them with the approved requirements and
+  later evidence, arranges any missing in-scope work, and summarizes limitations
+  at delivery. Press Enter only to save a note you want to revisit. Answer the
+  coordinator separately if it still needs a decision.
 - **Deferred** shows saved items from across the project, including completed
   requests. Select an item and press Enter to draft a new request. You can edit
   it, send it for planning, or leave it as a draft. The original deferral stays

@@ -4,6 +4,16 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Show draft status and local branch differences after PR publication. Confirm a fast-forward or mark the PR ready from `/deliverable`.
+
+- Keep new worker branches private and send a checked repair directly to a selected pull request from `/deliverable`.
+
+- Worker-reported limitations no longer block delivery or require individual deferrals. Active requests reassess old closeout questions.
+
+- Recheck PR repairs automatically when the working branch and PR started with identical files under different commits. The delivery preview can update the existing PR even when it was opened outside Waywr.
+
+- Preview a checked delivery in `/deliverable`, prepare a local topic branch or publish a draft GitHub PR, and send failed CI checks to the coordinator for a repair on the same PR.
+
 - Use `/defer` to set aside worker follow-ups at closeout, categorize them, and draft a new request from a saved item after delivery.
 
 - Worker submissions and local deliveries flag embedded project and home-directory paths, including in intermediate commits and tracked binaries.

@@ -54,6 +54,7 @@ pub mod coordination;
 pub mod request_routing;
 
 pub mod project_workflow;
+pub mod pull_request;
 
 pub mod project_knowledge;
 
@@ -63,3 +64,5 @@ pub mod project_resources;
 
 pub mod project_publication;
 pub mod ipc_limits;
+
+mod work_repository;
