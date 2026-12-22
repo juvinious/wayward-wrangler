@@ -138,7 +138,12 @@ so increasing the project limit applies within that request’s approved ceiling
 The coordinator chooses how much to delegate. A simple change can use one
 worker. Larger requests can split at independent files, behaviors or explicit
 handoffs. Workers see their assignment and a short summary of named
-dependencies. The configured limit still governs simultaneous work.
+dependencies. When QA depends on a review, it receives the reviewed commits
+and a preview of the open blocking findings. When a reviewer depends on QA,
+it receives the tested commit, criteria, and observed results, including any
+missing prerequisite. A worker depending on an implementation receives the
+submitted commit and its summary. Full records remain available to the
+coordinator. The configured limit still governs simultaneous work.
 
 Workers, reviewers and testers can send short questions, answers and findings
 to named assignments in the same approved request. For example, a worker can

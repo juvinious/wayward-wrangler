@@ -345,6 +345,13 @@ pub(super) mod tests {
                 json!([]),
             );
             base = strv(&candidate, "result_commit").unwrap().to_owned();
+            let review_name = format!("review-{target}");
+            let review_id = format!("{key}-{review_name}");
+            let review = json!({"unit_id":review_id,"name":review_name,"role":"review","work_id":key,
+                "status":"reviewed","requirement_base":work["scope_base"],"requirement_generation":work["requirement_generation"],
+                "review":{"summary":"Check zero division","reviewed_commits":[base],"requires_changes":true,
+                    "findings":["Verify the zero-divisor path"]}});
+            s.development_save("unit",&review_id,&review,"fixture").unwrap();
             let name = format!("verify-{target}");
             let id = format!("{key}-{name}");
             s.workflow.connection().unwrap().execute("UPDATE session_metadata SET value=json_set(value,'$.phase','running') WHERE name='lifecycle_v1'",[]).unwrap();
@@ -388,7 +395,7 @@ pub(super) mod tests {
                 "evidence_requests":[],"context_summary":"Calculator submitted for verification","release_evidence":[],
                 "tasks":[{"id":name,"title":criterion,"instructions":criterion,"role":"qa","profile":"",
                     "routing_reason":"QA default","review_targets":[target],"paths":[],"obligations":[],
-                    "start_after":[target],"accept_after":[],"resolution_targets":[]}]});
+                    "start_after":[target,review_name],"accept_after":[],"resolution_targets":[]}]});
             settle(&service, &mut work, &pending, Some(decision));
             s.workflow.connection().unwrap().execute("UPDATE session_metadata SET value=json_set(value,'$.phase','paused') WHERE name='lifecycle_v1'",[]).unwrap();
             service.start_development_units(&work).unwrap();
@@ -401,6 +408,10 @@ pub(super) mod tests {
             assert_eq!(packet["operation_kind"], "development-qa");
             assert_eq!(packet["team"]["actor"], name);
             assert_eq!(packet["team"]["dependencies"][target]["commit"], base);
+            let handoff = &packet["team"]["dependencies"][&review_name]["review"];
+            assert_eq!(handoff["reviewed_commits"], json!([base]));
+            assert_eq!(handoff["requires_changes"], true);
+            assert_eq!(handoff["blocking_findings"], json!(["Verify the zero-divisor path"]));
             assert_eq!(packet["checked_commit"], base);
             assert_eq!(packet["execution"]["selection"]["profile_id"], "claude");
             assert!(providers::packet_authorized(s, &work, &packet).unwrap());

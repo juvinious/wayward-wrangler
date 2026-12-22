@@ -5,16 +5,16 @@ Start each session by checking the branch. Follow the
 creating a branch, or performing GitHub operations involving `main`. PR #29 merged at `f6f4a21`. Work continues on `feat/agent-coordination`.
 Release preparation is on hold.
 
-Assignments now receive a scoped team directory and summaries of their named
-dependencies. The shared SDK loop supports addressed messages, live delivery
-at turn boundaries, and paged history. The coordinator can inspect exchanges
-and is instructed to size teams to the work. Isolated dispatch tests covered
-mixed roles and revision-specific QA. SDK tests with loopback HTTP exercised
-two worker processes, a later invocation of the same assignment, and reviewer/
-tester disagreement visible to the coordinator. Native provider judgment,
-context savings and sign-off quality still need a live trial. Next is review
-of this branch, then a separately authorized trial using one simple task and
-one task with a real dependency. See [team coordination](provider-selection.md#how-assignments-coordinate).
+On this branch, assignments exchange scoped messages and receive compact
+handoffs from named dependencies. QA sees the commits and blocking findings
+from a prerequisite review. Reviewers see the tested revision and observed
+criteria from prerequisite QA. Implementation handoffs use the submitted
+summary. Isolated service dispatch and SDK tests cover the two directions,
+same-request messaging and reconnect. Actual provider judgment and token
+savings still need a separately authorized simple and multi-worker trial.
+See [team coordination](provider-selection.md#how-assignments-coordinate).
+The [troubleshooting assignment](agents/usability-plan.md#workflow-recovery-checkpoint)
+is a separate outstanding proposal.
 
 After PR publication, `/deliverable` shows draft status and how the same-named
 local topic compares to the PR head. The operator can confirm a local

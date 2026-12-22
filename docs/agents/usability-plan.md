@@ -85,6 +85,15 @@ tests exercise live receipt and reopening a conversation. Observing the
 coordinator’s decomposition and context use on a real multi-model request is
 still pending. See [team communication](../provider-selection.md#how-assignments-coordinate).
 
+### Review and QA handoffs
+
+When one assignment names another as a dependency, its worker should be able
+to act on the saved submission, review or QA observations. The service includes
+the disposition and revision. Isolated dispatch tests cover a tester receiving a
+review finding and a reviewer receiving a tester’s observed criterion on a
+specific commit. Keep these handoffs compact. They do not add a delivery gate,
+schedule extra agents or replace independent verification.
+
 ## Workflow recovery checkpoint
 
 For recurring delivery failures, the service should verify the cause, apply
