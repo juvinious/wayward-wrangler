@@ -222,6 +222,48 @@ A failing command blocks a passing check result. The receipt records the command
 and exit status. Scanner output can contain sensitive values, so Waywr
 suppresses it. Run the same command locally on the reported commit for details.
 
+#### Checking private identifiers and release tarballs
+
+Before approving a request, you can create `.waywr/privacy.json` in the
+primary project folder. Waywr keeps this file local. For example, the
+following policy checks incoming Git blobs for a case-sensitive literal and
+also checks the package built from the integration commit.
+
+```json
+{
+  "identifiers": [{"value": "example-private-label"}],
+  "artifacts": ["dist/app.tar.gz"]
+}
+```
+
+Either list can be omitted. Each artifact path is relative to the integration
+checkout. Register the tracked packaging script as a **security** command if it
+must run on every combined check, and have it write to a Git-ignored output
+directory. For example, a command with `["sh","scripts/package.sh"]` should
+produce `dist/app.tar.gz` for the configuration above.
+
+Waywr checks incoming blobs across intermediate commits. After the combined
+commands, it checks the archive bytes and the gzip-decoded tar data, including
+member names and contents. A missing, unchanged, unreadable or symlinked output
+blocks the result. Each passing artifact gets a SHA-256 in the check receipt.
+Diagnostics identify the rule or artifact by its position in the local file.
+Waywr also withholds a check command’s output when it contains a configured
+literal. The approval records the policy digest. Changing the file requires a
+fresh approval or restoring the approved copy.
+
+For an intentional match, add an exception to that identifier:
+
+- `allow_blobs` is an array of full lowercase Git blob IDs. Use
+  `git rev-parse <commit>:<file>` to identify the exact content.
+- `allow_artifacts` maps a declared archive path to its full lowercase SHA-256.
+  Use `sha256sum dist/app.tar.gz` on the exact package you inspected.
+
+Other rules still apply, including the built-in path and credential checks.
+The archive check supports up to 16 local `.tar.gz` or `.tgz` files and
+requires `gzip` and `tar` on the runner. Each archive is limited to 64 MiB compressed
+and 256 MiB decoded. Use a project security command for nested compressed
+payloads, other package formats or verification of a hosted download.
+
 ### When a check needs a system dependency
 
 If a check reports a missing executable or build package, the main screen shows

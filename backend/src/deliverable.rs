@@ -145,6 +145,9 @@ pub fn command(s: &Session, body: &Value) -> Result<Value, String> {
     let branch = field(&work["delivery"], "target")?;
     let action = field(p, "operation")?;
     let dest = field(p, "destination")?;
+    if matches!(action, "merge" | "rebase") {
+        crate::project_privacy::confirm_policy(&s.project, &work["policy"]["project_workflow"])?;
+    }
     if !valid_working_branch(branch)
         || !valid_working_branch(dest)
         || dest == branch

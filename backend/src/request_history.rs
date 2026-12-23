@@ -374,7 +374,11 @@ pub(crate) fn compact_workflow(w: &Value) -> Value {
         .map(|all| {
             all.iter()
                 .map(
-                    |c| json!({"argv":c["argv"],"exit_code":c["exit_code"],"success":c["success"]}),
+                    |c| if c["kind"] == "project_privacy" {
+                        c.clone()
+                    } else {
+                        json!({"argv":c["argv"],"exit_code":c["exit_code"],"success":c["success"]})
+                    },
                 )
                 .collect::<Vec<_>>()
         })

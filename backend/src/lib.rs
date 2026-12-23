@@ -66,3 +66,4 @@ pub mod project_publication;
 pub mod ipc_limits;
 
 mod work_repository;
+mod project_privacy;

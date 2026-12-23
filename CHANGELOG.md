@@ -4,6 +4,8 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Check private project identifiers in incoming Git history and locally built release tarballs. Exceptions apply to exact content.
+
 - Recover local delivery when the approved working branch already contains the checked files under a different commit. Explain which revisions diverged when a baseline decision is needed.
 
 - Reviewers queued behind QA can inspect failed checks and missing prerequisites on the submission they are reviewing.

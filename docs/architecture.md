@@ -21,6 +21,7 @@ setup, candidates, checkout ownership, retention and completion.
 | `request_routing.rs` | Human source-bound request role pins, policy projection, exact-review gates and explicit retained-source reconciliation |
 | `provider_selection.rs`, `model_runtime.rs`, `model-runtime/`, `prototype/provider_view.rs` | Schema3 preferences, shared provider/tool runtime, normalized events, handover/fallback and searchable F3 forms |
 | `project_workflow.rs`, `project_knowledge.rs`, `prototype/project_view.rs` | Saved baseline/target/completion preferences, explicit initial source, canonical identity, incremental path/instruction map and scoped recipes |
+| `project_privacy.rs` | Local identifier rules, exact-content exceptions and release archive receipts bound to the checked revision and approved policy |
 | `development.rs`, `candidate.rs`, `project_resources.rs`, `project_publication.rs` | Approved parent, exact governing candidate, checkout handoff, child retirement, serialized local/PR completion |
 | `model-runtime/main.mjs`, `tools.mjs`, `assignment-messages.mjs` | SDK provider registry, custom protocol configuration, agent loop, task tools and private authentication store |
 | `rust_bundle.rs`, `rust_maintenance.rs`, `scripts/`, `.github/workflows/` | Versioned staged installation, guarded quiescent updates and normalized release packaging |
