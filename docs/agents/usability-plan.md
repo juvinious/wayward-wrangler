@@ -67,7 +67,7 @@ extending routing. See [delegated verification](task-profile-routing.md#delegate
 
 ## Assignment sizing and communication
 
-Proposed next feature for new projects. The configured worker maximum is a
+The configured worker maximum is a
 ceiling. A small edit should use one implementation assignment. Split a larger
 request where work can proceed independently or has a clear handoff. Give each
 assignment its own acceptance criteria, relevant files and dependency results.
@@ -87,7 +87,44 @@ case to check. Preserve each role's findings and evidence, including any
 disagreement for the coordinator to resolve. Agreement alone does not sign
 off a revision. A simple independent task should complete without any exchange.
 
+The service now freezes an assignment directory and compact dependency results.
+The shared runtime supports addressed messages on these packets. Isolated SDK
+tests exercise live receipt and reopening a conversation. The
+[live comparison](../reports/coordination-trial-2026-12-22.md) measured a simple fix
+and a dependent CSV delivery with two implementation workers, review and QA.
+Isolated service and SDK checks now cover correcting QA plans in the same
+assignment, waiting for a delegated result, and handling a result that arrives
+during a wait decision. An authenticated comparison of the new behavior remains
+open. See [team communication](../provider-selection.md#how-assignments-coordinate).
+
+### Review and QA handoffs
+
+When one assignment names another as a dependency, its worker should be able
+to act on the saved submission, review or QA observations. The service includes
+the disposition and revision. Isolated dispatch tests cover a tester receiving a
+review finding and a reviewer receiving a tester’s observed criterion on a
+specific commit. Keep these handoffs compact. They do not add a delivery gate,
+schedule extra agents or replace independent verification.
+
+A reviewer queued behind a failed or blocked QA assignment can inspect its
+settled verdict when the tested commit matches a named review target. The
+isolated regression exercises both outcomes, checks the review packet, and
+keeps each revision ineligible for pinned QA approval.
+
 ## Workflow recovery checkpoint
+
+A coordinator investigating partial work should see whether the service verified
+the original attempt’s local receipt. The saved-work summary now reports verified or
+unconfirmed settlement. The regression covers a stopped worker with staged and untracked changes,
+a matching receipt, and a second observation with uncertain settlement.
+Keep the ordinary continuation checks at dispatch. This slice does not add a
+troubleshooter profile or authorize replay.
+
+The isolated local-delivery regression covers a diverged approved working tip
+with the same tree as the baseline or the checked repair. Both histories are
+preserved and the saved checks run on the joined commit after reopening.
+Distinct contents expose a baseline decision in the coordinator's checkout
+summary. A typed confirmation still waits for the operator.
 
 For recurring delivery failures, the service should verify the cause, apply
 a scoped repair when it can prove the result, and report the outcome to the

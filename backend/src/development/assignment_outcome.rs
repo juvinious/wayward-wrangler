@@ -99,9 +99,129 @@ pub(crate) fn summary(unit: &Value) -> Option<Value> {
     Some(json!({"outcome":code,"reason":reason,"source":"service"}))
 }
 
+fn excerpt(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut value: String = chars.by_ref().take(320).collect();
+    if chars.next().is_some() {
+        value.push('…');
+    }
+    value
+}
+
+/// A short, advisory handoff for a named dependency. Full records and output
+/// remain available to the coordinator through the existing evidence reader.
+pub(super) fn handoff(peer: &Value, assignments: &[Value], packet: &Value) -> Value {
+    let status = &peer["status"];
+    let mut result = json!({"status":status});
+    if status == "superseded"
+        || peer["supersede_pending"] == true
+        || peer["review_stale"] == true
+        || peer["requirement_generation"] != packet["requirement_generation"]
+        || peer["requirement_base"] != packet["scope_base"]
+    {
+        return result;
+    }
+
+    let qa = &peer["qa_result"];
+    let review = &peer["review"];
+    let summary = peer["submission"]["summary"]
+        .as_str()
+        .or(peer["worker_report"]["summary"].as_str())
+        .or(review["summary"].as_str())
+        .or(qa["needs"].as_str())
+        .unwrap_or("");
+    result["reported_summary"] = json!(excerpt(summary));
+    result["commit"] = json!(
+        peer["result_commit"]
+            .as_str()
+            .or(qa["checked_commit"].as_str())
+    );
+
+    if peer["role"] == "review" && status == "reviewed" {
+        let attributed = crate::review_findings::attributed_blocking_findings(peer, assignments);
+        let (requires_changes, findings): (bool, Vec<&str>) = match &attributed {
+            Some(open) => (
+                !open.is_empty(),
+                open.iter().filter_map(|f| f["text"].as_str()).collect(),
+            ),
+            None => (
+                review["requires_changes"] != false,
+                review["findings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect(),
+            ),
+        };
+        let blocking = if requires_changes {
+            findings.as_slice()
+        } else {
+            &[]
+        };
+        result["review"] = json!({
+            "reviewed_commits":review["reviewed_commits"], "requires_changes":requires_changes,
+            "blocking_findings":blocking.iter().take(4).map(|text| excerpt(text)).collect::<Vec<_>>(),
+            "blocking_count":blocking.len()
+        });
+    } else if peer["role"] == "qa"
+        && matches!(status.as_str(), Some("verified" | "failed"))
+        && qa["checked_commit"].is_string()
+        && qa["status"].is_string()
+    {
+        let checks = qa["checks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|check| {
+                let mut row = json!({"criterion":excerpt(check["criterion"].as_str().unwrap_or("")),
+                "success":check["success"], "exit_code":check["exit_code"]});
+                if check["refused_before_execution"] == true
+                    || check["missing_dependency"].is_object()
+                {
+                    row["blocked"] = json!(true);
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        result["qa"] = json!({"status":qa["status"],"checks":checks});
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_keeps_the_submitted_summary_and_withholds_obsolete_results() {
+        let packet = json!({"requirement_generation":2,"scope_base":"scope"});
+        let mut peer = json!({"requirement_generation":2,"requirement_base":"scope","role":"implementation",
+            "status":"submitted","result_commit":"candidate","submission":{"summary":"Added the CSV header"}});
+        assert_eq!(
+            handoff(&peer, &[], &packet)["reported_summary"],
+            "Added the CSV header"
+        );
+        for (field, obsolete) in [
+            ("supersede_pending", json!(true)),
+            ("requirement_generation", json!(1)),
+            ("requirement_base", json!("earlier")),
+            ("review_stale", json!(true)),
+        ] {
+            let mut prior = peer.clone();
+            prior[field] = obsolete;
+            assert_eq!(handoff(&prior, &[], &packet), json!({"status":"submitted"}));
+        }
+        peer["role"] = json!("qa");
+        peer["status"] = json!("failed");
+        peer["result_commit"] = Value::Null;
+        peer.as_object_mut().unwrap().remove("submission");
+        peer["qa_result"] =
+            json!({"status":"blocked","checked_commit":"candidate","needs":"Desktop required"});
+        let blocked = handoff(&peer, &[], &packet);
+        assert_eq!(blocked["qa"], json!({"status":"blocked","checks":[]}));
+        assert_eq!(blocked["reported_summary"], "Desktop required");
+    }
 
     #[test]
     fn incomplete_report_cannot_submit_or_decide_a_role_verdict() {

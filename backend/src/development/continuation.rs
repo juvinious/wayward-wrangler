@@ -76,6 +76,53 @@ pub(super) fn verify_saved_checkout(
     Ok(snapshot)
 }
 
+/// Validate the same local attempt identity for diagnosis and for dispatch.
+fn settled_worker_selection(s: &Session, work: &Value, unit: &Value) -> Result<Value, String> {
+    let key = strv(work, "work_id")?;
+    let previous_op = strv(unit, "operation_id")?;
+    let report = unit.get("assignment_outcome").or_else(|| unit.get("worker_report")
+        .filter(|report| report["commit"] == ""));
+    let (receipt, original) = settled_assignment(s, key, previous_op, "development-worker", report)?
+        .ok_or("The original worker lacks a settled local failure receipt")?;
+    let assignment = &original["assignment"];
+    let selection = &original["execution"]["selection"];
+    if receipt != unit["receipt"]
+        || receipt["attempt_id"] != unit["attempt_id"]
+        || original["project_key"] != s.key
+        || original["scope_base"] != work["scope_base"]
+        || original["requirement_generation"] != work["requirement_generation"]
+        || [
+            "unit_id",
+            "attempt_revision",
+            "branch",
+            "base_commit",
+            "paths",
+            "role",
+        ]
+        .iter()
+        .any(|k| assignment[k] != unit[k])
+        || selection["profile_sha256"] != unit["selection"]["profile_sha256"]
+    {
+        return Err("The stopped attempt no longer matches this assignment".into());
+    }
+    Ok(selection.clone())
+}
+
+/// Advisory snapshot for a partial implementation in the current scope. A
+/// coordinator decision always rechecks this proof and the checkout at dispatch.
+pub(crate) fn worker_recovery(s: &Session, work: &Value, unit: &Value) -> Value {
+    let verified = settled_worker_selection(s, work, unit).is_ok();
+    let mut diagnosis = json!({
+        "operation_id":unit["operation_id"], "attempt_id":unit["attempt_id"],
+        "local_settlement": if verified { "verified" } else { "unconfirmed" },
+        "suggested_action": if verified { "continue_worker" } else { "retrieve" }
+    });
+    if !verified {
+        diagnosis["evidence_id"] = json!(format!("unit:{}", unit["unit_id"].as_str().unwrap_or("")));
+    }
+    diagnosis
+}
+
 pub(super) fn continue_worker(
     s: &Session,
     work: &Value,
@@ -106,34 +153,9 @@ pub(super) fn continue_worker(
     {
         return Err("Continuation needs the same stopped implementation and scope".into());
     }
-    let key = strv(work, "work_id")?;
+    let selection = settled_worker_selection(s, work, unit)?;
     let previous_op = strv(unit, "operation_id")?;
-    let report = unit.get("assignment_outcome").or_else(|| unit.get("worker_report")
-        .filter(|report| report["commit"] == ""));
-    let (receipt, original) = settled_assignment(s, key, previous_op, "development-worker", report)?
-        .ok_or("The original worker lacks a settled local failure receipt")?;
-    let assignment = &original["assignment"];
-    let selection = &original["execution"]["selection"];
-    if receipt != unit["receipt"]
-        || receipt["attempt_id"] != unit["attempt_id"]
-        || original["project_key"] != s.key
-        || original["scope_base"] != work["scope_base"]
-        || original["requirement_generation"] != work["requirement_generation"]
-        || [
-            "unit_id",
-            "attempt_revision",
-            "branch",
-            "base_commit",
-            "paths",
-            "role",
-        ]
-        .iter()
-        .any(|k| assignment[k] != unit[k])
-        || selection["profile_sha256"] != unit["selection"]["profile_sha256"]
-    {
-        return Err("The stopped attempt no longer matches this assignment".into());
-    }
-    let profile = strv(selection, "profile_id")?;
+    let profile = strv(&selection, "profile_id")?;
     let (_, approved) = crate::provider_selection::execution(
         s,
         "implementation",

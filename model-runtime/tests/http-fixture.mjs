@@ -24,8 +24,11 @@ export async function fixture(api,mode='success') {
       name='report_incomplete';
       args={outcome:'DEFERRED',reason:'Desktop unavailable',saved_work:'',resume_when:'A desktop session is available'};
     }
-    if(coordinator){
-      assert.equal(tools.length,1,'Coordinator fixture must not receive worker tools');
+    if(typeof mode==='function') {
+      ({name,args} = await mode(calls, input));
+    } else if(coordinator){
+      assert.ok(tools.every(tool=>['submit_result','send_assignment_message','read_assignment_messages']
+        .includes(tool.name||tool.function?.name)), 'Coordinator fixture must not receive checkout tools');
       args=schema.properties.evidence_refs?{schema_version:3,assistant_text:'HTTP fixture coordinator reply',evidence_refs:[],action:null}:
         {schema_version:1,assistant_text:'HTTP fixture coordinator reply',action:'wait',tasks:[],units:[],checks:[],resolved_obligations:[],reason:'Fixture only'};
     }
@@ -43,7 +46,7 @@ export async function fixture(api,mode='success') {
       event('content_block_stop',{index:0});event('message_delta',{delta:{stop_reason:'tool_use'},usage:{output_tokens:8}});event('message_stop',{});res.end();
     }
   });
-  await new Promise(done=>server.listen(0,'127.0.0.1',done));
+  await new Promise((done,fail)=>server.once('error',fail).listen(0,'127.0.0.1',done));
   return {endpoint:`http://127.0.0.1:${server.address().port}/v1`,calls:()=>calls,requests:()=>requests,close:()=>new Promise(done=>server.close(done))};
 }
 

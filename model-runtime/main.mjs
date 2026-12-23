@@ -14,6 +14,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {Writable} from 'node:stream';
 import {taskTools} from './tools.mjs';
+import {assignmentMessages} from './assignment-messages.mjs';
 import {liveInput} from './live-input.mjs';
 import {loginUI} from './login-ui.mjs';
 import {registerBunOAuthFlows as registerBundledOAuthFlows} from '@earendil-works/pi-ai/bun-oauth';
@@ -112,7 +113,7 @@ async function run(input) {
   let submitted,sent=false,responseComplete=false,usage={input:0,output:0,cacheRead:0,cacheWrite:0,cost:null,context_tokens:null,context_window:null};
   const runtime={provider:p.provider,requested_model:p.model,reported_model:null,
     model_identity:'SDK route; provider canonical identity not independently verified',usage,cost:null};
-  let agent,response,failure,toolStarted=false;
+  let agent,response,failure,team,toolStarted=false;
   const inbox=liveInput(input.directory,input.control_scope,emit);
   const cancel=()=>agent?.abort();process.on('SIGTERM',cancel);process.on('SIGINT',cancel);
   try {
@@ -135,21 +136,35 @@ async function run(input) {
       throw Error(`Provider ${p.provider} credentials could not be loaded or refreshed; open /login in Waywr to sign in again`);
     }
     if(!authenticated){failure={category:"authentication"};throw Error(`Provider ${p.provider} needs credentials; open /login in Waywr, use waywr models login, or configure its SDK environment variable`);}
+    const finish=async(_id,value)=>{
+      if(submitted!==undefined)throw Error('Result already submitted');
+      submitted=value;
+      return {content:[{type:'text',text:'Result recorded for application validation'}],details:{},terminate:true};
+    };
     const submit={name:'submit_result',label:'Submit result',description:'Finish this assigned operation with the exact required structured result.',parameters:input.schema,
-      execute:async(_id,value)=>{if(submitted!==undefined)throw Error('Result already submitted');submitted=value;return {content:[{type:'text',text:'Result recorded for application validation'}],details:{},terminate:true};}};
+      execute:async(id,value)=>{
+        if(p.operation_kind==='development-qa' && input.schema.properties?.checked_commit)validateQaSubmission(p,input.schema,value);
+        return finish(id,value);
+      }};
     const finishTools=[submit];
     let finishInstructions='Finish by calling submit_result; prose alone does not complete this operation.';
     if(input.incomplete_schema){
       finishTools.push({...submit,name:'report_incomplete',label:'Report incomplete assignment',
         description:'Report PARTIAL with saved work, UNABLE with the blocker, or DEFERRED with a specific wake condition.',
-        parameters:input.incomplete_schema});
+        parameters:input.incomplete_schema,execute:finish});
       finishInstructions+=' Use report_incomplete if you cannot finish. A completed review with findings or a QA plan for a failing check is a normal submit_result.';
     }
     const worker=p.operation_kind==='development-worker';
+    team=assignmentMessages(input.directory,p);
+    if(team){
+      finishInstructions+=' The assignment messaging tools are available for brief questions, answers and handoffs within this request. Send only what the recipient needs. The team directory lists statuses at dispatch. Address @coordinator for handoffs to finished assignments. If blocked, tell @coordinator what would unblock you and report the prerequisite so the slot is released. Do not wait or poll. Keep independent review findings and QA observations in your own result.';
+      if(p.role==='coordinator')finishInstructions+=' Use one implementation assignment for a simple change. The worker limit is a ceiling. Split larger work at independent boundaries or explicit handoffs. Give each assignment its relevant files, dependencies and acceptance criteria. Inspect read_assignment_messages when inputs or acceptance criteria differ. Resolve disagreements using the tested revision and keep required review and QA.';
+    }
     agent=new Agent({initialState:{model,thinkingLevel:thinking,systemPrompt:input.instructions+'\n'+finishInstructions,
-      tools:[...(worker?taskTools(p.worktree):[]),...finishTools]},toolExecution:'sequential',identity:{attribution:null},
+      tools:[...(worker?taskTools(p.worktree):[]),...(team?.tools??[]),...finishTools]},toolExecution:'sequential',identity:{attribution:null},
       streamFn:(model,context,base)=>{sent=true;response=undefined;return models.streamSimple(model,context,{...base,...requestOptions,maxRetries:0,onResponse:r=>{response=observedResponse(r);},signal:base.signal});},
-      finishTurn:async turn=>{if(turn.message.stopReason==="length")return {action:"end"}; for(const message of await inbox.claim())agent.steer(message);}});
+      finishTurn:async turn=>{if(turn.message.stopReason==="length")return {action:"end"}; for(const message of await inbox.claim())agent.steer(message);
+        if(submitted===undefined){const incoming=await team?.incoming();if(incoming)agent.steer(incoming);}}});
     agent.subscribe(async e=>{
       if(e.type==='tool_execution_start')toolStarted=true;
       if(e.type==='message_start'&&await inbox.appliedMessage(e.message))submitted=undefined;
@@ -166,7 +181,8 @@ async function run(input) {
       }
     });
     emit({type:'runtime.started',provider:p.provider,model:p.model,thinking_level:thinking});
-    await agent.prompt(JSON.stringify(p));
+    const incoming=await team?.incoming(true);
+    await agent.prompt(incoming ? JSON.stringify(p)+'\n'+incoming.content : JSON.stringify(p));
     const last=agent.state.messages.filter(m=>m.role==='assistant').at(-1);
     failure=(!toolStarted||last?.stopReason==='length')?confirmedFailure(last,response):undefined;
     responseComplete=!!failure||!!last&&!['error','aborted','pending'].includes(last.stopReason);
@@ -180,8 +196,35 @@ async function run(input) {
     const reason=sent?'Model request did not produce a valid result; inspect provider setup or retry as new work':String(error.message).slice(0,500);
     emit({type:'runtime.completed',outcome:'failed',provider:p.provider,model:p.model,request_sent:sent,
       category:sent?'provider':'configuration',response_complete:responseComplete,reason,...failure,runtime});process.exitCode=3;
-  } finally {process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}
+  } finally {team?.close();process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}
 }
+// Give the tester a chance to correct a plan before the terminal tool closes its turn.
+function validateQaSubmission(packet, schema, plan) {
+  const fields=schema.properties, checkFields=fields.checks.items.properties;
+  function checkBytes(value, field, limit) {
+    const size=Buffer.byteLength(value);
+    if(size>limit)throw Error(`${field} is ${size} UTF-8 bytes; limit ${limit}. Shorten it and resubmit.`);
+  }
+  if(plan.checked_commit!==packet.checked_commit)throw Error('Use the assigned checked_commit and resubmit.');
+  if(!plan.checks.length && !plan.needs.trim())throw Error('Provide a check or describe its missing prerequisite in needs.');
+  checkBytes(plan.needs,'needs',fields.needs.maxLength);
+  for(const [index,check] of plan.checks.entries()){
+    const field=`checks[${index}]`;
+    if(!check.criterion.trim())throw Error(`${field}.criterion needs an observable criterion.`);
+    checkBytes(check.criterion,field+'.criterion',checkFields.criterion.maxLength);
+    if(!check.argv[0]?.trim())throw Error(`${field}.argv needs a program.`);
+    for(const [n,arg] of check.argv.entries()){
+      checkBytes(arg,`${field}.argv[${n}]`,checkFields.argv.items.maxLength);
+      if(arg.includes('\0'))throw Error(`${field}.argv[${n}] contains a NUL.`);
+    }
+    if(check.argv[0]==='env'){
+      const recipes=packet.policy?.project_workflow?.command_recipes??[];
+      if(!recipes.some(r=>['build','check','security','inspect'].includes(r.kind)&&JSON.stringify(r.argv)===JSON.stringify(check.argv)))
+        throw Error(`${field}.argv uses an unapproved env wrapper. Call the tracked script directly or select an exact approved recipe.`);
+    }
+  }
+}
+
 async function login(provider,type='oauth') {
   let muted=false;
   const output=new Writable({write(chunk,_encoding,done){if(!muted)process.stderr.write(chunk);done();}});output.isTTY=process.stderr.isTTY;

@@ -1,14 +1,16 @@
 //! A tester selects checks. Only a settled local check operation supplies observations.
 use super::*;
 
-pub(super) const COORDINATION: &str = "Delegate QA when independent execution will help verify a named behavior. Give the qa assignment concrete acceptance criteria in instructions, no write paths, and zero review_targets for the current integration head or one implementation task name for its submitted commit. The tester runs available checks and identifies remaining prerequisites. Read qa_result for the tested commit, criteria and observations; retrieve QA check-output evidence before asking the user for results. Arrange missing repeatable coverage through an in-scope implementation task or approved recipe, then delegate QA on the candidate. Ask the user only for outstanding human observations, unavailable access, a scope decision or final acceptance. Summarize the evidence with the candidate for approval. Delegate repairs to implementation, then verify the repaired revision with a fresh QA assignment. Required combined delivery checks still apply.";
-pub(super) const INSTRUCTION: &str = "Select project checks for the assignment's acceptance criteria on checked_commit. Use the supplied candidate paths and approved recipes. Return checked_commit, checks (one criterion and argv per command), and needs. Choose a tracked shell or Python check script, a worktree executable, supported cargo command or approved recipe. Select relevant privacy and security checks for shipped artifacts, personal data, permissions and sensitive logging. Report missing coverage in needs and omit sensitive values. Return every relevant runnable check. In needs, name only the outstanding criteria and what would enable their verification. Leave checks empty only when none can run. For a walkthrough, select a browser check when available; an HTTP smoke check covers only the behaviors it exercises. Waywr runs the commands and records the results.";
+pub(super) const COORDINATION: &str = "Delegate QA when independent execution will help verify a named behavior. Give the qa assignment concrete acceptance criteria in instructions, no write paths, and zero review_targets for the current integration head or one implementation task name for its submitted commit. The tester runs available checks and identifies remaining prerequisites. A review may name QA in start_after to inspect a failed or blocked verdict on the same submitted commit. Keep failed checks open for repair and rerun. Read qa_result for the tested commit, criteria and observations; retrieve QA check-output evidence before asking the user for results. Arrange missing repeatable coverage through an in-scope implementation task or approved recipe, then delegate QA on the candidate. Ask the user only for outstanding human observations, unavailable access, a scope decision or final acceptance. Summarize the evidence with the candidate for approval. Delegate repairs to implementation, then verify the repaired revision with a fresh QA assignment. Required combined delivery checks still apply.";
+pub(super) const INSTRUCTION: &str = "Select project checks for the assignment's acceptance criteria on checked_commit. Use the supplied candidate paths and approved recipes. Return checked_commit, checks (one criterion and argv per command), and needs. Choose a tracked shell or Python check script, a worktree executable, supported cargo command or approved recipe. Select relevant privacy and security checks for shipped artifacts, personal data, permissions and sensitive logging. Report missing coverage in needs and omit sensitive values. Pass the script directly, for example [\"sh\",\"scripts/check.sh\"]. The runner sets PYTHONDONTWRITEBYTECODE=1. An env wrapper requires its own exact approved recipe. Keep each criterion within 512 UTF-8 bytes. Return every relevant runnable check. In needs, name only the outstanding criteria and what would enable their verification. Leave needs empty when the selected checks cover the criteria; Waywr schedules execution after submission. Leave checks empty only when none can run. For a walkthrough, select a browser check when available; an HTTP smoke check covers only the behaviors it exercises. Waywr runs the commands and records the results.";
 
 pub(super) fn schema() -> Value {
     obj(
         json!({"schema_version":{"type":"integer","enum":[1]}, "checked_commit":string(),
-        "checks":{"type":"array","items":obj(json!({"criterion":string(),"argv":strings()}))},
-        "needs":string()}),
+        "checks":{"type":"array","maxItems":16,"items":obj(json!({
+            "criterion":{"type":"string","minLength":1,"maxLength":512,"description":"One observable criterion, up to 512 UTF-8 bytes."},
+            "argv":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string","maxLength":8192,"description":"Up to 8192 UTF-8 bytes."}}}))},
+        "needs":{"type":"string","maxLength":2000,"description":"Missing coverage or prerequisites, up to 2000 UTF-8 bytes."}}),
     )
 }
 
@@ -30,28 +32,53 @@ struct Check {
 
 pub(super) fn validate_plan(result: &Value, packet: &Value) -> Result<(), String> {
     let plan: Plan = serde_json::from_value(result.clone()).map_err(|e| e.to_string())?;
-    let needs_input = !plan.needs.trim().is_empty();
-    if plan.schema_version != 1
-        || packet["checked_commit"] != plan.checked_commit
-        || (plan.checks.is_empty() && !needs_input)
-        || plan.needs.len() > 2000
-        || plan.checks.len() > 16
-        || plan.checks.iter().any(|c| {
-            c.criterion.trim().is_empty()
-                || c.criterion.len() > 512
-                || c.argv.is_empty()
-                || c.argv.len() > 100
-                || c.argv[0].trim().is_empty()
-                || c.argv
-                    .iter()
-                    .any(|arg| arg.len() > 8192 || arg.contains('\0'))
-        })
-    {
-        return Err(
-            "QA must return checks for the assigned revision or describe a prerequisite".into(),
-        );
+    if plan.schema_version != 1 { return Err("QA schema_version must be 1".into()); }
+    if packet["checked_commit"] != plan.checked_commit { return Err("Use the assigned checked_commit".into()); }
+    if plan.checks.is_empty() && plan.needs.trim().is_empty() {
+        return Err("Provide a check or describe its missing prerequisite in needs".into());
+    }
+    if plan.needs.len() > 2000 { return Err("needs exceeds 2000 UTF-8 bytes".into()); }
+    if plan.checks.len() > 16 { return Err("checks exceeds 16 entries".into()); }
+    for (index, check) in plan.checks.iter().enumerate() {
+        if check.criterion.trim().is_empty() || check.criterion.len() > 512 {
+            return Err(format!("checks[{index}].criterion must contain text within 512 UTF-8 bytes (received {})",check.criterion.len()));
+        }
+        if check.argv.len() > 100 || check.argv.first().is_none_or(|p| p.trim().is_empty()) {
+            return Err(format!("checks[{index}].argv needs a program and at most 100 entries"));
+        }
+        for (arg, value) in check.argv.iter().enumerate() {
+            if value.len() > 8192 || value.contains('\0') {
+                return Err(format!("checks[{index}].argv[{arg}] must fit 8192 UTF-8 bytes and contain no NUL"));
+            }
+        }
+        if check.argv[0] == "env" && !crate::project_knowledge::recipe_allowed(&packet["policy"], &check.argv) {
+            return Err(format!("checks[{index}].argv uses an unapproved env wrapper. Select the tracked script directly or use an exact approved recipe"));
+        }
     }
     Ok(())
+}
+
+/// A negative QA verdict is input to a review of the tested submission.
+pub(super) fn review_can_inspect(reviewer: &Value, tester: &Value, all: &[Value]) -> bool {
+    let verdict = &tester["qa_result"];
+    let Some(commit) = verdict["checked_commit"].as_str() else { return false };
+    let current = |peer: &Value| {
+        peer["work_id"] == reviewer["work_id"] && peer["request_id"] == reviewer["request_id"]
+            && peer["requirement_base"] == reviewer["requirement_base"]
+            && peer["requirement_generation"] == reviewer["requirement_generation"]
+            && peer["supersede_pending"] != true
+    };
+    reviewer["role"] == "review" && current(tester) && tester["role"] == "qa"
+        && tester["status"] == "failed" && matches!(verdict["status"].as_str(), Some("failed" | "blocked"))
+        && tester["base_commit"] == commit && tester["receipt"]["status"] == "completed"
+        && tester["operation_id"].is_string() && tester["receipt"]["operation_id"] == tester["operation_id"]
+        && (verdict["operation_id"] == tester["operation_id"]
+            || verdict["operation_id"].is_null() && verdict["status"] == "blocked" && verdict["checks"].is_null())
+        && reviewer["review_target_names"].as_array().is_some_and(|names| all.iter().any(|target| {
+            names.contains(&target["name"]) && current(target)
+                && matches!(target["status"].as_str(), Some("submitted" | "integrated"))
+                && target["result_commit"] == commit
+        }))
 }
 
 pub(super) fn prepare(
@@ -60,6 +87,7 @@ pub(super) fn prepare(
     u: &mut Value,
     execution: &Value,
     tree: &Path,
+    assignments: &[Value],
 ) -> Result<(), String> {
     let key = strv(w, "work_id")?;
     let commit = strv(u, "base_commit")?;
@@ -75,6 +103,7 @@ pub(super) fn prepare(
         "tracked_paths":paths,"total_tracked_paths":files.lines().count(),
         "attempt_revision":u["attempt_revision"],"preparation_revision":u["preparation_revision"]
     });
+    team_directory(&mut packet, assignments)?;
     let op = format!("qa-{}-{}", strv(u, "name")?, &hash(&packet)?[..16]);
     packet["operation_id"] = json!(op);
     fit_development_packet(&mut packet)?;
@@ -290,6 +319,27 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn qa_plan_reports_the_field_and_byte_limit() {
+        let packet = json!({"checked_commit":"abc"});
+        let plan = json!({"schema_version":1,"checked_commit":"abc","needs":"",
+            "checks":[{"criterion":"é".repeat(257),"argv":["sh","scripts/check.sh"]}]});
+        let error = validate_plan(&plan, &packet).unwrap_err();
+        assert!(error.contains("checks[0].criterion") && error.contains("514") && error.contains("512"), "{error}");
+        assert_eq!(schema()["properties"]["checks"]["items"]["properties"]["criterion"]["maxLength"], 512);
+    }
+
+    #[test]
+    fn qa_env_wrapper_requires_the_exact_approved_recipe() {
+        let args=json!(["env","PYTHONDONTWRITEBYTECODE=1","sh","scripts/check.sh"]);
+        let plan=json!({"schema_version":1,"checked_commit":"abc","needs":"",
+            "checks":[{"criterion":"CLI tests pass","argv":args}]});
+        let mut packet=json!({"checked_commit":"abc"});
+        assert!(validate_plan(&plan,&packet).unwrap_err().contains("checks[0].argv"));
+        packet["policy"]["project_workflow"]["command_recipes"]=json!([{"kind":"check","argv":args}]);
+        validate_plan(&plan,&packet).unwrap();
+    }
+
+    #[test]
     fn delegated_qa_runs_the_check_against_each_revision() {
         let (_root, service, mut work) = super::super::coordinator_recovery_tests::fixture();
         let s = &service.session;
@@ -343,6 +393,13 @@ pub(super) mod tests {
                 json!([]),
             );
             base = strv(&candidate, "result_commit").unwrap().to_owned();
+            let review_name = format!("review-{target}");
+            let review_id = format!("{key}-{review_name}");
+            let review = json!({"unit_id":review_id,"name":review_name,"role":"review","work_id":key,
+                "status":"reviewed","requirement_base":work["scope_base"],"requirement_generation":work["requirement_generation"],
+                "review":{"summary":"Check zero division","reviewed_commits":[base],"requires_changes":true,
+                    "findings":["Verify the zero-divisor path"]}});
+            s.development_save("unit",&review_id,&review,"fixture").unwrap();
             let name = format!("verify-{target}");
             let id = format!("{key}-{name}");
             s.workflow.connection().unwrap().execute("UPDATE session_metadata SET value=json_set(value,'$.phase','running') WHERE name='lifecycle_v1'",[]).unwrap();
@@ -382,14 +439,16 @@ pub(super) mod tests {
                 );
             }
             let decision = json!({"schema_version":1,"assistant_text":"Verify division by zero on the submitted revision.",
-                "action":"assign","reason":"Test the acceptance criterion","units":[],"resolved_obligations":[],"checks":[],
+                "action":"assign","await_assignment_outcome":true,"reason":"Test the acceptance criterion","units":[],"resolved_obligations":[],"checks":[],
                 "evidence_requests":[],"context_summary":"Calculator submitted for verification","release_evidence":[],
                 "tasks":[{"id":name,"title":criterion,"instructions":criterion,"role":"qa","profile":"",
                     "routing_reason":"QA default","review_targets":[target],"paths":[],"obligations":[],
-                    "start_after":[target],"accept_after":[],"resolution_targets":[]}]});
+                    "start_after":[target,review_name],"accept_after":[],"resolution_targets":[]}]});
             settle(&service, &mut work, &pending, Some(decision));
+            // This tick dispatches the planned QA unit. Pause before its first host poll.
+            service.tick_development_work(&mut work).unwrap();
+            assert!(work["pending"].is_null(), "Coordinator should await the delegated QA outcome");
             s.workflow.connection().unwrap().execute("UPDATE session_metadata SET value=json_set(value,'$.phase','paused') WHERE name='lifecycle_v1'",[]).unwrap();
-            service.start_development_units(&work).unwrap();
             let load = || s.development_record("unit", &id).unwrap().unwrap();
             let running = load();
             assert_eq!(running["status"], "running", "{:?}", running["recovery"]);
@@ -397,6 +456,12 @@ pub(super) mod tests {
                 read(&op_dir(s, &key, strv(&running, "operation_id").unwrap()).join("packet.json"))
                     .unwrap();
             assert_eq!(packet["operation_kind"], "development-qa");
+            assert_eq!(packet["team"]["actor"], name);
+            assert_eq!(packet["team"]["dependencies"][target]["commit"], base);
+            let handoff = &packet["team"]["dependencies"][&review_name]["review"];
+            assert_eq!(handoff["reviewed_commits"], json!([base]));
+            assert_eq!(handoff["requires_changes"], true);
+            assert_eq!(handoff["blocking_findings"], json!(["Verify the zero-divisor path"]));
             assert_eq!(packet["checked_commit"], base);
             assert_eq!(packet["execution"]["selection"]["profile_id"], "claude");
             assert!(providers::packet_authorized(s, &work, &packet).unwrap());
@@ -428,6 +493,45 @@ pub(super) mod tests {
                 assert_ne!(finished["status"], "verified");
             }
             assignments.push(finished);
+        }
+        // A reviewer can diagnose each observed verdict on its exact submission.
+        for (target, qa) in ["initial", "partial"].iter().zip(&assignments) {
+            let name = format!("diagnose-{target}");
+            let id = format!("{key}-{name}");
+            let reviewer = json!({"unit_id":id,"work_id":key,"request_id":work["request_id"],
+                "name":name,"title":name,"role":"review","instructions":"Review the QA observation",
+                "status":"planned","requirement_generation":work["requirement_generation"],
+                "requirement_base":work["scope_base"],"review_target_names":[target],
+                "start_after":[qa["name"]],"accept_after":[],"paths":[],"attempt_revision":1});
+            let submitted=units(s,&work).unwrap().into_iter().find(|unit| unit["name"]==*target).unwrap();
+            let ready=|review: &Value, result: &Value, source: &Value| {
+                start_dependencies_ready(review,&[result.clone(),source.clone()])
+            };
+            for (field,value) in [("qa_result",Value::Null),("receipt",Value::Null),
+                ("supersede_pending",json!(true)),("requirement_generation",json!(-1))] {
+                let mut interrupted=qa.clone();
+                interrupted[field]=value;
+                assert!(!ready(&reviewer,&interrupted,&submitted),"{field}");
+            }
+            let mut newer=submitted.clone();
+            newer["result_commit"]=json!("newer-revision");
+            assert!(!ready(&reviewer,qa,&newer));
+            let mut implementation=reviewer.clone();
+            implementation["role"]=json!("implementation");
+            assert!(!ready(&implementation,qa,&submitted));
+            assert!(!available(std::slice::from_ref(qa),&reviewer["start_after"]));
+            s.development_save("unit",&id,&reviewer,"fixture.planned").unwrap();
+            service.start_development_units(&work).unwrap();
+            let saved=s.development_record("unit",&id).unwrap().unwrap();
+            assert_eq!(saved["status"],"running","reviewer should receive the recorded QA verdict: {}",qa["qa_result"]["status"]);
+            let directory=op_dir(s,&key,strv(&saved,"operation_id").unwrap());
+            let packet=read(&directory.join("packet.json")).unwrap();
+            let handoff=&packet["team"]["dependencies"][strv(qa,"name").unwrap()];
+            assert_eq!(handoff["qa"]["status"],qa["qa_result"]["status"]);
+            assert_eq!(handoff["commit"],packet["review_targets"][0]["result_commit"]);
+            assert_eq!(handoff["qa"]["checks"][0]["criterion"],criterion);
+            assert_eq!(handoff["qa"]["checks"][0]["exit_code"],qa["qa_result"]["checks"][0]["exit_code"]);
+            assert!(!directory.join("active-host-attempt.json").exists());
         }
         let mut approval = work.clone();
         approval["policy"]["request_roles"]["qa"] = assignments[2]["selection"].clone();
