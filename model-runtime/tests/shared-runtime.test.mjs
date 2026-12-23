@@ -49,6 +49,32 @@ for(const api of ['openai-completions','anthropic-messages'])test(`shared worker
   }finally{await http.close();await rm(root,{recursive:true,force:true});}
 });
 
+test('QA can correct an oversized criterion and an unapproved env wrapper in the same assignment',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'waywr-qa-correction-'));
+  const valid={schema_version:1,checked_commit:'abc',needs:'',checks:[{criterion:'CLI smoke test',argv:['sh','scripts/check.sh']}]};
+  const http=await fixture('openai-completions',n=>{
+    const args=structuredClone(valid);
+    if(n===1)args.checks[0].criterion='é'.repeat(257);
+    if(n===2)args.checks[0].argv=['env','PYTHONDONTWRITEBYTECODE=1','sh','scripts/check.sh'];
+    return {name:'submit_result',args};
+  });
+  try{
+    const config=join(root,'models.json');
+    await writeFile(config,JSON.stringify({providers:[{id:'fixture',api:'openai-completions',base_url:http.endpoint,models:[{id:'model-outside-core'}]}]}));
+    const schema={type:'object',properties:{schema_version:{type:'integer'},checked_commit:{type:'string'},needs:{type:'string',maxLength:2000},
+      checks:{type:'array',items:{type:'object',properties:{criterion:{type:'string',maxLength:512},argv:{type:'array',items:{type:'string',maxLength:8192}}}}}}};
+    const child=spawn(process.execPath,[resolve('dist/bridge.mjs'),'run'],{env:{PATH:process.env.PATH,HOME:root},timeout:12000});
+    let output='';child.stdout.on('data',c=>output+=c);child.stderr.resume();
+    child.stdin.end(JSON.stringify({directory:root,instructions:'Choose a check',schema,
+      packet:{operation_kind:'development-qa',checked_commit:'abc',provider:'fixture',model:'model-outside-core',execution:{runtime:{config},options:{temperature:0.2}}}}));
+    assert.equal(await new Promise(done=>child.on('close',done)),0,output);
+    assert.equal(http.calls(),3);
+    assert.match(JSON.stringify(http.requests()[1].messages),/checks\[0\]\.criterion.*512/);
+    assert.match(JSON.stringify(http.requests()[2].messages),/checks\[0\]\.argv.*env/);
+    assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)).result,valid);
+  }finally{await http.close();await rm(root,{recursive:true,force:true});}
+});
+
 for(const api of ['openai-completions','anthropic-messages'])test(`tester can defer through ${api}`,async()=>{
   const root=await mkdtemp(join(tmpdir(),'waywr-tester-')),http=await fixture(api,'deferred');
   try{

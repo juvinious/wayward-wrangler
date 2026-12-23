@@ -4,6 +4,17 @@ User-visible changes. Versioned entries become the release notes for matching ta
 
 ## [Unreleased]
 
+- Recover local delivery when the approved working branch already contains the checked files under a different commit. Explain which revisions diverged when a baseline decision is needed.
+
+- Reviewers queued behind QA can inspect failed checks and missing prerequisites on the submission they are reviewing.
+
+- QA can correct an oversized criterion or unapproved `env` wrapper in the same assignment.
+- The coordinator can delegate and wait for results in one turn. A result that arrives during a wait wakes coordination without a rejection.
+
+- The coordinator sees whether a stopped worker’s local receipt was verified before choosing how to recover partial work.
+
+- Workers, reviewers and QA can exchange addressed messages. Named dependencies share submitted summaries, open review findings and QA check results for the relevant commits.
+
 - Show draft status and local branch differences after PR publication. Confirm a fast-forward or mark the PR ready from `/deliverable`.
 
 - Keep new worker branches private and send a checked repair directly to a selected pull request from `/deliverable`.

@@ -133,6 +133,45 @@ Lowering the project limit lets running assignments finish. New assignments wait
 for a slot. Each request also retains the limit shown when you approved its plan,
 so increasing the project limit applies within that request’s approved ceiling.
 
+### How assignments coordinate
+
+The coordinator chooses how much to delegate. A simple change can use one
+worker. Larger requests can split at independent files, behaviors or explicit
+handoffs. Workers see their assignment and a short summary of named
+dependencies. When QA depends on a review, it receives the reviewed commits
+and a preview of the open blocking findings. When a reviewer depends on QA,
+it receives the tested commit, criteria, and observed results, including any
+missing prerequisite. If QA records a failed or blocked verdict on a submission
+named in that review, the reviewer can start and investigate. A failed tester
+call without a verdict leaves that dependency waiting. Required QA still needs
+a passing result on the final revision. A worker depending on an implementation receives the
+submitted commit and its summary. Full records remain available to the
+coordinator. The configured limit still governs simultaneous work.
+
+When the next decision depends on an assignment, the coordinator can ask the
+service to call it again when a result arrives. The service continues dispatching
+eligible assignments. A blocked assignment, new directive or message addressed
+to the coordinator can also wake it. The wait survives detaching and reopening.
+
+QA submits a short criterion and command for each check. If a criterion exceeds
+512 UTF-8 bytes, the tester can shorten it during the same assignment. For a
+tracked shell script, use the command directly, such as `sh scripts/check.sh`.
+The runner sets `PYTHONDONTWRITEBYTECODE=1`. Wrapping a command in `env`
+requires an exact approved recipe.
+
+Workers, reviewers and testers can send short questions, answers and findings
+to named assignments in the same approved request. For example, a worker can
+ask which CSV columns to emit, and a tester can ask a reviewer which empty
+result to check. An active recipient sees new messages between model turns.
+A later invocation of the same assignment receives recent messages and can
+page back through its exchange. The coordinator can inspect all exchanges in
+the current scope. If an answer is unavailable, an agent can report the
+prerequisite and release its slot for other assignments.
+
+A reviewer still records findings on the submitted revision. QA still reports
+what the service actually ran and observed. A message can flag a disagreement
+for the coordinator, but cannot approve a change or count as a passing check.
+
 ### When an assignment needs sign-in
 
 If a worker, reviewer or tester lacks credentials or receives a confirmed

@@ -56,7 +56,10 @@ review of the replacement commit is required before integration.
 ## Continue from saved worker files
 
 If an implementation worker stops before submitting, the coordinator can
-continue its assignment from the files it left behind. Waywr checks that the
+continue its assignment from the files it left behind. The coordinator sees
+whether Waywr verified the stopped attempt's local receipt. If settlement is
+uncertain, it receives a reference to the saved assignment for inspection.
+When the coordinator requests continuation, Waywr checks again that the
 local attempt ended, the checkout still matches the saved work, and the same
 profile still has permission to edit those paths. The TUI shows **Continuing
 from saved work** when the coordinator takes this action. The worker inspects
@@ -163,10 +166,14 @@ a signed-in GitHub CLI with access to both repositories.
    and confirm to push to that PR's branch. Review and merge upstream on GitHub.
 
 A repair can also start on the head of a PR opened outside Waywr. If the PR
-baseline and the approved working branch have identical file trees under
-different commits, Waywr can link both histories on its own integration
-branch and rerun the saved checks. A passing check applies to the new commit.
-If the starting files differ, the existing conflict and review rules apply.
+baseline or the checked repair has exactly the same tracked files and modes as
+the approved working tip under a different commit, Waywr can link the two
+related histories on its integration branch. It reruns the saved checks on
+the new commit before advancing the working branch. When the histories
+diverge and the files differ from both revisions, the preview identifies the
+branch and commits so you can choose the baseline. If the working branch
+advanced from the approved tip during the request, the coordinator can use
+`refresh_target` to integrate the new tip and check again.
 The PR preview recognizes an open PR at the exact repair baseline across the
 configured repositories. Confirm **Updates PR** to push the checked changes.
 Publication can use that remote branch while your local PR checkout has edits.
